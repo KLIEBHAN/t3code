@@ -4,7 +4,7 @@ import { createElement, useRef, useState } from "react";
 import { describe, expect, it, vi } from "vite-plus/test";
 import { userEvent } from "vite-plus/test/browser";
 
-import { act, render } from "../../../test/render";
+import { act, fakeTimers, render } from "../../../test/render";
 import { SharedTooltipProvider } from "../ui/shared-tooltip";
 import { ComposerBanner } from "./ComposerBanner";
 import { QuickReplySuggestionsCard } from "./QuickReplySuggestionsCard";
@@ -212,6 +212,176 @@ describe("QuickReplySuggestionsCard", () => {
     expect(onFillDraft).not.toHaveBeenCalled();
     const afterRect = firstOption!.getBoundingClientRect();
     expect(Math.abs(afterRect.top - beforeRect.top)).toBeLessThanOrEqual(1);
+  });
+
+  it("never sends a different shifted option when a slow second click lands after a multi-line insert shifts buttons upward", async () => {
+    const onFillDraft = vi.fn();
+    const onSendReply = vi.fn();
+    const multiLineOption: QuickReplyOption = {
+      id: "0:multi-line",
+      label: "First long option that grows the editor by about one chip height",
+      prompt:
+        "First long option that wraps across four lines in a narrow composer so inserting it shifts option two directly under the pointer.",
+      recommended: true,
+    };
+    const secondOptionData: QuickReplyOption = {
+      id: "1:wrong-option",
+      label: "Second option that must never be sent by mistake",
+      prompt: "Second option that must never be sent by mistake.",
+      recommended: false,
+    };
+    const thirdOptionData: QuickReplyOption = {
+      id: "2:third-option",
+      label: "Third option below",
+      prompt: "Third option below.",
+      recommended: false,
+    };
+    const stackedOptions: ReadonlyArray<QuickReplyOption> = [
+      multiLineOption,
+      secondOptionData,
+      thirdOptionData,
+    ];
+    function Harness() {
+      const [draft, setDraft] = useState("");
+      return createElement(
+        SharedTooltipProvider,
+        null,
+        createElement(
+          "div",
+          { style: { position: "fixed", insetInline: 0, bottom: 0, width: "320px" } },
+          createElement(
+            ComposerBanner.Root,
+            null,
+            createElement(QuickReplySuggestionsCard, {
+              headline: "Pick an option?",
+              options: stackedOptions,
+              activePrompt: draft || null,
+              loading: false,
+              onSendReply,
+              onFillDraft: (text) => {
+                onFillDraft(text);
+                setDraft(text);
+              },
+              onRefresh: vi.fn(),
+              onDismiss: vi.fn(),
+            }),
+          ),
+          createElement(
+            "div",
+            {
+              className: "min-h-[calc(2lh+8px)] whitespace-pre-wrap break-words p-1 text-sm",
+            },
+            draft,
+          ),
+        ),
+      );
+    }
+    await using screen = await render(createElement(Harness));
+    const buttons = [
+      ...screen.container.querySelectorAll("button[data-quick-reply-option]"),
+    ] as HTMLButtonElement[];
+    expect(buttons).toHaveLength(3);
+    const rect0 = buttons[0]!.getBoundingClientRect();
+    const clickX = rect0.left + rect0.width / 2;
+    const clickY = rect0.top + rect0.height / 2;
+
+    // Slow double-click: first click at (clickX, clickY), wait for 220ms insert to grow the editor.
+    await userEvent.click(buttons[0]!);
+    await vi.waitFor(() => {
+      expect(onFillDraft).toHaveBeenCalledWith(multiLineOption.prompt);
+    });
+
+    // Confirm a different option button moved under the exact same pointer coordinates.
+    const underPointer = document
+      .elementFromPoint(clickX, clickY)
+      ?.closest("button[data-quick-reply-option]") as HTMLButtonElement | null;
+    expect(underPointer).not.toBeNull();
+    expect(underPointer).not.toBe(buttons[0]);
+
+    // Second click lands at the exact same pointer coordinates (~230-300ms after click 1, inside OS dblclick window).
+    const shiftedRect = underPointer!.getBoundingClientRect();
+    await userEvent.click(underPointer!, {
+      position: { x: clickX - shiftedRect.left, y: clickY - shiftedRect.top },
+    });
+
+    // Must send the originally clicked option, never the shifted sibling that slid under the cursor.
+    expect(onSendReply).toHaveBeenCalledTimes(1);
+    expect(onSendReply).toHaveBeenCalledWith(multiLineOption.prompt);
+    expect(onSendReply).not.toHaveBeenCalledWith(secondOptionData.prompt);
+    expect(onSendReply).not.toHaveBeenCalledWith(thirdOptionData.prompt);
+    expect(onFillDraft).toHaveBeenCalledTimes(1);
+  });
+
+  it("sends the originally clicked option when OS dblclick lands on a shifted sibling at the same coordinates", async () => {
+    const onSendReply = vi.fn();
+    await using screen = await renderCard({ onSendReply });
+    const buttons = [
+      ...screen.container.querySelectorAll("button[data-quick-reply-option]"),
+    ] as HTMLButtonElement[];
+    expect(buttons).toHaveLength(2);
+
+    // Simulate click 1 on option 0 followed by OS dblclick at the same screen coordinates hitting shifted option 1.
+    await act(async () => {
+      buttons[0]!.dispatchEvent(
+        new MouseEvent("click", { bubbles: true, detail: 1, clientX: 120, clientY: 200 }),
+      );
+      buttons[1]!.dispatchEvent(
+        new MouseEvent("dblclick", { bubbles: true, detail: 2, clientX: 120, clientY: 200 }),
+      );
+    });
+    expect(onSendReply).toHaveBeenCalledTimes(1);
+    expect(onSendReply).toHaveBeenCalledWith(OPTIONS[0]!.prompt);
+    expect(onSendReply).not.toHaveBeenCalledWith(OPTIONS[1]!.prompt);
+  });
+
+  it("inserts immediately on keyboard activation (detail === 0) and cancels pending pointer insert on refresh or dismiss", async () => {
+    const onFillDraft = vi.fn();
+    const onRefresh = vi.fn();
+    const onDismiss = vi.fn();
+    await using screen = await renderCard({ onFillDraft, onRefresh, onDismiss });
+    const firstOption = screen.container.querySelectorAll("button[data-quick-reply-option]")[0] as
+      | HTMLButtonElement
+      | undefined;
+    expect(firstOption).toBeDefined();
+
+    // Keyboard click (detail === 0) inserts synchronously without waiting for the pointer double-click delay.
+    await act(async () => {
+      firstOption!.dispatchEvent(new MouseEvent("click", { bubbles: true, detail: 0 }));
+    });
+    expect(onFillDraft).toHaveBeenCalledTimes(1);
+    expect(onFillDraft).toHaveBeenCalledWith(OPTIONS[0]!.prompt);
+
+    // Refresh and dismiss each cancel a pending pointer insert timer before it can fire.
+    using _timers = fakeTimers();
+    await act(async () => {
+      firstOption!.dispatchEvent(
+        new MouseEvent("click", { bubbles: true, detail: 1, clientX: 50, clientY: 50 }),
+      );
+    });
+    const refreshButton = screen.container.querySelector(
+      'button[aria-label="Refresh suggested replies"]',
+    ) as HTMLButtonElement | null;
+    await act(async () => {
+      refreshButton!.click();
+      vi.advanceTimersByTime(300);
+    });
+    expect(onRefresh).toHaveBeenCalledTimes(1);
+    expect(onFillDraft).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      firstOption!.dispatchEvent(
+        new MouseEvent("click", { bubbles: true, detail: 1, clientX: 50, clientY: 50 }),
+      );
+    });
+    const dismissButton = screen.container.querySelector(
+      'button[aria-label="Dismiss suggested replies"]',
+    ) as HTMLButtonElement | null;
+    await act(async () => {
+      dismissButton!.click();
+      vi.advanceTimersByTime(300);
+    });
+    expect(onDismiss).toHaveBeenCalledTimes(1);
+    expect(onFillDraft).toHaveBeenCalledTimes(1);
   });
 
   it("dismisses on Escape", async () => {

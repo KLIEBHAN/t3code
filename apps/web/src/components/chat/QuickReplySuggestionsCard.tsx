@@ -6,6 +6,7 @@ import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent } from
 import { observeResize } from "~/lib/observeResize";
 import { cn } from "~/lib/utils";
 import { observeVisibleAnimation } from "~/lib/visibleAnimation";
+import { useStableCallback } from "../../hooks/useStableCallback";
 import { Button } from "../ui/button";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 import { Spinner } from "../ui/spinner";
@@ -17,6 +18,28 @@ import { useQuickReplySuggestions } from "./useQuickReplySuggestions";
 // Wait briefly on pointer click 1 so a double-click's second tap hits the stationary button
 // before a multi-line suggestion can grow the bottom-anchored editor upward.
 const SINGLE_CLICK_INSERT_DELAY_MS = 220;
+// Guard against slow OS double-clicks (220-550ms) landing on a shifted sibling button at the same spot.
+const DOUBLE_CLICK_GUARD_MS = 550;
+const DOUBLE_CLICK_MAX_DISTANCE_PX = 8;
+
+interface PointerClickRecord {
+  readonly optionId: string;
+  readonly prompt: string;
+  readonly x: number;
+  readonly y: number;
+  readonly timeStamp: number;
+}
+
+function matchesPreviousClickSpot(
+  last: PointerClickRecord | null,
+  event: { readonly clientX: number; readonly clientY: number; readonly timeStamp: number },
+): last is PointerClickRecord {
+  return (
+    last !== null &&
+    event.timeStamp - last.timeStamp <= DOUBLE_CLICK_GUARD_MS &&
+    Math.hypot(event.clientX - last.x, event.clientY - last.y) <= DOUBLE_CLICK_MAX_DISTANCE_PX
+  );
+}
 
 /**
  * Returns true when at least two options exist and no adjacent pair fits on one row,
@@ -83,6 +106,7 @@ export function QuickReplySuggestionsCard({
   const [sending, setSending] = useState(false);
   const [pendingInsertOptionId, setPendingInsertOptionId] = useState<string | null>(null);
   const pendingInsertTimerRef = useRef<number | null>(null);
+  const lastPointerClickRef = useRef<PointerClickRecord | null>(null);
   const [singleColumn, setSingleColumn] = useState(false);
   const [group, setGroup] = useState<HTMLDivElement | null>(null);
 
@@ -95,6 +119,7 @@ export function QuickReplySuggestionsCard({
 
   const cancelPendingInsert = () => {
     clearPendingInsertTimer();
+    lastPointerClickRef.current = null;
     setPendingInsertOptionId(null);
   };
 
@@ -277,11 +302,29 @@ export function QuickReplySuggestionsCard({
                     disabled={sending}
                     onClick={(event) => {
                       if (event.detail > 1 || sending) return;
-                      cancelPendingInsert();
                       if (event.detail === 0) {
+                        cancelPendingInsert();
                         onFillDraft(option.prompt);
                         return;
                       }
+                      const previous = lastPointerClickRef.current;
+                      if (
+                        previous !== null &&
+                        previous.optionId !== option.id &&
+                        matchesPreviousClickSpot(previous, event)
+                      ) {
+                        cancelPendingInsert();
+                        sendText(previous.prompt);
+                        return;
+                      }
+                      clearPendingInsertTimer();
+                      lastPointerClickRef.current = {
+                        optionId: option.id,
+                        prompt: option.prompt,
+                        x: event.clientX,
+                        y: event.clientY,
+                        timeStamp: event.timeStamp,
+                      };
                       setPendingInsertOptionId(option.id);
                       pendingInsertTimerRef.current = window.setTimeout(() => {
                         pendingInsertTimerRef.current = null;
@@ -289,8 +332,15 @@ export function QuickReplySuggestionsCard({
                         onFillDraft(option.prompt);
                       }, SINGLE_CLICK_INSERT_DELAY_MS);
                     }}
-                    onDoubleClick={() => {
+                    onDoubleClick={(event) => {
+                      const previous = lastPointerClickRef.current;
                       cancelPendingInsert();
+                      if (previous !== null && previous.optionId !== option.id) {
+                        if (matchesPreviousClickSpot(previous, event)) {
+                          sendText(previous.prompt);
+                        }
+                        return;
+                      }
                       sendText(option.prompt);
                     }}
                     className={cn(
@@ -353,11 +403,11 @@ export function ComposerQuickReplyBanner(props: {
 
   const visible =
     !quickReplies.dismissed && (quickReplies.loading || quickReplies.options.length > 0);
-  const dismissBanner = () => {
+  const dismissBanner = useStableCallback(() => {
     quickReplies.dismiss();
     props.onDismiss?.();
     props.onRestoreFocus?.();
-  };
+  });
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- registers the active dismiss handler with ChatComposer so Escape in the editor dismisses the banner
   useEffect(() => {
