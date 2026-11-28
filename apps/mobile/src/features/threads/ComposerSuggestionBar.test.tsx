@@ -15,6 +15,7 @@ vi.mock("expo-haptics", () => ({
 vi.mock("react-native", () => ({
   AccessibilityInfo: { announceForAccessibility: announceForAccessibilityMock },
   Platform: { OS: "ios" },
+  StyleSheet: { hairlineWidth: 1 },
   useWindowDimensions: () => ({ width: 393, height: 852, scale: 3, fontScale: 1 }),
   View: ({
     children,
@@ -65,7 +66,7 @@ vi.mock("react-native", () => ({
     onLongPress?: () => void;
     accessibilityLabel?: string;
     accessibilityHint?: string;
-    accessibilityState?: { readonly selected?: boolean };
+    accessibilityState?: { readonly selected?: boolean; readonly expanded?: boolean };
     className?: string;
     disabled?: boolean;
     style?: { readonly maxWidth?: number };
@@ -73,6 +74,7 @@ vi.mock("react-native", () => ({
     <button
       type="button"
       aria-label={accessibilityLabel}
+      aria-expanded={accessibilityState?.expanded}
       aria-pressed={accessibilityState?.selected}
       className={className}
       data-hint={accessibilityHint}
@@ -275,7 +277,7 @@ describe("ComposerSuggestionBar", () => {
     act(() => root.unmount());
   });
 
-  it("renders vertically stacked full-width quick-reply buttons, opens preview above list, and wires Edit/Send/LongPress/Refresh/Dismiss", async () => {
+  it("renders borderless quick-reply rows, expands preview inline in place, and wires Edit/Send/LongPress/Refresh/Dismiss", async () => {
     const onPreviewQuickReply = vi.fn();
     const onFillQuickReply = vi.fn();
     const onSendQuickReply = vi.fn();
@@ -285,7 +287,7 @@ describe("ComposerSuggestionBar", () => {
       {
         id: "0:yes, merge it now",
         label: "Yes, merge it now",
-        prompt: "Yes, merge it now.",
+        prompt: "Yes, merge it now and verify the checks afterwards.",
         recommended: true,
       },
       {
@@ -329,27 +331,46 @@ describe("ComposerSuggestionBar", () => {
     ) as HTMLDivElement | null;
     expect(replyList).not.toBeNull();
     expect(container.querySelector('[data-horizontal="true"]')).toBeNull();
+    expect(container.querySelector('[data-symbol="plus.bubble"]')).not.toBeNull();
+    expect(replyList?.querySelectorAll('[data-symbol="arrow.turn.down.right"]').length).toBe(2);
+    expect(replyList?.querySelectorAll('[data-symbol="chevron.down"]').length).toBe(2);
     expect(container.textContent).toContain("Should I merge now?");
     expect(container.textContent).toContain("Recommended");
 
-    const firstChip = container.querySelector(
-      'button[aria-label="Yes, merge it now., recommended"]',
-    ) as HTMLButtonElement | null;
-    const secondChip = container.querySelector(
-      'button[aria-label="Run simulator first."]',
-    ) as HTMLButtonElement | null;
-    expect(firstChip?.getAttribute("aria-pressed")).toBe("false");
-    expect(firstChip?.className).toContain("w-full");
-    expect(firstChip?.dataset.maxWidth).toBeUndefined();
+    const getFirstRow = () =>
+      container.querySelector(
+        'button[aria-label="Yes, merge it now and verify the checks afterwards., recommended"]',
+      ) as HTMLButtonElement | null;
+    const getSecondRow = () =>
+      container.querySelector(
+        'button[aria-label="Run simulator first."]',
+      ) as HTMLButtonElement | null;
 
-    // First tap selects, notifies preview callback, and opens the bounded preview strip ABOVE the stacked list.
+    expect(getFirstRow()?.getAttribute("aria-pressed")).toBe("false");
+    expect(getFirstRow()?.getAttribute("aria-expanded")).toBe("false");
+    expect(getFirstRow()?.className).toContain("w-full");
+    expect(getFirstRow()?.dataset.maxWidth).toBeUndefined();
+
+    // First tap expands inline inside the tapped row with the full prompt and Edit/Send actions.
     await act(async () => {
-      firstChip?.click();
+      getFirstRow()?.click();
     });
     expect(onPreviewQuickReply).toHaveBeenCalledTimes(1);
-    expect(firstChip?.getAttribute("aria-pressed")).toBe("true");
+    const expandedFirstRow = getFirstRow();
+    const secondRow = getSecondRow();
+    expect(expandedFirstRow?.getAttribute("aria-pressed")).toBe("true");
+    expect(expandedFirstRow?.getAttribute("aria-expanded")).toBe("true");
+    expect(container.querySelector('[data-testid="quick-reply-expanded-item"]')).not.toBeNull();
+    expect(
+      container.querySelector(
+        '[data-testid="quick-reply-expanded-item"] [data-symbol="chevron.up"]',
+      ),
+    ).not.toBeNull();
     const previewScroll = container.querySelector('[data-max-height="120"]');
     expect(previewScroll).not.toBeNull();
+    expect(previewScroll?.textContent).toContain(
+      "Yes, merge it now and verify the checks afterwards.",
+    );
     const sendButton = container.querySelector(
       'button[aria-label="Send reply"]',
     ) as HTMLButtonElement | null;
@@ -358,34 +379,48 @@ describe("ComposerSuggestionBar", () => {
     ) as HTMLButtonElement | null;
     expect(sendButton).not.toBeNull();
     expect(editButton).not.toBeNull();
+    // Actions render inline inside quick-reply-list, after option 1 and before option 2.
+    expect(replyList?.contains(sendButton)).toBe(true);
     expect(
       Boolean(
+        expandedFirstRow &&
         sendButton &&
-        replyList &&
-        (sendButton.compareDocumentPosition(replyList) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0,
+        secondRow &&
+        (expandedFirstRow.compareDocumentPosition(sendButton) &
+          Node.DOCUMENT_POSITION_FOLLOWING) !==
+          0 &&
+        (sendButton.compareDocumentPosition(secondRow) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0,
       ),
     ).toBe(true);
 
-    // Tapping the same chip again collapses the preview without sending.
+    // Tapping the expanded row again collapses the inline preview without sending.
     await act(async () => {
-      firstChip?.click();
+      getFirstRow()?.click();
     });
     expect(container.querySelector('button[aria-label="Send reply"]')).toBeNull();
+    expect(getFirstRow()?.getAttribute("aria-expanded")).toBe("false");
     expect(onSendQuickReply).not.toHaveBeenCalled();
 
-    // Select again and tap Send.
+    // Expand option 1, then tap Send.
     await act(async () => {
-      firstChip?.click();
+      getFirstRow()?.click();
     });
     await act(async () => {
       (container.querySelector('button[aria-label="Send reply"]') as HTMLButtonElement)?.click();
     });
-    expect(onSendQuickReply).toHaveBeenCalledWith("Yes, merge it now.");
+    expect(onSendQuickReply).toHaveBeenCalledWith(
+      "Yes, merge it now and verify the checks afterwards.",
+    );
 
-    // Select second chip and tap Edit.
+    // Expand option 1, switch directly to option 2, and tap Edit.
     await act(async () => {
-      secondChip?.click();
+      getFirstRow()?.click();
     });
+    await act(async () => {
+      getSecondRow()?.click();
+    });
+    expect(getFirstRow()?.getAttribute("aria-expanded")).toBe("false");
+    expect(getSecondRow()?.getAttribute("aria-expanded")).toBe("true");
     await act(async () => {
       (
         container.querySelector('button[aria-label="Edit reply in composer"]') as HTMLButtonElement
@@ -395,9 +430,13 @@ describe("ComposerSuggestionBar", () => {
 
     // Long press fills directly into composer.
     await act(async () => {
-      firstChip?.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true }));
+      getFirstRow()?.dispatchEvent(
+        new MouseEvent("contextmenu", { bubbles: true, cancelable: true }),
+      );
     });
-    expect(onFillQuickReply).toHaveBeenLastCalledWith("Yes, merge it now.");
+    expect(onFillQuickReply).toHaveBeenLastCalledWith(
+      "Yes, merge it now and verify the checks afterwards.",
+    );
 
     // Refresh and Dismiss actions.
     await act(async () => {
