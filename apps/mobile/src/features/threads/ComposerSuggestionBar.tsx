@@ -1,14 +1,7 @@
 // Fork: touch-friendly prompt-suggestion and quick-reply bar rendered directly above the mobile composer.
 import * as Haptics from "expo-haptics";
 import { useEffect, useState } from "react";
-import {
-  AccessibilityInfo,
-  Platform,
-  Pressable,
-  ScrollView,
-  useWindowDimensions,
-  View,
-} from "react-native";
+import { AccessibilityInfo, Platform, Pressable, ScrollView, View } from "react-native";
 import Animated, { FadeIn, FadeOut, ReduceMotion } from "react-native-reanimated";
 
 import { SymbolView } from "../../components/ui/AppSymbol";
@@ -48,7 +41,6 @@ export interface ComposerSuggestionBarProps {
 
 /* oxlint-disable t3code/no-untranslated-copy -- fork text stays English */
 export function ComposerSuggestionBar(props: ComposerSuggestionBarProps) {
-  const { width: windowWidth } = useWindowDimensions();
   const [selection, setSelection] = useState<{
     readonly scopeKey: string | null;
     readonly optionId: string;
@@ -98,8 +90,6 @@ export function ComposerSuggestionBar(props: ComposerSuggestionBarProps) {
     // Match platform minimum touch targets (44pt iOS, 48dp Android) inside the pressable itself so parent bounds never clip hit areas.
     const touchTargetHeightClass = Platform.OS === "android" ? "min-h-[48px]" : "min-h-[44px]";
     const iconButtonSizeClass = Platform.OS === "android" ? "size-[48px]" : "size-[44px]";
-    // Cap horizontal chip width to ~72% of viewport (max 320pt) so a second chip peeks in as a scroll affordance.
-    const maxChipWidth = Math.max(160, Math.min(Math.round(windowWidth * 0.72), 320));
     const headerTitle =
       quickRepliesLoading && quickReplies.length === 0
         ? "Loading replies…"
@@ -222,18 +212,7 @@ export function ComposerSuggestionBar(props: ComposerSuggestionBarProps) {
         </View>
 
         {quickReplies.length > 0 ? (
-          <ScrollView
-            horizontal
-            showsHorizontalScrollIndicator={false}
-            keyboardShouldPersistTaps="always"
-            contentContainerStyle={{
-              alignItems: "center",
-              gap: 6,
-              paddingHorizontal: 10,
-              paddingTop: 0,
-              paddingBottom: 6,
-            }}
-          >
+          <View testID="quick-reply-list" className="gap-1 px-2.5 pb-2">
             {quickReplies.map((option) => {
               const isSelected = selectedOption?.id === option.id;
               return (
@@ -268,12 +247,12 @@ export function ComposerSuggestionBar(props: ComposerSuggestionBarProps) {
                     setSelection(null);
                     props.onFillQuickReply?.(option.prompt);
                   }}
-                  className={cn(touchTargetHeightClass, "justify-center active:opacity-75")}
-                  style={{ maxWidth: maxChipWidth, opacity: quickRepliesLoading ? 0.55 : 1 }}
+                  className={cn(touchTargetHeightClass, "w-full justify-center active:opacity-75")}
+                  style={{ opacity: quickRepliesLoading ? 0.55 : 1 }}
                 >
                   <View
                     className={cn(
-                      "min-h-[34px] flex-row items-center gap-1.5 rounded-xl border px-3 py-1.5",
+                      "min-h-[36px] w-full flex-row items-center justify-between gap-2 rounded-xl border px-3 py-1.5",
                       isSelected
                         ? "border-primary bg-update"
                         : option.recommended
@@ -285,7 +264,7 @@ export function ComposerSuggestionBar(props: ComposerSuggestionBarProps) {
                       numberOfLines={1}
                       ellipsizeMode="tail"
                       className={cn(
-                        "shrink text-xs",
+                        "min-w-0 flex-1 text-xs",
                         isSelected
                           ? "font-t3-medium text-update-foreground"
                           : option.recommended
@@ -309,7 +288,7 @@ export function ComposerSuggestionBar(props: ComposerSuggestionBarProps) {
                 </Pressable>
               );
             })}
-          </ScrollView>
+          </View>
         ) : null}
       </View>,
     );

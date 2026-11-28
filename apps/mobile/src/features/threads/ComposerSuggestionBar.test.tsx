@@ -16,7 +16,19 @@ vi.mock("react-native", () => ({
   AccessibilityInfo: { announceForAccessibility: announceForAccessibilityMock },
   Platform: { OS: "ios" },
   useWindowDimensions: () => ({ width: 393, height: 852, scale: 3, fontScale: 1 }),
-  View: ({ children }: { children?: ReactNode }) => <div>{children}</div>,
+  View: ({
+    children,
+    testID,
+    className,
+  }: {
+    children?: ReactNode;
+    testID?: string;
+    className?: string;
+  }) => (
+    <div data-testid={testID} className={className}>
+      {children}
+    </div>
+  ),
   ScrollView: ({
     children,
     horizontal,
@@ -44,6 +56,7 @@ vi.mock("react-native", () => ({
     accessibilityLabel,
     accessibilityHint,
     accessibilityState,
+    className,
     disabled,
     style,
   }: {
@@ -53,6 +66,7 @@ vi.mock("react-native", () => ({
     accessibilityLabel?: string;
     accessibilityHint?: string;
     accessibilityState?: { readonly selected?: boolean };
+    className?: string;
     disabled?: boolean;
     style?: { readonly maxWidth?: number };
   }) => (
@@ -60,6 +74,7 @@ vi.mock("react-native", () => ({
       type="button"
       aria-label={accessibilityLabel}
       aria-pressed={accessibilityState?.selected}
+      className={className}
       data-hint={accessibilityHint}
       data-max-width={style?.maxWidth === undefined ? undefined : String(style.maxWidth)}
       disabled={disabled}
@@ -75,7 +90,19 @@ vi.mock("react-native", () => ({
 }));
 vi.mock("react-native-reanimated", () => ({
   default: {
-    View: ({ children }: { children?: ReactNode }) => <div>{children}</div>,
+    View: ({
+      children,
+      testID,
+      className,
+    }: {
+      children?: ReactNode;
+      testID?: string;
+      className?: string;
+    }) => (
+      <div data-testid={testID} className={className}>
+        {children}
+      </div>
+    ),
   },
   FadeIn: { duration: () => ({ reduceMotion: () => undefined }) },
   FadeOut: { duration: () => ({ reduceMotion: () => undefined }) },
@@ -248,7 +275,7 @@ describe("ComposerSuggestionBar", () => {
     act(() => root.unmount());
   });
 
-  it("renders horizontally scrollable quick-reply chips, opens preview above chips, and wires Edit/Send/LongPress/Refresh/Dismiss", async () => {
+  it("renders vertically stacked full-width quick-reply buttons, opens preview above list, and wires Edit/Send/LongPress/Refresh/Dismiss", async () => {
     const onPreviewQuickReply = vi.fn();
     const onFillQuickReply = vi.fn();
     const onSendQuickReply = vi.fn();
@@ -297,9 +324,11 @@ describe("ComposerSuggestionBar", () => {
       ),
     );
 
-    const scrollView = container.querySelector('[data-scrollview="true"]') as HTMLDivElement | null;
-    expect(scrollView?.dataset.horizontal).toBe("true");
-    expect(scrollView?.dataset.keyboardPersist).toBe("always");
+    const replyList = container.querySelector(
+      '[data-testid="quick-reply-list"]',
+    ) as HTMLDivElement | null;
+    expect(replyList).not.toBeNull();
+    expect(container.querySelector('[data-horizontal="true"]')).toBeNull();
     expect(container.textContent).toContain("Should I merge now?");
     expect(container.textContent).toContain("Recommended");
 
@@ -310,10 +339,10 @@ describe("ComposerSuggestionBar", () => {
       'button[aria-label="Run simulator first."]',
     ) as HTMLButtonElement | null;
     expect(firstChip?.getAttribute("aria-pressed")).toBe("false");
-    // Chip width is capped to ~72% of the 393pt viewport so adjacent chips peek in as a scroll cue.
-    expect(firstChip?.dataset.maxWidth).toBe("283");
+    expect(firstChip?.className).toContain("w-full");
+    expect(firstChip?.dataset.maxWidth).toBeUndefined();
 
-    // First tap selects, notifies preview callback, and opens the bounded preview strip ABOVE the horizontal scroll row.
+    // First tap selects, notifies preview callback, and opens the bounded preview strip ABOVE the stacked list.
     await act(async () => {
       firstChip?.click();
     });
@@ -332,8 +361,8 @@ describe("ComposerSuggestionBar", () => {
     expect(
       Boolean(
         sendButton &&
-        scrollView &&
-        (sendButton.compareDocumentPosition(scrollView) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0,
+        replyList &&
+        (sendButton.compareDocumentPosition(replyList) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0,
       ),
     ).toBe(true);
 
@@ -435,7 +464,7 @@ describe("ComposerSuggestionBar", () => {
         />,
       ),
     );
-    expect(container.querySelector('[data-scrollview="true"]')).toBeNull();
+    expect(container.querySelector('[data-testid="quick-reply-list"]')).toBeNull();
     expect(container.textContent).toContain("the tests");
     act(() => root.unmount());
   });

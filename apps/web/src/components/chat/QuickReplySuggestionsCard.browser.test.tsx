@@ -301,6 +301,84 @@ describe("QuickReplySuggestionsCard", () => {
     expect(getComputedStyle(headlineSpan!).textOverflow).toBe("ellipsis");
   });
 
+  it("stretches buttons to full width when only one fits per row and keeps short chips inline", async () => {
+    const longOptions: ReadonlyArray<QuickReplyOption> = [
+      {
+        id: "0:long-1",
+        label: "Halte das Hover-Dimming beim Wechsel ins Quick-Reply-Callout stabil",
+        prompt: "Halte das Hover-Dimming beim Wechsel ins Quick-Reply-Callout stabil.",
+        recommended: true,
+      },
+      {
+        id: "1:long-2",
+        label: "Hebe beim Hover zugehörige Verbindungslinien hervor und dimme andere ab",
+        prompt: "Hebe beim Hover zugehörige Verbindungslinien hervor und dimme andere ab.",
+        recommended: false,
+      },
+      {
+        id: "2:long-3",
+        label: "Verbessere dichte Star Systems mit einem Stack für ältere Threads",
+        prompt: "Verbessere dichte Star Systems mit einem Stack für ältere Threads.",
+        recommended: false,
+      },
+    ];
+    const shortOptions: ReadonlyArray<QuickReplyOption> = [
+      { id: "0:yes", label: "Yes", prompt: "Yes", recommended: true },
+      { id: "1:no", label: "No", prompt: "No", recommended: false },
+      { id: "2:later", label: "Later", prompt: "Later", recommended: false },
+    ];
+    const container = document.createElement("div");
+    container.style.width = "640px";
+    const renderWith = (options: ReadonlyArray<QuickReplyOption>) =>
+      createElement(
+        SharedTooltipProvider,
+        null,
+        createElement(
+          ComposerBanner.Root,
+          null,
+          createElement(QuickReplySuggestionsCard, {
+            headline: null,
+            options,
+            loading: false,
+            onSendReply: vi.fn(),
+            onFillDraft: vi.fn(),
+            onRefresh: vi.fn(),
+            onDismiss: vi.fn(),
+          }),
+        ),
+      );
+    await using screen = await render(renderWith(longOptions), { container });
+
+    const group = screen.container.querySelector('[role="group"]') as HTMLDivElement | null;
+    expect(group).not.toBeNull();
+    await vi.waitFor(() => {
+      expect(group!.getAttribute("data-quick-reply-layout")).toBe("single-column");
+    });
+    const groupWidth = group!.getBoundingClientRect().width;
+    const longButtons = [
+      ...screen.container.querySelectorAll("button[data-quick-reply-option]"),
+    ] as HTMLButtonElement[];
+    expect(longButtons).toHaveLength(3);
+    for (const button of longButtons) {
+      expect(Math.abs(button.getBoundingClientRect().width - groupWidth)).toBeLessThanOrEqual(2);
+    }
+
+    // Switching to short chips that fit on one row keeps them compact side-by-side.
+    await screen.rerender(renderWith(shortOptions));
+    await vi.waitFor(() => {
+      expect(group!.getAttribute("data-quick-reply-layout")).toBe("wrap");
+    });
+    const shortButtons = [
+      ...screen.container.querySelectorAll("button[data-quick-reply-option]"),
+    ] as HTMLButtonElement[];
+    expect(shortButtons[0]!.getBoundingClientRect().width).toBeLessThan(groupWidth - 100);
+    expect(
+      Math.abs(
+        shortButtons[0]!.getBoundingClientRect().top - shortButtons[1]!.getBoundingClientRect().top,
+      ),
+    ).toBeLessThanOrEqual(2);
+  });
+
   it("triggers onRefresh when the refresh button is clicked", async () => {
     const onRefresh = vi.fn();
     await using screen = await renderCard({ onRefresh });

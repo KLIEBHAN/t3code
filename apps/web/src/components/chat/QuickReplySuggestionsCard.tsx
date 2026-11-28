@@ -1,8 +1,9 @@
 // Fork: clickable autocomplete reply-suggestion drawer rendered with native ComposerBanner slots.
 import type { ScopedThreadRef } from "@t3tools/contracts";
 import { MessageSquarePlusIcon, RotateCwIcon } from "lucide-react";
-import { useState, type KeyboardEvent } from "react";
+import { useLayoutEffect, useState, type KeyboardEvent } from "react";
 
+import { observeResize } from "~/lib/observeResize";
 import { cn } from "~/lib/utils";
 import { observeVisibleAnimation } from "~/lib/visibleAnimation";
 import { Button } from "../ui/button";
@@ -12,6 +13,41 @@ import { ComposerBanner } from "./ComposerBanner";
 import type { QuickReplyOption } from "./quickReplySuggestions";
 import type { DraftCompletionModel } from "./useDraftCompletion";
 import { useQuickReplySuggestions } from "./useQuickReplySuggestions";
+
+/**
+ * Returns true when at least two options exist and no adjacent pair fits on one row,
+ * using intrinsic label/badge measurements so full-width styling never oscillates.
+ */
+function shouldStackFullWidth(group: HTMLDivElement): boolean {
+  const containerWidth = group.clientWidth;
+  if (containerWidth <= 0) return false;
+  const buttons = [...group.querySelectorAll<HTMLButtonElement>("button[data-quick-reply-option]")];
+  if (buttons.length < 2) return false;
+  const groupGap = Number.parseFloat(getComputedStyle(group).columnGap) || 0;
+  const naturalWidths = buttons.map((button) => {
+    const style = getComputedStyle(button);
+    const label = button.querySelector<HTMLElement>("[data-quick-reply-label]");
+    const badge = button.querySelector<HTMLElement>("[data-quick-reply-badge]");
+    const labelWidth = label?.scrollWidth ?? 0;
+    const badgeWidth = badge ? badge.getBoundingClientRect().width : 0;
+    const innerGap = badge ? Number.parseFloat(style.columnGap) || 0 : 0;
+    const chrome =
+      (Number.parseFloat(style.paddingLeft) || 0) +
+      (Number.parseFloat(style.paddingRight) || 0) +
+      (Number.parseFloat(style.borderLeftWidth) || 0) +
+      (Number.parseFloat(style.borderRightWidth) || 0);
+    return Math.ceil(labelWidth + badgeWidth + innerGap + chrome);
+  });
+  for (let index = 1; index < naturalWidths.length; index += 1) {
+    if (
+      (naturalWidths[index - 1] ?? 0) + groupGap + (naturalWidths[index] ?? 0) <=
+      containerWidth
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
 
 export interface QuickReplySuggestionsCardProps {
   readonly headline: string | null;
@@ -41,6 +77,27 @@ export function QuickReplySuggestionsCard({
   onDismiss,
 }: QuickReplySuggestionsCardProps) {
   const [sending, setSending] = useState(false);
+  const [singleColumn, setSingleColumn] = useState(false);
+  const [group, setGroup] = useState<HTMLDivElement | null>(null);
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- measures rendered chip widths against container width so single-column rows fill the available width
+  useLayoutEffect(() => {
+    if (!group) return;
+    const measure = () => {
+      const next = shouldStackFullWidth(group);
+      setSingleColumn((current) => (current === next ? current : next));
+    };
+    measure();
+    const stopObserving = observeResize([group], measure);
+    const mutations = new MutationObserver(measure);
+    mutations.observe(group, { childList: true, subtree: true, characterData: true });
+    document.fonts?.addEventListener("loadingdone", measure);
+    return () => {
+      stopObserving();
+      mutations.disconnect();
+      document.fonts?.removeEventListener("loadingdone", measure);
+    };
+  }, [group]);
 
   if (!loading && options.length === 0) return null;
 
@@ -148,8 +205,10 @@ export function QuickReplySuggestionsCard({
 
       <ComposerBanner.Body className="flex flex-col gap-2 pe-2 pt-0.5 pb-1.5">
         <div
+          ref={setGroup}
           role="group"
           aria-label="Suggested replies"
+          data-quick-reply-layout={singleColumn ? "single-column" : "wrap"}
           className="flex flex-wrap items-center gap-1.5"
         >
           {options.map((option) => {
@@ -170,6 +229,7 @@ export function QuickReplySuggestionsCard({
                 render={
                   <button
                     type="button"
+                    data-quick-reply-option="true"
                     aria-pressed={isSelected}
                     disabled={sending}
                     onClick={(event) => {
@@ -178,15 +238,19 @@ export function QuickReplySuggestionsCard({
                     }}
                     onDoubleClick={() => sendText(option.prompt)}
                     className={cn(
-                      "inline-flex min-h-7 min-w-0 max-w-full cursor-pointer items-center gap-1.5 rounded-lg border px-2.5 py-1 text-left text-xs leading-4 transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-60",
+                      "min-h-7 min-w-0 max-w-full cursor-pointer items-center gap-2 rounded-lg border px-2.5 py-1 text-left text-xs leading-4 transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-60",
+                      singleColumn ? "flex w-full justify-between" : "inline-flex",
                       isSelected
                         ? "border-primary bg-primary/10 text-foreground ring-1 ring-inset ring-primary/20"
                         : "border-input bg-background/80 text-foreground/90 hover:border-foreground/25 hover:bg-accent/60 hover:text-foreground dark:bg-input/32 dark:hover:bg-input/55",
                     )}
                   >
-                    <span className="min-w-0 truncate">{option.label}</span>
+                    <span data-quick-reply-label="true" className="min-w-0 truncate">
+                      {option.label}
+                    </span>
                     {option.recommended ? (
                       <span
+                        data-quick-reply-badge="true"
                         className={cn(
                           "shrink-0 text-2xs",
                           isSelected ? "text-primary" : "text-muted-foreground",
