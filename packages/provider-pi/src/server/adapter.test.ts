@@ -5958,12 +5958,13 @@ describe("PiAdapterV2", () => {
         ["ui-custom", "2"],
         ["ui-custom-parallel", "3. Type something."],
       ]) {
+        // Pi drops an omitted placeholder from the request, so the follow-up may have none.
         yield* fake.emit({
           type: "extension_ui_request",
           id,
           method: "input",
           title: followUpTitle,
-          placeholder: "",
+          ...(id === "ui-custom" ? { placeholder: "" } : {}),
         });
         const nextTitle = `Next question after ${id}?`;
         yield* fake.emit({
