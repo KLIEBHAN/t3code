@@ -1,3 +1,5 @@
+import "~/index.css";
+
 import { createElement, useState } from "react";
 import { describe, expect, it, vi } from "vite-plus/test";
 import { userEvent } from "vite-plus/test/browser";
@@ -11,7 +13,8 @@ import type { QuickReplyOption } from "./quickReplySuggestions";
 const OPTIONS: ReadonlyArray<QuickReplyOption> = [
   {
     id: "0:keep strict schemas for api contracts",
-    label: "Keep strict schemas for API contracts and add a…",
+    label:
+      "Keep strict schemas for API contracts and add a lightweight adapter for flexible UI state",
     prompt:
       "Keep strict schemas for API contracts and add a lightweight adapter for flexible UI state.",
     recommended: true,
@@ -253,6 +256,64 @@ describe("QuickReplySuggestionsCard", () => {
       const popup = document.querySelector('[data-slot="tooltip-popup"]');
       expect(popup?.textContent).toContain(OPTIONS[0]!.prompt);
     });
+  });
+
+  it("renders full labels when wide enough and clips headline and pills with CSS ellipsis when narrow", async () => {
+    const container = document.createElement("div");
+    container.style.width = "760px";
+    const longHeadline =
+      "Should we migrate every legacy workspace environment record synchronously during startup before opening the socket or lazily on first thread load across all hosts?";
+    await using screen = await render(
+      createElement(
+        SharedTooltipProvider,
+        null,
+        createElement(
+          ComposerBanner.Root,
+          null,
+          createElement(QuickReplySuggestionsCard, {
+            headline: longHeadline,
+            options: OPTIONS,
+            loading: false,
+            onSendReply: vi.fn(),
+            onRefresh: vi.fn(),
+            onDismiss: vi.fn(),
+          }),
+        ),
+      ),
+      { container },
+    );
+
+    const firstOption = screen.container.querySelectorAll("button[aria-pressed]")[0] as
+      | HTMLButtonElement
+      | undefined;
+    expect(firstOption).toBeDefined();
+    const labelSpan = firstOption!.querySelector("span") as HTMLSpanElement | null;
+    const badgeSpan = firstOption!.querySelectorAll("span")[1] as HTMLSpanElement | undefined;
+    const headlineSpan = screen.container.querySelector(
+      '[data-slot="composer-banner-content"] span',
+    ) as HTMLSpanElement | null;
+    expect(labelSpan).not.toBeNull();
+    expect(badgeSpan?.textContent).toBe("Recommended");
+    expect(headlineSpan?.textContent).toBe(longHeadline);
+
+    // Wide composer: the 90-char pill fits on a single line without clipping.
+    expect(labelSpan!.scrollWidth).toBeLessThanOrEqual(labelSpan!.clientWidth + 1);
+    expect(firstOption!.getBoundingClientRect().right).toBeLessThanOrEqual(
+      container.getBoundingClientRect().right + 1,
+    );
+
+    // Narrow composer: CSS truncates both headline and pill inside the container while keeping Recommended visible.
+    container.style.width = "280px";
+    const narrowRight = container.getBoundingClientRect().right + 1;
+    expect(firstOption!.getBoundingClientRect().right).toBeLessThanOrEqual(narrowRight);
+    expect(badgeSpan!.getBoundingClientRect().right).toBeLessThanOrEqual(
+      firstOption!.getBoundingClientRect().right + 1,
+    );
+    expect(labelSpan!.scrollWidth).toBeGreaterThan(labelSpan!.clientWidth);
+    expect(getComputedStyle(labelSpan!).textOverflow).toBe("ellipsis");
+    expect(headlineSpan!.getBoundingClientRect().right).toBeLessThanOrEqual(narrowRight);
+    expect(headlineSpan!.scrollWidth).toBeGreaterThan(headlineSpan!.clientWidth);
+    expect(getComputedStyle(headlineSpan!).textOverflow).toBe("ellipsis");
   });
 
   it("triggers onRefresh when the refresh button is clicked", async () => {

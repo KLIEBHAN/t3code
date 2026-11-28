@@ -7,7 +7,6 @@ export interface QuickReplyOption {
   readonly recommended: boolean;
 }
 
-const MAX_HEADLINE_CHARS = 140;
 const MAX_QUICK_REPLY_OPTIONS = 3;
 const TRAILING_LINES_TO_SCAN = 10;
 
@@ -30,15 +29,6 @@ function stripInlineMarkdown(text: string): string {
     .replace(/`([^`]+)`/g, "$1")
     .replace(/\s+/g, " ")
     .trim();
-}
-
-function truncateAtWordBoundary(text: string, maxChars: number): string {
-  if (text.length <= maxChars) return text;
-  const slice = text.slice(0, maxChars - 1).trimEnd();
-  const lastSpace = slice.lastIndexOf(" ");
-  const cut =
-    lastSpace >= Math.floor(maxChars * 0.55) ? slice.slice(0, lastSpace).trimEnd() : slice;
-  return `${cut}…`;
 }
 
 function hasReadableWords(text: string): boolean {
@@ -77,12 +67,12 @@ function extractLastQuestionSentence(text: string): string | null {
     }
   }
   const candidate = stripInlineMarkdown(text.slice(start, end));
-  return hasReadableWords(candidate) ? truncateAtWordBoundary(candidate, MAX_HEADLINE_CHARS) : null;
+  return hasReadableWords(candidate) ? candidate : null;
 }
 
 /**
  * Scans the latest assistant message for a concise closing question or decision prompt
- * (max 140 chars) to display above quick-reply options.
+ * to display above quick-reply options.
  */
 export function extractAssistantPromptHeadline(
   lastAssistant: string | null | undefined,
@@ -107,7 +97,7 @@ export function extractAssistantPromptHeadline(
     if (question !== null) return question;
   }
 
-  // Second pass: if the reply ends with an options list, surface its short intro prompt line.
+  // Second pass: if the reply ends with an options list, surface its intro prompt line.
   let listCount = 0;
   let introIndex = tail.length - 1;
   while (introIndex >= 0 && LIST_ITEM_PATTERN.test(tail[introIndex] ?? "")) {
@@ -117,7 +107,7 @@ export function extractAssistantPromptHeadline(
   if (listCount >= 2 && introIndex >= 0) {
     const introRaw = tail[introIndex] ?? "";
     const intro = stripInlineMarkdown(introRaw);
-    if (intro.endsWith(":") && intro.length <= MAX_HEADLINE_CHARS && hasReadableWords(intro)) {
+    if (intro.endsWith(":") && hasReadableWords(intro)) {
       return intro;
     }
   }
