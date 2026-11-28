@@ -241,6 +241,78 @@ describe("useQuickReplySuggestions", () => {
     expect(api().options.map((option) => option.prompt)).toEqual(["Run smoke test first"]);
   });
 
+  it("refreshes cleanly after a cache hit without staying stuck on stale cached options", async () => {
+    const { mount, api, element } = setup();
+    setThreadMessages("thread-cache-refresh-1", [
+      { role: "assistant", text: "Ready to ship?", runId: "run-1" },
+    ]);
+
+    await using screen = await mount({ threadId: "thread-cache-refresh-1" });
+    await act(async () => completeDraftCalls[0]!.resolve(["Option A", "Option B"]));
+    expect(api().options.map((option) => option.prompt)).toEqual(["Option A", "Option B"]);
+
+    // Toggle off and back on so display comes strictly from the LRU cache.
+    await screen.rerender(element({ threadId: "thread-cache-refresh-1", enabled: false }));
+    await screen.rerender(element({ threadId: "thread-cache-refresh-1", enabled: true }));
+    expect(completeDraftCalls).toHaveLength(1);
+    expect(api().options.map((option) => option.prompt)).toEqual(["Option A", "Option B"]);
+
+    // Refresh must set loading=true, issue a fresh request, and replace the stale cached options.
+    await act(async () => api().refresh());
+    expect(completeDraftCalls).toHaveLength(2);
+    expect(completeDraftCalls[1]!.input.fresh).toBe(true);
+    expect(api().loading).toBe(true);
+    expect(api().options.map((option) => option.prompt)).toEqual(["Option A", "Option B"]);
+
+    await act(async () => completeDraftCalls[1]!.resolve(["Option C"]));
+    expect(api().loading).toBe(false);
+    expect(api().options.map((option) => option.prompt)).toEqual(["Option C"]);
+  });
+
+  it("does not cache empty completions so a later visit retries after transient failure", async () => {
+    const { mount, api, element } = setup();
+    setThreadMessages("thread-empty-nocache-1", [
+      { role: "assistant", text: "Should I retry?", runId: "run-1" },
+    ]);
+
+    await using screen = await mount({ threadId: "thread-empty-nocache-1" });
+    await act(async () => completeDraftCalls[0]!.resolve([]));
+    expect(api().loading).toBe(false);
+    expect(api().options).toEqual([]);
+
+    // Switching away and back must retry instead of keeping [] cached permanently.
+    await screen.rerender(element({ threadId: "thread-empty-nocache-1", enabled: false }));
+    await screen.rerender(element({ threadId: "thread-empty-nocache-1", enabled: true }));
+    expect(completeDraftCalls).toHaveLength(2);
+    await act(async () => completeDraftCalls[1]!.resolve(["Yes, retry now"]));
+    expect(api().options.map((option) => option.prompt)).toEqual(["Yes, retry now"]);
+  });
+
+  it("remembers dismissed scopes across thread switches", async () => {
+    const { mount, api, element } = setup();
+    setThreadMessages("thread-dismiss-a", [
+      { role: "assistant", text: "Question A?", runId: "run-a" },
+    ]);
+    setThreadMessages("thread-dismiss-b", [
+      { role: "assistant", text: "Question B?", runId: "run-b" },
+    ]);
+
+    await using screen = await mount({ threadId: "thread-dismiss-a" });
+    await act(async () => completeDraftCalls[0]!.resolve(["Answer A"]));
+    await act(async () => api().dismiss());
+    expect(api().dismissed).toBe(true);
+
+    // Dismiss thread B too, then switch back to A: A must stay dismissed.
+    await screen.rerender(element({ threadId: "thread-dismiss-b" }));
+    await act(async () => completeDraftCalls[1]!.resolve(["Answer B"]));
+    await act(async () => api().dismiss());
+    expect(api().dismissed).toBe(true);
+
+    await screen.rerender(element({ threadId: "thread-dismiss-a" }));
+    expect(api().dismissed).toBe(true);
+    expect(api().options).toEqual([]);
+  });
+
   it("re-fetches when model or thinking settings change", async () => {
     const { mount, api, element } = setup();
     setThreadMessages("thread-scope-1", [

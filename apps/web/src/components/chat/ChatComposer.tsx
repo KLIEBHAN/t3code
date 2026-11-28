@@ -332,9 +332,9 @@ import {
   readThreadMessages,
   useDraftCompletion,
 } from "./useDraftCompletion";
+import { announcedRun } from "@t3tools/client-runtime/state/thread-activity-announcement";
 import { useSuggestionAlternatives } from "./useSuggestionAlternatives";
-import { useQuickReplySuggestions } from "./useQuickReplySuggestions";
-import { QuickReplySuggestionsCard } from "./QuickReplySuggestionsCard";
+import { ComposerQuickReplyBanner } from "./QuickReplySuggestionsCard";
 import { useServerConfigs } from "../../state/entities";
 import { useFreshSessionArmed } from "./freshSessionArms";
 
@@ -2699,34 +2699,23 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     ? null
     : ((prompt.length === 0 ? composerSuggestion : null) ?? offeredPromptSuggestion);
 
-  // Fork: clickable reply suggestions above an empty composer after a settled turn.
-  const isQuickReplyThread = routeKind !== "draft" && activeThreadId !== null;
-  const hasPendingFormalRequest =
-    activePendingApproval !== null ||
-    pendingUserInputs.length > 0 ||
-    activePendingProgress !== null;
-  const quickRepliesEnabled =
-    isQuickReplyThread &&
+  // Fork: clickable reply suggestions above an empty composer after a completed turn.
+  // Mounted as a child component so turn-item updates never re-render ChatComposer itself.
+  const latestAnnouncedRun = announcedRun(activeThread?.latestRun ?? null, activeThreadRuns);
+  const showQuickReplyBanner =
+    routeKind !== "draft" &&
+    activeThreadId !== null &&
     promptSuggestionsEnabled &&
     composerOffersSuggestions &&
+    phase !== "connecting" &&
+    latestAnnouncedRun?.status === "completed" &&
+    pendingUserInputs.length === 0 &&
     !hiddenThread &&
     !isEditingQueuedMessage &&
     !composerSendHeld &&
     prompt.trim().length === 0 &&
     !isComposerCollapsedMobile &&
     canOperateThread;
-  const quickReplies = useQuickReplySuggestions({
-    threadRef: isQuickReplyThread ? routeThreadRef : null,
-    enabled: quickRepliesEnabled,
-    isRunning: phase === "running" || phase === "connecting",
-    hasPendingFormalRequest,
-    model: draftCompletionModel,
-    fallbackSuggestion: offeredPromptSuggestion,
-  });
-  const showQuickReplySuggestions =
-    quickRepliesEnabled &&
-    !quickReplies.dismissed &&
-    (quickReplies.loading || quickReplies.options.length > 0);
 
   const handleFillQuickReplyDraft = (text: string) => {
     applyPromptReplacement(0, promptRef.current.length, text);
@@ -2738,11 +2727,12 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     promptRef.current = trimmed;
     setPrompt(trimmed);
     const didDispatch = submitComposer();
-    if (!didDispatch) {
+    if (!didDispatch && !voiceInputActive) {
       applyPromptReplacement(0, promptRef.current.length, trimmed);
     }
   };
   const handleSendQuickReplyStable = useStableCallback(handleSendQuickReply);
+  const handleRestoreQuickReplyFocusStable = useStableCallback(focusComposer);
 
   const onComposerCommandKey = (key: string, event: KeyboardEvent, isTaskItem?: boolean) => {
     if (key === "Escape" && composerSendHeld && !event.isComposing) {
@@ -3976,21 +3966,15 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
               </ComposerBanner.Root>
             </ComposerBanner.Attachment>
           ) : null}
-          {showQuickReplySuggestions ? (
-            <ComposerBanner.Attachment className="transition-opacity duration-150 ease-out starting:opacity-0 motion-reduce:transition-none">
-              <ComposerBanner.Root data-chat-composer-quick-replies="true" variant="default">
-                <QuickReplySuggestionsCard
-                  key={quickReplies.scopeKey ?? "quick-replies"}
-                  headline={quickReplies.headline}
-                  options={quickReplies.options}
-                  loading={quickReplies.loading}
-                  onSendReply={handleSendQuickReplyStable}
-                  onFillDraft={handleFillQuickReplyDraftStable}
-                  onRefresh={quickReplies.refresh}
-                  onDismiss={quickReplies.dismiss}
-                />
-              </ComposerBanner.Root>
-            </ComposerBanner.Attachment>
+          {showQuickReplyBanner ? (
+            <ComposerQuickReplyBanner
+              threadRef={routeThreadRef}
+              model={draftCompletionModel}
+              fallbackSuggestion={offeredPromptSuggestion}
+              onSendReply={handleSendQuickReplyStable}
+              onFillDraft={handleFillQuickReplyDraftStable}
+              onRestoreFocus={handleRestoreQuickReplyFocusStable}
+            />
           ) : null}
         </ComposerBanner.Column>
         <ComposerStashBadge

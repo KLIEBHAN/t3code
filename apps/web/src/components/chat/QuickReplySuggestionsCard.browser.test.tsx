@@ -158,15 +158,45 @@ describe("QuickReplySuggestionsCard", () => {
     expect(screen.container.querySelector("[data-quick-reply-preview]")).toBeNull();
   });
 
-  it("sends immediately on double-click without toggling selection off", async () => {
+  it("keeps chips stationary under the cursor for real double-click send in a bottom-anchored composer", async () => {
     const onSendReply = vi.fn();
-    await using screen = await renderCard({ onSendReply });
+    await using screen = await render(
+      createElement(
+        SharedTooltipProvider,
+        null,
+        createElement(
+          "div",
+          { style: { position: "fixed", insetInline: 0, bottom: 0, width: "640px" } },
+          createElement(
+            ComposerBanner.Root,
+            null,
+            createElement(QuickReplySuggestionsCard, {
+              headline: "Pick an option?",
+              options: OPTIONS,
+              loading: false,
+              onSendReply,
+              onFillDraft: vi.fn(),
+              onRefresh: vi.fn(),
+              onDismiss: vi.fn(),
+            }),
+          ),
+        ),
+      ),
+    );
     const secondOption = screen.container.querySelectorAll("button[aria-pressed]")[1] as
       | HTMLButtonElement
       | undefined;
-    await act(async () => {
-      secondOption!.dispatchEvent(new MouseEvent("dblclick", { bubbles: true }));
-    });
+    expect(secondOption).toBeDefined();
+    const beforeRect = secondOption!.getBoundingClientRect();
+
+    // First click opens the preview above the chips without moving the chips vertically.
+    await userEvent.click(secondOption!);
+    expect(screen.container.querySelector("[data-quick-reply-preview]")).not.toBeNull();
+    const afterRect = secondOption!.getBoundingClientRect();
+    expect(Math.abs(afterRect.top - beforeRect.top)).toBeLessThanOrEqual(1);
+
+    // Real pointer double-click hits the stationary chip and sends immediately.
+    await userEvent.dblClick(secondOption!);
     expect(onSendReply).toHaveBeenCalledWith(OPTIONS[1]!.prompt);
   });
 

@@ -1,4 +1,5 @@
 // Fork: clickable autocomplete reply-suggestion drawer rendered with native ComposerBanner slots.
+import type { ScopedThreadRef } from "@t3tools/contracts";
 import {
   MessageSquarePlusIcon,
   PencilLineIcon,
@@ -14,6 +15,8 @@ import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 import { Spinner } from "../ui/spinner";
 import { ComposerBanner } from "./ComposerBanner";
 import type { QuickReplyOption } from "./quickReplySuggestions";
+import type { DraftCompletionModel } from "./useDraftCompletion";
+import { useQuickReplySuggestions } from "./useQuickReplySuggestions";
 
 export interface QuickReplySuggestionsCardProps {
   readonly headline: string | null;
@@ -29,7 +32,8 @@ export interface QuickReplySuggestionsCardProps {
 /**
  * Compact autocomplete reply-suggestion drawer mounted inside `ComposerBanner.Root`.
  * Shows up to 3 selectable options with full-text hover tooltips, an inline preview and
- * send/edit bar once an option is selected, and instant double-click send.
+ * send/edit bar above the options once selected (keeping option buttons stationary for
+ * double-click send in bottom-anchored composers), and `Escape` to clear or dismiss.
  */
 export function QuickReplySuggestionsCard({
   headline,
@@ -52,7 +56,9 @@ export function QuickReplySuggestionsCard({
           <Spinner size="xs" tone="muted" aria-hidden="true" />
         </ComposerBanner.Icon>
         <ComposerBanner.Content>
-          <span className="truncate text-muted-foreground">Loading reply suggestions…</span>
+          <span role="status" aria-live="polite" className="truncate text-muted-foreground">
+            Loading reply suggestions…
+          </span>
         </ComposerBanner.Content>
         <ComposerBanner.Actions>
           <SharedTooltipTrigger
@@ -174,6 +180,47 @@ export function QuickReplySuggestionsCard({
       </ComposerBanner.Row>
 
       <ComposerBanner.Body className="flex flex-col gap-2 pe-2 pt-0.5 pb-1.5">
+        {/* Render above the chips so expanding the preview grows upward in the bottom-anchored
+            composer and never shifts the clicked chip away before a double-click's second tap. */}
+        {activeOption !== null ? (
+          <div
+            data-quick-reply-preview="true"
+            className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border/70 bg-muted/35 px-2.5 py-1.5 transition-opacity duration-150 ease-out starting:opacity-0 motion-reduce:transition-none"
+          >
+            <p className="min-w-0 flex-1 whitespace-pre-wrap break-words text-foreground/90 text-xs leading-relaxed">
+              {activeOption.prompt}
+            </p>
+            <div className="ms-auto flex shrink-0 items-center gap-1.5">
+              {onFillDraft !== undefined ? (
+                <Button
+                  disabled={sending}
+                  size="xs"
+                  variant="ghost-muted"
+                  onClick={handleFillDraft}
+                >
+                  <PencilLineIcon aria-hidden="true" />
+                  Edit in composer
+                </Button>
+              ) : null}
+              <Button
+                data-quick-reply-send="true"
+                disabled={!canSend}
+                size="xs"
+                type="button"
+                variant="default"
+                onClick={handleSend}
+              >
+                {sending ? (
+                  <Spinner size="xs" aria-hidden="true" />
+                ) : (
+                  <SendHorizontalIcon aria-hidden="true" />
+                )}
+                Send
+              </Button>
+            </div>
+          </div>
+        ) : null}
+
         <div
           role="group"
           aria-label="Suggested replies"
@@ -227,47 +274,54 @@ export function QuickReplySuggestionsCard({
             );
           })}
         </div>
-
-        {activeOption !== null ? (
-          <div
-            data-quick-reply-preview="true"
-            className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border/70 bg-muted/35 px-2.5 py-1.5 transition-opacity duration-150 ease-out starting:opacity-0 motion-reduce:transition-none"
-          >
-            <p className="min-w-0 flex-1 whitespace-pre-wrap break-words text-foreground/90 text-xs leading-relaxed">
-              {activeOption.prompt}
-            </p>
-            <div className="ms-auto flex shrink-0 items-center gap-1.5">
-              {onFillDraft !== undefined ? (
-                <Button
-                  disabled={sending}
-                  size="xs"
-                  variant="ghost-muted"
-                  onClick={handleFillDraft}
-                >
-                  <PencilLineIcon aria-hidden="true" />
-                  Edit in composer
-                </Button>
-              ) : null}
-              <Button
-                data-quick-reply-send="true"
-                disabled={!canSend}
-                size="xs"
-                type="button"
-                variant="default"
-                onClick={handleSend}
-              >
-                {sending ? (
-                  <Spinner size="xs" aria-hidden="true" />
-                ) : (
-                  <SendHorizontalIcon aria-hidden="true" />
-                )}
-                Send
-              </Button>
-            </div>
-          </div>
-        ) : null}
       </ComposerBanner.Body>
     </div>
   );
 }
 /* oxlint-enable t3code/no-untranslated-copy */
+
+/**
+ * Isolates the `visibleTurnItemsAtom` subscription from `ChatComposer` so settled turn-item updates
+ * only re-render the quick-reply banner rather than the entire composer tree.
+ */
+export function ComposerQuickReplyBanner(props: {
+  readonly threadRef: ScopedThreadRef;
+  readonly model?: DraftCompletionModel | undefined;
+  readonly fallbackSuggestion?: string | null | undefined;
+  readonly onSendReply: (text: string) => Promise<void> | void;
+  readonly onFillDraft: (text: string) => void;
+  readonly onRestoreFocus?: () => void;
+}) {
+  const quickReplies = useQuickReplySuggestions({
+    threadRef: props.threadRef,
+    enabled: true,
+    isRunning: false,
+    hasPendingFormalRequest: false,
+    model: props.model,
+    fallbackSuggestion: props.fallbackSuggestion,
+  });
+
+  if (quickReplies.dismissed || (!quickReplies.loading && quickReplies.options.length === 0)) {
+    return null;
+  }
+
+  return (
+    <ComposerBanner.Attachment className="transition-opacity duration-150 ease-out starting:opacity-0 motion-reduce:transition-none">
+      <ComposerBanner.Root data-chat-composer-quick-replies="true" variant="default">
+        <QuickReplySuggestionsCard
+          key={quickReplies.scopeKey ?? "quick-replies"}
+          headline={quickReplies.headline}
+          options={quickReplies.options}
+          loading={quickReplies.loading}
+          onSendReply={props.onSendReply}
+          onFillDraft={props.onFillDraft}
+          onRefresh={quickReplies.refresh}
+          onDismiss={() => {
+            quickReplies.dismiss();
+            props.onRestoreFocus?.();
+          }}
+        />
+      </ComposerBanner.Root>
+    </ComposerBanner.Attachment>
+  );
+}

@@ -8,7 +8,7 @@ import {
   type ScopedThreadRef,
 } from "@t3tools/contracts";
 import { Atom } from "effect/reactivity";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 
 import { useStableCallback } from "../../hooks/useStableCallback";
 import { useServerConfigs } from "../../state/entities";
@@ -42,10 +42,31 @@ export interface UseQuickReplySuggestionsResult {
 const EMPTY_TURN_ITEMS_ATOM = Atom.make<ReadonlyArray<OrchestrationV2ProjectedTurnItem>>([]);
 const EMPTY_OPTIONS: ReadonlyArray<QuickReplyOption> = [];
 const QUICK_REPLY_CACHE_MAX = 64;
+const DISMISSED_SCOPES_MAX = 128;
 
-// Client-side LRU cache keyed by thread, latest exchange, model, and thinking so switching back renders in 0ms.
+// Client-side LRU cache keyed by thread, latest exchange, model, and thinking so switching back
+// renders in 0ms. Exposed via a version counter so React Compiler never holds stale map lookups.
 const quickReplyCache = new Map<string, ReadonlyArray<string>>();
 const inFlightRequests = new Map<string, Promise<ReadonlyArray<string> | null>>();
+const cacheGenerations = new Map<string, number>();
+let cacheVersion = 0;
+const cacheListeners = new Set<() => void>();
+const subscribeCache = (listener: () => void) => {
+  cacheListeners.add(listener);
+  return () => cacheListeners.delete(listener);
+};
+const readCacheVersion = () => cacheVersion;
+const notifyCacheChange = () => {
+  cacheVersion += 1;
+  for (const listener of cacheListeners) listener();
+};
+
+function readQuickReplyCache(
+  key: string | null,
+  _version: number,
+): ReadonlyArray<string> | undefined {
+  return key === null ? undefined : quickReplyCache.get(key);
+}
 
 function writeQuickReplyCache(key: string, completions: ReadonlyArray<string>): void {
   quickReplyCache.delete(key);
@@ -54,6 +75,35 @@ function writeQuickReplyCache(key: string, completions: ReadonlyArray<string>): 
     const oldest = quickReplyCache.keys().next().value;
     if (oldest !== undefined) quickReplyCache.delete(oldest);
   }
+  notifyCacheChange();
+}
+
+function deleteQuickReplyCache(key: string): void {
+  if (quickReplyCache.delete(key)) {
+    notifyCacheChange();
+  }
+}
+
+// Dismissed scopes live module-wide (mirroring usePromptSuggestion) so switching threads or
+// remounting the composer does not reopen a dismissed suggestion drawer for the same turn.
+let dismissedScopes: ReadonlySet<string> = new Set();
+const dismissedListeners = new Set<() => void>();
+const subscribeDismissed = (listener: () => void) => {
+  dismissedListeners.add(listener);
+  return () => dismissedListeners.delete(listener);
+};
+const readDismissed = () => dismissedScopes;
+
+function addDismissedScope(scopeKey: string): void {
+  const next = new Set(dismissedScopes);
+  next.delete(scopeKey);
+  next.add(scopeKey);
+  if (next.size > DISMISSED_SCOPES_MAX) {
+    const oldest = next.values().next().value;
+    if (oldest !== undefined) next.delete(oldest);
+  }
+  dismissedScopes = next;
+  for (const listener of dismissedListeners) listener();
 }
 
 /**
@@ -125,7 +175,8 @@ export function useQuickReplySuggestions(input: {
     threadKey !== null && exchangeKey !== null ? `${threadKey}\u0000${exchangeKey}` : null;
   const cacheKey = scopeKey !== null ? `${scopeKey}\u0000${modelKey}\u0000${thinkingKey}` : null;
 
-  const [dismissedScopeKey, setDismissedScopeKey] = useState<string | null>(null);
+  const currentCacheVersion = useSyncExternalStore(subscribeCache, readCacheVersion);
+  const dismissedScopeSet = useSyncExternalStore(subscribeDismissed, readDismissed);
   const [refreshState, setRefreshState] = useState<{
     readonly cacheKey: string;
     readonly nonce: number;
@@ -138,7 +189,7 @@ export function useQuickReplySuggestions(input: {
   const [failedRequestKey, setFailedRequestKey] = useState<string | null>(null);
   const latestRequestRef = useRef(0);
 
-  const dismissed = scopeKey !== null && dismissedScopeKey === scopeKey;
+  const dismissed = scopeKey !== null && dismissedScopeSet.has(scopeKey);
   const active =
     subscribeToItems &&
     serverAllowsSuggestions &&
@@ -150,16 +201,17 @@ export function useQuickReplySuggestions(input: {
   const requestKey = active && cacheKey !== null ? `${cacheKey}\u0000${refreshNonce}` : null;
   const isFreshRefresh = refreshNonce > 0;
 
-  const cached = cacheKey !== null ? quickReplyCache.get(cacheKey) : undefined;
+  const cached = !isFreshRefresh ? readQuickReplyCache(cacheKey, currentCacheVersion) : undefined;
+  const resolvedForCurrentRequest =
+    resolved !== null && resolved.requestKey === requestKey ? resolved.completions : null;
+  const resolvedForCurrentCache =
+    resolved !== null && resolved.cacheKey === cacheKey ? resolved.completions : null;
   const completionsForDisplay =
     !active || cacheKey === null
       ? null
-      : (cached ??
-        (resolved !== null && resolved.cacheKey === cacheKey ? resolved.completions : null));
+      : (resolvedForCurrentRequest ?? cached ?? resolvedForCurrentCache);
   const requestSatisfied =
-    cached !== undefined ||
-    (resolved !== null && resolved.requestKey === requestKey) ||
-    failedRequestKey === requestKey;
+    cached !== undefined || resolvedForCurrentRequest !== null || failedRequestKey === requestKey;
   const loading = active && requestKey !== null && !requestSatisfied;
 
   const trimmedFallback = fallbackSuggestion?.trim() ?? "";
@@ -179,6 +231,7 @@ export function useQuickReplySuggestions(input: {
         input: {
           draft: "",
           alternatives: DRAFT_COMPLETION_MAX_ALTERNATIVES,
+          // DraftCompletion.complete requires manual: true to predict whole prompts for an empty draft.
           manual: true,
           ...(fresh ? { fresh: true } : {}),
           context: draftCompletionContext(exchange),
@@ -191,13 +244,20 @@ export function useQuickReplySuggestions(input: {
   useEffect(() => {
     const seq = ++latestRequestRef.current;
     if (!active || environmentId === null || cacheKey === null || requestKey === null) return;
-    if (quickReplyCache.has(cacheKey)) return;
+    if (!isFreshRefresh && quickReplyCache.has(cacheKey)) return;
 
     let pending = isFreshRefresh ? undefined : inFlightRequests.get(cacheKey);
     if (pending === undefined) {
+      const generation = (cacheGenerations.get(cacheKey) ?? 0) + 1;
+      cacheGenerations.set(cacheKey, generation);
       const requestPromise = fetchCompletions(environmentId, isFreshRefresh);
       const settled = requestPromise.then((completions) => {
-        if (completions !== null) {
+        // Never cache empty replies (cold-start timeouts return [] as Success) and ignore stale generations.
+        if (
+          completions !== null &&
+          completions.length > 0 &&
+          cacheGenerations.get(cacheKey) === generation
+        ) {
           writeQuickReplyCache(cacheKey, completions);
         }
         return completions;
@@ -223,11 +283,11 @@ export function useQuickReplySuggestions(input: {
 
   const refresh = useStableCallback(() => {
     if (!active || cacheKey === null) return;
-    const previousCached = quickReplyCache.get(cacheKey);
-    if (previousCached !== undefined && requestKey !== null) {
-      setResolved({ cacheKey, requestKey, completions: previousCached });
+    const previousDisplayed = quickReplyCache.get(cacheKey) ?? resolvedForCurrentCache;
+    if (previousDisplayed !== null && previousDisplayed !== undefined && requestKey !== null) {
+      setResolved({ cacheKey, requestKey, completions: previousDisplayed });
     }
-    quickReplyCache.delete(cacheKey);
+    deleteQuickReplyCache(cacheKey);
     inFlightRequests.delete(cacheKey);
     setFailedRequestKey(null);
     setRefreshState((current) => ({
@@ -239,7 +299,7 @@ export function useQuickReplySuggestions(input: {
   const dismiss = useStableCallback(() => {
     if (scopeKey === null) return;
     latestRequestRef.current += 1;
-    setDismissedScopeKey(scopeKey);
+    addDismissedScope(scopeKey);
   });
 
   return {
