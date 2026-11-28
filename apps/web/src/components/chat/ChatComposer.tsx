@@ -807,6 +807,12 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
   const uploadsByImageId = useAttachmentUploadStore((state) => state.uploadsByImageId);
   const openPrLink = useOpenPrLink(routeThreadRef);
   const [previewFileId, setPreviewFileId] = useState<string | null>(null);
+  // Fork: tracks a quick-reply suggestion inserted into the composer so the banner stays open
+  // for switching options or double-click send until the user edits the draft.
+  const [quickReplyDraft, setQuickReplyDraft] = useState<{
+    readonly targetKey: string;
+    readonly text: string;
+  } | null>(null);
   const previewFile = composerFiles.find((file) => file.id === previewFileId);
   const composerContextActions = {
     environmentId,
@@ -1801,6 +1807,9 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     if (promptHistoryPositionRef.current?.position.recalled !== nextPrompt) {
       promptHistoryPositionRef.current = null;
     }
+    if (quickReplyDraft !== null && quickReplyDraft.text !== nextPrompt) {
+      setQuickReplyDraft(null);
+    }
     const referenced = new Set(contextIds);
     const retained = retainedContextPayloads;
 
@@ -2652,6 +2661,10 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     // Cut as the extension keeps it; the start of a message often names the result.
     return draftCompletionContext(latestExchange(readThreadMessages(routeThreadRef)));
   };
+  const isPromptFilledByQuickReply =
+    quickReplyDraft !== null &&
+    quickReplyDraft.targetKey === composerDraftTargetKey &&
+    prompt === quickReplyDraft.text;
   const nextPromptGhost =
     offeredPromptSuggestion !== null && offeredPromptSuggestion.startsWith(prompt)
       ? offeredPromptSuggestion
@@ -2660,7 +2673,11 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     environmentId,
     targetKey: composerDraftTargetKey,
     draft: prompt,
-    enabled: promptSuggestionsEnabled && composerOffersSuggestions && nextPromptGhost === null,
+    enabled:
+      promptSuggestionsEnabled &&
+      composerOffersSuggestions &&
+      nextPromptGhost === null &&
+      !isPromptFilledByQuickReply,
     model: draftCompletionModel,
     readContext: readDraftCompletionContext,
   });
@@ -2703,7 +2720,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     ? null
     : ((prompt.length === 0 ? composerSuggestion : null) ?? offeredPromptSuggestion);
 
-  // Fork: clickable reply suggestions above an empty composer after a completed turn.
+  // Fork: clickable reply suggestions above an empty (or quick-reply-filled) composer after a completed turn.
   // Mounted as a child component so turn-item updates never re-render ChatComposer itself.
   const latestAnnouncedRun = announcedRun(activeThread?.latestRun ?? null, activeThreadRuns);
   const showQuickReplyBanner =
@@ -2717,17 +2734,20 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     !hiddenThread &&
     !isEditingQueuedMessage &&
     !composerSendHeld &&
-    prompt.trim().length === 0 &&
+    (prompt.trim().length === 0 || isPromptFilledByQuickReply) &&
     !isComposerCollapsedMobile &&
     canOperateThread;
 
   const handleFillQuickReplyDraft = (text: string) => {
-    applyPromptReplacement(0, promptRef.current.length, text);
+    if (applyPromptReplacement(0, promptRef.current.length, text)) {
+      setQuickReplyDraft({ targetKey: composerDraftTargetKey, text });
+    }
   };
   const handleFillQuickReplyDraftStable = useStableCallback(handleFillQuickReplyDraft);
   const handleSendQuickReply = (text: string) => {
     const trimmed = text.trim();
     if (trimmed.length === 0) return;
+    setQuickReplyDraft(null);
     promptRef.current = trimmed;
     setPrompt(trimmed);
     const didDispatch = submitComposer();
@@ -3987,6 +4007,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
               threadRef={routeThreadRef}
               model={draftCompletionModel}
               fallbackSuggestion={offeredPromptSuggestion}
+              activePrompt={isPromptFilledByQuickReply ? quickReplyDraft.text : null}
               onSendReply={handleSendQuickReplyStable}
               onFillDraft={handleFillQuickReplyDraftStable}
               onRestoreFocus={handleRestoreQuickReplyFocusStable}

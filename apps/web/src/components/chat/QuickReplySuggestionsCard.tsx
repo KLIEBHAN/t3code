@@ -1,11 +1,6 @@
 // Fork: clickable autocomplete reply-suggestion drawer rendered with native ComposerBanner slots.
 import type { ScopedThreadRef } from "@t3tools/contracts";
-import {
-  MessageSquarePlusIcon,
-  PencilLineIcon,
-  RotateCwIcon,
-  SendHorizontalIcon,
-} from "lucide-react";
+import { MessageSquarePlusIcon, RotateCwIcon } from "lucide-react";
 import { useState, type KeyboardEvent } from "react";
 
 import { cn } from "~/lib/utils";
@@ -21,9 +16,10 @@ import { useQuickReplySuggestions } from "./useQuickReplySuggestions";
 export interface QuickReplySuggestionsCardProps {
   readonly headline: string | null;
   readonly options: ReadonlyArray<QuickReplyOption>;
+  readonly activePrompt?: string | null | undefined;
   readonly loading: boolean;
   readonly onSendReply: (text: string) => Promise<void> | void;
-  readonly onFillDraft?: (text: string) => void;
+  readonly onFillDraft: (text: string) => void;
   readonly onRefresh: () => void;
   readonly onDismiss: () => void;
 }
@@ -31,20 +27,19 @@ export interface QuickReplySuggestionsCardProps {
 /* oxlint-disable t3code/no-untranslated-copy -- fork text stays English */
 /**
  * Compact autocomplete reply-suggestion drawer mounted inside `ComposerBanner.Root`.
- * Shows up to 3 selectable options with full-text hover tooltips, an inline preview and
- * send/edit bar above the options once selected (keeping option buttons stationary for
- * double-click send in bottom-anchored composers), and `Escape` to clear or dismiss.
+ * Shows up to 3 clickable options with full-text hover tooltips: single click inserts the
+ * prompt directly into the composer, double-click sends immediately, and `Escape` dismisses.
  */
 export function QuickReplySuggestionsCard({
   headline,
   options,
+  activePrompt,
   loading,
   onSendReply,
   onFillDraft,
   onRefresh,
   onDismiss,
 }: QuickReplySuggestionsCardProps) {
-  const [selectedOptionId, setSelectedOptionId] = useState<string | null>(null);
   const [sending, setSending] = useState(false);
 
   if (!loading && options.length === 0) return null;
@@ -72,13 +67,6 @@ export function QuickReplySuggestionsCard({
     );
   }
 
-  const activeOption =
-    selectedOptionId !== null
-      ? (options.find((option) => option.id === selectedOptionId) ?? null)
-      : null;
-  const pendingReplyText = activeOption?.prompt.trim() ?? "";
-  const canSend = pendingReplyText.length > 0 && !sending;
-
   const sendText = (rawText: string) => {
     const trimmed = rawText.trim();
     if (trimmed.length === 0 || sending) return;
@@ -86,7 +74,6 @@ export function QuickReplySuggestionsCard({
     void Promise.resolve(onSendReply(trimmed)).then(
       () => {
         setSending(false);
-        setSelectedOptionId(null);
       },
       () => {
         setSending(false);
@@ -94,31 +81,11 @@ export function QuickReplySuggestionsCard({
     );
   };
 
-  const handleSend = () => {
-    if (!canSend) return;
-    sendText(pendingReplyText);
-  };
-
   const handleKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
     if (event.key === "Escape") {
       event.preventDefault();
-      if (activeOption !== null) {
-        setSelectedOptionId(null);
-      } else {
-        onDismiss();
-      }
-      return;
+      onDismiss();
     }
-    if (event.key === "Enter" && (event.metaKey || event.ctrlKey) && canSend) {
-      event.preventDefault();
-      sendText(pendingReplyText);
-    }
-  };
-
-  const handleFillDraft = () => {
-    if (!onFillDraft || pendingReplyText.length === 0 || sending) return;
-    onFillDraft(pendingReplyText);
-    setSelectedOptionId(null);
   };
 
   return (
@@ -180,54 +147,14 @@ export function QuickReplySuggestionsCard({
       </ComposerBanner.Row>
 
       <ComposerBanner.Body className="flex flex-col gap-2 pe-2 pt-0.5 pb-1.5">
-        {/* Render above the chips so expanding the preview grows upward in the bottom-anchored
-            composer and never shifts the clicked chip away before a double-click's second tap. */}
-        {activeOption !== null ? (
-          <div
-            data-quick-reply-preview="true"
-            className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border/70 bg-muted/35 px-2.5 py-1.5 transition-opacity duration-150 ease-out starting:opacity-0 motion-reduce:transition-none"
-          >
-            <p className="min-w-0 flex-1 whitespace-pre-wrap break-words text-foreground/90 text-xs leading-relaxed">
-              {activeOption.prompt}
-            </p>
-            <div className="ms-auto flex shrink-0 items-center gap-1.5">
-              {onFillDraft !== undefined ? (
-                <Button
-                  disabled={sending}
-                  size="xs"
-                  variant="ghost-muted"
-                  onClick={handleFillDraft}
-                >
-                  <PencilLineIcon aria-hidden="true" />
-                  Edit in composer
-                </Button>
-              ) : null}
-              <Button
-                data-quick-reply-send="true"
-                disabled={!canSend}
-                size="xs"
-                type="button"
-                variant="default"
-                onClick={handleSend}
-              >
-                {sending ? (
-                  <Spinner size="xs" aria-hidden="true" />
-                ) : (
-                  <SendHorizontalIcon aria-hidden="true" />
-                )}
-                Send
-              </Button>
-            </div>
-          </div>
-        ) : null}
-
         <div
           role="group"
           aria-label="Suggested replies"
           className="flex flex-wrap items-center gap-1.5"
         >
           {options.map((option) => {
-            const isSelected = activeOption?.id === option.id;
+            const isSelected =
+              activePrompt !== undefined && activePrompt !== null && activePrompt === option.prompt;
             return (
               <SharedTooltipTrigger
                 key={option.id}
@@ -235,7 +162,7 @@ export function QuickReplySuggestionsCard({
                   <span className="flex max-w-sm flex-col gap-1 whitespace-normal break-words text-left">
                     <span>{option.prompt}</span>
                     <span className="text-2xs opacity-75">
-                      Click to preview · Double-click to send
+                      Click to insert · Double-click to send
                     </span>
                   </span>
                 }
@@ -246,8 +173,8 @@ export function QuickReplySuggestionsCard({
                     aria-pressed={isSelected}
                     disabled={sending}
                     onClick={(event) => {
-                      if (event.detail > 1) return;
-                      setSelectedOptionId((current) => (current === option.id ? null : option.id));
+                      if (event.detail > 1 || sending) return;
+                      onFillDraft(option.prompt);
                     }}
                     onDoubleClick={() => sendText(option.prompt)}
                     className={cn(
@@ -288,6 +215,7 @@ export function ComposerQuickReplyBanner(props: {
   readonly threadRef: ScopedThreadRef;
   readonly model?: DraftCompletionModel | undefined;
   readonly fallbackSuggestion?: string | null | undefined;
+  readonly activePrompt?: string | null | undefined;
   readonly onSendReply: (text: string) => Promise<void> | void;
   readonly onFillDraft: (text: string) => void;
   readonly onRestoreFocus?: () => void;
@@ -312,6 +240,7 @@ export function ComposerQuickReplyBanner(props: {
           key={quickReplies.scopeKey ?? "quick-replies"}
           headline={quickReplies.headline}
           options={quickReplies.options}
+          activePrompt={props.activePrompt}
           loading={quickReplies.loading}
           onSendReply={props.onSendReply}
           onFillDraft={props.onFillDraft}

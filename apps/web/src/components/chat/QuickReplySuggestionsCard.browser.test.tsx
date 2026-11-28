@@ -1,6 +1,6 @@
 import "~/index.css";
 
-import { createElement, useState } from "react";
+import { createElement, useRef, useState } from "react";
 import { describe, expect, it, vi } from "vite-plus/test";
 import { userEvent } from "vite-plus/test/browser";
 
@@ -30,6 +30,7 @@ const OPTIONS: ReadonlyArray<QuickReplyOption> = [
 function renderCard(props: {
   headline?: string | null;
   options?: ReadonlyArray<QuickReplyOption>;
+  activePrompt?: string | null;
   loading?: boolean;
   onSendReply?: (text: string) => Promise<void> | void;
   onFillDraft?: (text: string) => void;
@@ -46,9 +47,10 @@ function renderCard(props: {
         createElement(QuickReplySuggestionsCard, {
           headline: props.headline ?? null,
           options: props.options ?? OPTIONS,
+          activePrompt: props.activePrompt ?? null,
           loading: props.loading ?? false,
           onSendReply: props.onSendReply ?? vi.fn(),
-          ...(props.onFillDraft !== undefined ? { onFillDraft: props.onFillDraft } : {}),
+          onFillDraft: props.onFillDraft ?? vi.fn(),
           onRefresh: props.onRefresh ?? vi.fn(),
           onDismiss: props.onDismiss ?? vi.fn(),
         }),
@@ -77,148 +79,128 @@ describe("QuickReplySuggestionsCard", () => {
     expect(onDismiss).toHaveBeenCalledTimes(1);
   });
 
-  it("shows the headline and option buttons without a footer until one is selected", async () => {
-    await using screen = await renderCard({
-      headline: "Which approach should we take?",
-      onFillDraft: vi.fn(),
-    });
+  it("inserts the full prompt into the composer on single click without an inline preview", async () => {
+    const onFillDraft = vi.fn();
+    const onSendReply = vi.fn();
+    function Harness() {
+      const [activePrompt, setActivePrompt] = useState<string | null>(null);
+      return createElement(
+        SharedTooltipProvider,
+        null,
+        createElement(
+          ComposerBanner.Root,
+          null,
+          createElement(QuickReplySuggestionsCard, {
+            headline: "Which approach should we take?",
+            options: OPTIONS,
+            activePrompt,
+            loading: false,
+            onSendReply,
+            onFillDraft: (text) => {
+              onFillDraft(text);
+              setActivePrompt(text);
+            },
+            onRefresh: vi.fn(),
+            onDismiss: vi.fn(),
+          }),
+        ),
+      );
+    }
+    await using screen = await render(createElement(Harness));
     expect(screen.container.textContent).toContain("Which approach should we take?");
     expect(screen.container.textContent).toContain("Recommended");
     expect(screen.container.querySelector("[data-quick-reply-preview]")).toBeNull();
 
-    const firstOption = screen.container.querySelectorAll("button[aria-pressed]")[0] as
-      | HTMLButtonElement
-      | undefined;
+    const optionButtons = screen.container.querySelectorAll("button[aria-pressed]");
+    const firstOption = optionButtons[0] as HTMLButtonElement | undefined;
+    const secondOption = optionButtons[1] as HTMLButtonElement | undefined;
     expect(firstOption?.getAttribute("aria-pressed")).toBe("false");
+    expect(secondOption?.getAttribute("aria-pressed")).toBe("false");
 
-    await act(async () => firstOption!.click());
+    await userEvent.click(firstOption!);
+    expect(onFillDraft).toHaveBeenCalledTimes(1);
+    expect(onFillDraft).toHaveBeenCalledWith(OPTIONS[0]!.prompt);
+    expect(onSendReply).not.toHaveBeenCalled();
     expect(firstOption?.getAttribute("aria-pressed")).toBe("true");
-    const preview = screen.container.querySelector("[data-quick-reply-preview]");
-    expect(preview?.textContent).toContain(OPTIONS[0]!.prompt);
-    expect(preview?.textContent).toContain("Edit in composer");
-    expect(preview?.textContent).toContain("Send");
-
-    // Clicking the selected option again toggles the preview closed.
-    await act(async () => firstOption!.click());
-    expect(firstOption?.getAttribute("aria-pressed")).toBe("false");
+    expect(secondOption?.getAttribute("aria-pressed")).toBe("false");
     expect(screen.container.querySelector("[data-quick-reply-preview]")).toBeNull();
+
+    await userEvent.click(secondOption!);
+    expect(onFillDraft).toHaveBeenCalledTimes(2);
+    expect(onFillDraft).toHaveBeenLastCalledWith(OPTIONS[1]!.prompt);
+    expect(firstOption?.getAttribute("aria-pressed")).toBe("false");
+    expect(secondOption?.getAttribute("aria-pressed")).toBe("true");
   });
 
-  it("sends the selected full prompt via Send without submitting an enclosing composer form", async () => {
+  it("sends on real double-click without submitting an enclosing form even when click 1 fills and focuses the composer", async () => {
+    const onFillDraft = vi.fn();
     const onSendReply = vi.fn();
     const onOuterSubmit = vi.fn((event: Event) => event.preventDefault());
-    await using screen = await render(
-      createElement(
-        SharedTooltipProvider,
-        null,
-        createElement(
-          "form",
-          { onSubmit: onOuterSubmit },
-          createElement(
-            ComposerBanner.Root,
-            null,
-            createElement(QuickReplySuggestionsCard, {
-              headline: null,
-              options: OPTIONS,
-              loading: false,
-              onSendReply,
-              onRefresh: vi.fn(),
-              onDismiss: vi.fn(),
-            }),
-          ),
-        ),
-      ),
-    );
-    expect(screen.container.querySelectorAll("form")).toHaveLength(1);
-    const firstOption = screen.container.querySelectorAll("button[aria-pressed]")[0] as
-      | HTMLButtonElement
-      | undefined;
-    await act(async () => firstOption!.click());
-
-    const sendButton = screen.container.querySelector(
-      '[data-quick-reply-send="true"]',
-    ) as HTMLButtonElement | null;
-    expect(sendButton).not.toBeNull();
-    await act(async () => sendButton!.click());
-    expect(onOuterSubmit).not.toHaveBeenCalled();
-    expect(onSendReply).toHaveBeenCalledWith(OPTIONS[0]!.prompt);
-    expect(screen.container.querySelector("[data-quick-reply-preview]")).toBeNull();
-  });
-
-  it("fills the composer draft via Edit in composer", async () => {
-    const onFillDraft = vi.fn();
-    await using screen = await renderCard({ onFillDraft });
-    const secondOption = screen.container.querySelectorAll("button[aria-pressed]")[1] as
-      | HTMLButtonElement
-      | undefined;
-    await act(async () => secondOption!.click());
-
-    const buttons = [...screen.container.querySelectorAll("button")];
-    const editButton = buttons.find((button) => button.textContent?.includes("Edit in composer"));
-    expect(editButton).toBeDefined();
-    await act(async () => editButton!.click());
-    expect(onFillDraft).toHaveBeenCalledWith(OPTIONS[1]!.prompt);
-    expect(screen.container.querySelector("[data-quick-reply-preview]")).toBeNull();
-  });
-
-  it("keeps chips stationary under the cursor for real double-click send in a bottom-anchored composer", async () => {
-    const onSendReply = vi.fn();
-    await using screen = await render(
-      createElement(
+    function Harness() {
+      const [draft, setDraft] = useState("");
+      const editorRef = useRef<HTMLTextAreaElement | null>(null);
+      return createElement(
         SharedTooltipProvider,
         null,
         createElement(
           "div",
           { style: { position: "fixed", insetInline: 0, bottom: 0, width: "640px" } },
           createElement(
-            ComposerBanner.Root,
-            null,
-            createElement(QuickReplySuggestionsCard, {
-              headline: "Pick an option?",
-              options: OPTIONS,
-              loading: false,
-              onSendReply,
-              onFillDraft: vi.fn(),
-              onRefresh: vi.fn(),
-              onDismiss: vi.fn(),
+            "form",
+            { onSubmit: onOuterSubmit },
+            createElement(
+              ComposerBanner.Root,
+              null,
+              createElement(QuickReplySuggestionsCard, {
+                headline: "Pick an option?",
+                options: OPTIONS,
+                activePrompt: draft || null,
+                loading: false,
+                onSendReply: (text) => {
+                  onSendReply(text);
+                  setDraft("");
+                },
+                onFillDraft: (text) => {
+                  onFillDraft(text);
+                  setDraft(text);
+                  editorRef.current?.focus();
+                },
+                onRefresh: vi.fn(),
+                onDismiss: vi.fn(),
+              }),
+            ),
+            createElement("textarea", {
+              ref: editorRef,
+              value: draft,
+              onChange: (event: { target: { value: string } }) => setDraft(event.target.value),
+              rows: 2,
             }),
           ),
         ),
-      ),
-    );
+      );
+    }
+    await using screen = await render(createElement(Harness));
+    expect(screen.container.querySelectorAll("form")).toHaveLength(1);
     const secondOption = screen.container.querySelectorAll("button[aria-pressed]")[1] as
       | HTMLButtonElement
       | undefined;
     expect(secondOption).toBeDefined();
     const beforeRect = secondOption!.getBoundingClientRect();
 
-    // First click opens the preview above the chips without moving the chips vertically.
-    await userEvent.click(secondOption!);
-    expect(screen.container.querySelector("[data-quick-reply-preview]")).not.toBeNull();
+    await userEvent.dblClick(secondOption!);
+    expect(onOuterSubmit).not.toHaveBeenCalled();
+    expect(onFillDraft).toHaveBeenCalledTimes(1);
+    expect(onFillDraft).toHaveBeenCalledWith(OPTIONS[1]!.prompt);
+    expect(onSendReply).toHaveBeenCalledTimes(1);
+    expect(onSendReply).toHaveBeenCalledWith(OPTIONS[1]!.prompt);
     const afterRect = secondOption!.getBoundingClientRect();
     expect(Math.abs(afterRect.top - beforeRect.top)).toBeLessThanOrEqual(1);
-
-    // Real pointer double-click hits the stationary chip and sends immediately.
-    await userEvent.dblClick(secondOption!);
-    expect(onSendReply).toHaveBeenCalledWith(OPTIONS[1]!.prompt);
   });
 
-  it("clears selection on Escape and dismisses on a second Escape", async () => {
+  it("dismisses on Escape", async () => {
     const onDismiss = vi.fn();
-    await using screen = await renderCard({ onDismiss });
+    await using screen = await renderCard({ onDismiss, activePrompt: OPTIONS[0]!.prompt });
     const card = screen.container.querySelector('[data-quick-reply-suggestions="composer"]')!;
-    const firstOption = screen.container.querySelectorAll("button[aria-pressed]")[0] as
-      | HTMLButtonElement
-      | undefined;
-
-    await act(async () => firstOption!.click());
-    expect(screen.container.querySelector("[data-quick-reply-preview]")).not.toBeNull();
-
-    await act(async () => {
-      card.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
-    });
-    expect(screen.container.querySelector("[data-quick-reply-preview]")).toBeNull();
-    expect(onDismiss).not.toHaveBeenCalled();
 
     await act(async () => {
       card.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
@@ -226,7 +208,7 @@ describe("QuickReplySuggestionsCard", () => {
     expect(onDismiss).toHaveBeenCalledTimes(1);
   });
 
-  it("shows the full untruncated prompt in a tooltip on hover", async () => {
+  it("shows the full untruncated prompt and insert/send hint in a tooltip on hover", async () => {
     function Harness() {
       const [options] = useState(OPTIONS);
       return createElement(
@@ -240,6 +222,7 @@ describe("QuickReplySuggestionsCard", () => {
             options,
             loading: false,
             onSendReply: vi.fn(),
+            onFillDraft: vi.fn(),
             onRefresh: vi.fn(),
             onDismiss: vi.fn(),
           }),
@@ -255,6 +238,7 @@ describe("QuickReplySuggestionsCard", () => {
     await vi.waitFor(() => {
       const popup = document.querySelector('[data-slot="tooltip-popup"]');
       expect(popup?.textContent).toContain(OPTIONS[0]!.prompt);
+      expect(popup?.textContent).toContain("Click to insert · Double-click to send");
     });
   });
 
@@ -275,6 +259,7 @@ describe("QuickReplySuggestionsCard", () => {
             options: OPTIONS,
             loading: false,
             onSendReply: vi.fn(),
+            onFillDraft: vi.fn(),
             onRefresh: vi.fn(),
             onDismiss: vi.fn(),
           }),
