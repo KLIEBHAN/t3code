@@ -8,7 +8,6 @@ export interface QuickReplyOption {
 }
 
 const MAX_HEADLINE_CHARS = 140;
-const MAX_PILL_LABEL_CHARS = 56;
 const MAX_QUICK_REPLY_OPTIONS = 3;
 const TRAILING_LINES_TO_SCAN = 10;
 
@@ -48,14 +47,16 @@ function hasReadableWords(text: string): boolean {
 
 /** Extracts the last sentence ending in `?` from `text`, ignoring URL query strings. */
 function extractLastQuestionSentence(text: string): string | null {
-  // Mask query-string `?` inside URLs without losing character positions for the rest.
-  const withoutUrlQueries = text.replace(/https?:\/\/\S+/g, (url) => url.replaceAll("?", " "));
+  // Mask query-string `?` inside URLs with `_` (not whitespace) so `.?` never becomes a sentence break.
+  const withoutUrlQueries = text.replace(/https?:\/\/[^\s)"'”’\]]+/g, (url) =>
+    url.replace(/\?(?=.)/g, "_"),
+  );
   let end = -1;
   for (let index = withoutUrlQueries.length - 1; index >= 0; index -= 1) {
     if (withoutUrlQueries[index] !== "?") continue;
     const next = withoutUrlQueries[index + 1];
     if (next === undefined || /[\s"'”’)\]]/.test(next)) {
-      end = index + 1;
+      end = next !== undefined && /["'”’]/.test(next) ? index + 2 : index + 1;
       break;
     }
   }
@@ -139,8 +140,7 @@ function dedupeKeyForPrompt(prompt: string): string {
 function formatPillLabel(prompt: string): string {
   const singleLine = prompt.replace(/\s+/g, " ").trim();
   const withoutTrailingPunctuation = singleLine.replace(/[.,;:]+$/g, "").trim();
-  const base = withoutTrailingPunctuation.length > 0 ? withoutTrailingPunctuation : singleLine;
-  return truncateAtWordBoundary(base, MAX_PILL_LABEL_CHARS);
+  return withoutTrailingPunctuation.length > 0 ? withoutTrailingPunctuation : singleLine;
 }
 
 /**
@@ -165,7 +165,7 @@ export function formatQuickReplyOptions(
 
   const markRecommended = uniquePrompts.length >= 2;
   return uniquePrompts.map((prompt, index) => ({
-    id: `${index}:${dedupeKeyForPrompt(prompt).slice(0, 48)}`,
+    id: `${index}:${dedupeKeyForPrompt(prompt)}`,
     label: formatPillLabel(prompt),
     prompt,
     recommended: markRecommended && index === 0,

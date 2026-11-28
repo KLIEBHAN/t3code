@@ -31,7 +31,14 @@ import {
 import { StackActions, useFocusEffect, useNavigation } from "@react-navigation/native";
 import { msg, T, useGT, useMessages } from "gt-react-native";
 import type { ReactNode } from "react";
-import { useEffect, useEffectEvent, useRef, useState, type RefObject } from "react";
+import {
+  useEffect,
+  useEffectEvent,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type RefObject,
+} from "react";
 import { Keyboard, Platform, View } from "react-native";
 import { composerImageGallery } from "../../lib/composerImageGallery";
 import { filePreviewGallery } from "../../lib/filePreviewGallery";
@@ -115,6 +122,7 @@ import { ComposerCommandPopover } from "./ComposerCommandPopover";
 import { ComposerPopoverAnchor } from "./ComposerPopoverAnchor";
 import { ComposerQueuedEditAttachments } from "./ComposerQueuedEdit";
 import { ComposerSuggestionBar, ComposerSuggestionTriggerButton } from "./ComposerSuggestionBar";
+import { runQuickReplySend } from "./composerSuggestions";
 import { useComposerCommandMenu } from "./use-composer-command-menu";
 import { useComposerSuggestions } from "./useComposerSuggestions";
 import type { ComposerEnvironmentCandidate } from "@t3tools/client-runtime/composerThreadItems";
@@ -558,6 +566,45 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
     props.onChangeDraftMessage(nextText);
     composerMenu.onSelectionChange(end);
   };
+  // Direct quick-reply send requires an unfocused, attachment-free editor so uncommitted native iOS
+  // edits or pending paste events cannot race programmatic draft replacement.
+  const canSendQuickReply =
+    (props.canOperateThread || props.connectionState !== "connected") &&
+    !isFocused &&
+    draftAttachments.length === 0 &&
+    !contextImports[composerDraftKey] &&
+    !isSubmissionLocked &&
+    sendBlockedReason === null &&
+    !modelUnavailable &&
+    pendingNativeImageCount === 0 &&
+    pendingPastedTextAttachmentCount === 0;
+  const activeThreadKey = scopedThreadKey(props.environmentId, props.selectedThread.id);
+  const latestQuickReplySendGuardRef = useRef({
+    composerDraftKey,
+    threadKey: activeThreadKey,
+    isFocused,
+    canSendQuickReply,
+    isSubmissionLocked,
+    sendBlockedReason,
+  });
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- keeps latest composer identity and send guards readable after awaiting native iOS editor flush
+  useLayoutEffect(() => {
+    latestQuickReplySendGuardRef.current = {
+      composerDraftKey,
+      threadKey: activeThreadKey,
+      isFocused,
+      canSendQuickReply,
+      isSubmissionLocked,
+      sendBlockedReason,
+    };
+  }, [
+    activeThreadKey,
+    canSendQuickReply,
+    composerDraftKey,
+    isFocused,
+    isSubmissionLocked,
+    sendBlockedReason,
+  ]);
 
   // A pending sheet presentation or focus restore has no composer left to act on.
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- disposes the pending settings sheet presentation and focus restore on unmount
@@ -603,19 +650,27 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
     settingsSheetPresentation.onEditorFocusChange(false);
     onEditorFocusChange?.(false);
   };
-  const handleSend = async (followUp?: ActiveTurnComposerAction) => {
+  const submitCurrentDraft = async (
+    followUp?: ActiveTurnComposerAction,
+    options?: { readonly skipFlush?: boolean },
+  ) => {
     if (isSubmissionLocked || sendBlockedReason !== null) return;
     // Sending now would leave a still-converting pasted image out of the turn, so wait for it.
     if (nativeImageSubmit.deferSend(followUp)) return;
     if (pendingPastedTextAttachmentCountRef.current > 0) return;
-    if (usageLimitsOffered && isUsageLimitsCommand(draftMessage) && draftAttachments.length === 0) {
+    const initialText = options?.skipFlush
+      ? getComposerDraftSnapshot(composerDraftKey).text
+      : draftMessage;
+    if (usageLimitsOffered && isUsageLimitsCommand(initialText) && draftAttachments.length === 0) {
       if (openUsageLimits()) onChangeDraftMessage("");
       return;
     }
     const threadKey = scopedThreadKey(props.environmentId, props.selectedThread.id);
     if (inFlightThreadIdsRef.current.has(threadKey)) return;
     inFlightThreadIdsRef.current.add(threadKey);
-    await inputRef.current?.flushPendingInput();
+    if (!options?.skipFlush) {
+      await inputRef.current?.flushPendingInput();
+    }
     const draftAtSend = getComposerDraftSnapshot(composerDraftKey);
     const stillSendable = () => {
       const draft = getComposerDraftSnapshot(composerDraftKey);
@@ -652,6 +707,46 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
       environmentId: props.environmentId,
       threadTitle: props.selectedThread.title,
       projectTitle: props.environmentLabel ?? "T3 Code",
+    });
+  };
+  const handleSend = (followUp?: ActiveTurnComposerAction) => submitCurrentDraft(followUp);
+  const handlePreviewQuickReply = () => {
+    if (isFocused) inputRef.current?.blur();
+  };
+  const handleFillQuickReply = (prompt: string) => {
+    suggestions.suppressDraft(prompt);
+    applySuggestionText(prompt);
+    inputRef.current?.focus();
+  };
+  const handleSendQuickReply = (prompt: string) => {
+    if (!canSendQuickReply) return;
+    const startedDraftKey = composerDraftKey;
+    const threadKey = activeThreadKey;
+    void runQuickReplySend({
+      prompt,
+      threadKey,
+      inFlightThreadIds: inFlightThreadIdsRef.current,
+      flushNativeInput: async () => {
+        await inputRef.current?.flushPendingInput();
+      },
+      canStillSendEmptyDraft: () => {
+        const latest = latestQuickReplySendGuardRef.current;
+        const currentDraft = getComposerDraftSnapshot(startedDraftKey);
+        return (
+          latest.composerDraftKey === startedDraftKey &&
+          latest.threadKey === threadKey &&
+          !latest.isFocused &&
+          latest.canSendQuickReply &&
+          !latest.isSubmissionLocked &&
+          latest.sendBlockedReason === null &&
+          pendingPastedTextAttachmentCountRef.current === 0 &&
+          pendingNativeImagePasteCountRef.current === 0 &&
+          currentDraft.text.trim().length === 0 &&
+          currentDraft.attachments.length === 0
+        );
+      },
+      applyPrompt: applySuggestionText,
+      dispatchWithoutFlush: () => submitCurrentDraft(undefined, { skipFlush: true }),
     });
   };
 
@@ -869,6 +964,14 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
             notice={suggestions.notice}
             alternativeIndex={suggestions.alternativeIndex}
             alternativeCount={suggestions.alternativeCount}
+            quickReplyScopeKey={suggestions.quickReplyScopeKey}
+            quickReplyHeadline={suggestions.quickReplyHeadline}
+            quickReplies={suggestions.quickReplies}
+            quickRepliesLoading={suggestions.quickRepliesLoading}
+            canSendQuickReply={canSendQuickReply}
+            onPreviewQuickReply={handlePreviewQuickReply}
+            onFillQuickReply={handleFillQuickReply}
+            onSendQuickReply={handleSendQuickReply}
             onAcceptAll={() => {
               const accepted = suggestions.acceptAll();
               if (accepted !== null) applySuggestionText(accepted);

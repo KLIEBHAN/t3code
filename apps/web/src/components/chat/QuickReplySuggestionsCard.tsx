@@ -251,13 +251,13 @@ export function QuickReplySuggestionsCard({
                     }}
                     onDoubleClick={() => sendText(option.prompt)}
                     className={cn(
-                      "inline-flex min-h-7 max-w-full cursor-pointer items-center gap-1.5 rounded-lg border px-2.5 py-1 text-left text-xs leading-4 transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-60",
+                      "inline-flex min-h-7 min-w-0 max-w-full cursor-pointer items-center gap-1.5 rounded-lg border px-2.5 py-1 text-left text-xs leading-4 transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-60",
                       isSelected
                         ? "border-primary bg-primary/10 text-foreground ring-1 ring-inset ring-primary/20"
                         : "border-input bg-background/80 text-foreground/90 hover:border-foreground/25 hover:bg-accent/60 hover:text-foreground dark:bg-input/32 dark:hover:bg-input/55",
                     )}
                   >
-                    <span className="truncate">{option.label}</span>
+                    <span className="min-w-0 truncate">{option.label}</span>
                     {option.recommended ? (
                       <span
                         className={cn(
