@@ -25,20 +25,38 @@ const DOUBLE_CLICK_MAX_DISTANCE_PX = 8;
 interface PointerClickRecord {
   readonly optionId: string;
   readonly prompt: string;
+  readonly button: HTMLButtonElement;
   readonly x: number;
   readonly y: number;
+  readonly rectTop: number;
+  readonly rectLeft: number;
   readonly timeStamp: number;
+  readonly inserted: boolean;
 }
 
-function matchesPreviousClickSpot(
+function rectContainsPoint(rect: DOMRect, x: number, y: number): boolean {
+  return x >= rect.left && x <= rect.right && y >= rect.top && y <= rect.bottom;
+}
+
+function didPreviousButtonShiftAway(
   last: PointerClickRecord | null,
   event: { readonly clientX: number; readonly clientY: number; readonly timeStamp: number },
 ): last is PointerClickRecord {
-  return (
-    last !== null &&
-    event.timeStamp - last.timeStamp <= DOUBLE_CLICK_GUARD_MS &&
-    Math.hypot(event.clientX - last.x, event.clientY - last.y) <= DOUBLE_CLICK_MAX_DISTANCE_PX
-  );
+  if (last === null || !last.inserted || !last.button.isConnected) {
+    return false;
+  }
+  const elapsed = event.timeStamp - last.timeStamp;
+  if (
+    elapsed < 0 ||
+    elapsed > DOUBLE_CLICK_GUARD_MS ||
+    Math.hypot(event.clientX - last.x, event.clientY - last.y) > DOUBLE_CLICK_MAX_DISTANCE_PX
+  ) {
+    return false;
+  }
+  const currentRect = last.button.getBoundingClientRect();
+  const moved =
+    Math.abs(currentRect.top - last.rectTop) > 1 || Math.abs(currentRect.left - last.rectLeft) > 1;
+  return moved && !rectContainsPoint(currentRect, last.x, last.y);
 }
 
 /**
@@ -311,23 +329,32 @@ export function QuickReplySuggestionsCard({
                       if (
                         previous !== null &&
                         previous.optionId !== option.id &&
-                        matchesPreviousClickSpot(previous, event)
+                        didPreviousButtonShiftAway(previous, event)
                       ) {
                         cancelPendingInsert();
                         sendText(previous.prompt);
                         return;
                       }
                       clearPendingInsertTimer();
-                      lastPointerClickRef.current = {
+                      const buttonRect = event.currentTarget.getBoundingClientRect();
+                      const record: PointerClickRecord = {
                         optionId: option.id,
                         prompt: option.prompt,
+                        button: event.currentTarget,
                         x: event.clientX,
                         y: event.clientY,
+                        rectTop: buttonRect.top,
+                        rectLeft: buttonRect.left,
                         timeStamp: event.timeStamp,
+                        inserted: false,
                       };
+                      lastPointerClickRef.current = record;
                       setPendingInsertOptionId(option.id);
                       pendingInsertTimerRef.current = window.setTimeout(() => {
                         pendingInsertTimerRef.current = null;
+                        if (lastPointerClickRef.current === record) {
+                          lastPointerClickRef.current = { ...record, inserted: true };
+                        }
                         setPendingInsertOptionId(null);
                         onFillDraft(option.prompt);
                       }, SINGLE_CLICK_INSERT_DELAY_MS);
@@ -336,7 +363,7 @@ export function QuickReplySuggestionsCard({
                       const previous = lastPointerClickRef.current;
                       cancelPendingInsert();
                       if (previous !== null && previous.optionId !== option.id) {
-                        if (matchesPreviousClickSpot(previous, event)) {
+                        if (didPreviousButtonShiftAway(previous, event)) {
                           sendText(previous.prompt);
                         }
                         return;

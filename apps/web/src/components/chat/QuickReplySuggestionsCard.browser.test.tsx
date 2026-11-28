@@ -312,26 +312,179 @@ describe("QuickReplySuggestionsCard", () => {
     expect(onFillDraft).toHaveBeenCalledTimes(1);
   });
 
-  it("sends the originally clicked option when OS dblclick lands on a shifted sibling at the same coordinates", async () => {
+  it("sends the originally clicked option when OS dblclick lands on a shifted sibling after insert", async () => {
+    const onFillDraft = vi.fn();
     const onSendReply = vi.fn();
-    await using screen = await renderCard({ onSendReply });
+    const multiLineOption: QuickReplyOption = {
+      id: "0:multi-line",
+      label: "First long option that grows the editor by about one chip height",
+      prompt:
+        "First long option that wraps across four lines in a narrow composer so inserting it shifts option two directly under the pointer.",
+      recommended: true,
+    };
+    const stackedOptions: ReadonlyArray<QuickReplyOption> = [multiLineOption, OPTIONS[1]!];
+    function Harness() {
+      const [draft, setDraft] = useState("");
+      return createElement(
+        SharedTooltipProvider,
+        null,
+        createElement(
+          "div",
+          { style: { position: "fixed", insetInline: 0, bottom: 0, width: "320px" } },
+          createElement(
+            ComposerBanner.Root,
+            null,
+            createElement(QuickReplySuggestionsCard, {
+              headline: "Pick an option?",
+              options: stackedOptions,
+              activePrompt: draft || null,
+              loading: false,
+              onSendReply,
+              onFillDraft: (text) => {
+                onFillDraft(text);
+                setDraft(text);
+              },
+              onRefresh: vi.fn(),
+              onDismiss: vi.fn(),
+            }),
+          ),
+          createElement(
+            "div",
+            {
+              className: "min-h-[calc(2lh+8px)] whitespace-pre-wrap break-words p-1 text-sm",
+            },
+            draft,
+          ),
+        ),
+      );
+    }
+    await using screen = await render(createElement(Harness));
     const buttons = [
       ...screen.container.querySelectorAll("button[data-quick-reply-option]"),
     ] as HTMLButtonElement[];
     expect(buttons).toHaveLength(2);
+    const rect0 = buttons[0]!.getBoundingClientRect();
+    const clickX = rect0.left + rect0.width / 2;
+    const clickY = rect0.top + rect0.height / 2;
 
-    // Simulate click 1 on option 0 followed by OS dblclick at the same screen coordinates hitting shifted option 1.
+    await userEvent.click(buttons[0]!);
+    await vi.waitFor(() => {
+      expect(onFillDraft).toHaveBeenCalledWith(multiLineOption.prompt);
+    });
+
+    const underPointer = document
+      .elementFromPoint(clickX, clickY)
+      ?.closest("button[data-quick-reply-option]") as HTMLButtonElement | null;
+    expect(underPointer).toBe(buttons[1]);
+
+    // Simulate OS dblclick firing at the same screen coordinates on the sibling that shifted under the pointer.
     await act(async () => {
-      buttons[0]!.dispatchEvent(
-        new MouseEvent("click", { bubbles: true, detail: 1, clientX: 120, clientY: 200 }),
-      );
-      buttons[1]!.dispatchEvent(
-        new MouseEvent("dblclick", { bubbles: true, detail: 2, clientX: 120, clientY: 200 }),
+      underPointer!.dispatchEvent(
+        new MouseEvent("dblclick", {
+          bubbles: true,
+          detail: 2,
+          clientX: clickX,
+          clientY: clickY,
+        }),
       );
     });
     expect(onSendReply).toHaveBeenCalledTimes(1);
-    expect(onSendReply).toHaveBeenCalledWith(OPTIONS[0]!.prompt);
+    expect(onSendReply).toHaveBeenCalledWith(multiLineOption.prompt);
     expect(onSendReply).not.toHaveBeenCalledWith(OPTIONS[1]!.prompt);
+  });
+
+  it("inserts the second option instead of sending the first when clicking two stationary neighbors within 8px", async () => {
+    const onFillDraft = vi.fn();
+    const onSendReply = vi.fn();
+    const container = document.createElement("div");
+    container.style.width = "320px";
+    await using screen = await render(
+      createElement(
+        SharedTooltipProvider,
+        null,
+        createElement(
+          ComposerBanner.Root,
+          null,
+          createElement(QuickReplySuggestionsCard, {
+            headline: "Pick an option?",
+            options: OPTIONS,
+            loading: false,
+            onSendReply,
+            onFillDraft,
+            onRefresh: vi.fn(),
+            onDismiss: vi.fn(),
+          }),
+        ),
+      ),
+      { container },
+    );
+    const buttons = [
+      ...screen.container.querySelectorAll("button[data-quick-reply-option]"),
+    ] as HTMLButtonElement[];
+    expect(buttons).toHaveLength(2);
+    const group = screen.container.querySelector('[role="group"]') as HTMLDivElement | null;
+    expect(group).not.toBeNull();
+    await vi.waitFor(() => {
+      expect(group!.getAttribute("data-quick-reply-layout")).toBe("single-column");
+    });
+
+    const clickPoints: Array<{ x: number; y: number }> = [];
+    const recordClick = (event: MouseEvent) => {
+      clickPoints.push({ x: event.clientX, y: event.clientY });
+    };
+    group!.addEventListener("click", recordClick, true);
+
+    const rect0 = buttons[0]!.getBoundingClientRect();
+    const rect1 = buttons[1]!.getBoundingClientRect();
+    // Playwright `position` is relative to the element's padding box (inset by the 1px border).
+    const pos0 = { x: Math.round(rect0.width / 2), y: Math.floor(rect0.height) - 2 };
+    const pos1 = { x: Math.round(rect1.width / 2), y: 0 };
+
+    // Rapid clicks across the 6px gap before the 220ms insert timer fires: must insert option 1, never send option 0.
+    await userEvent.click(buttons[0]!, { position: pos0 });
+    await userEvent.click(buttons[1]!, { position: pos1 });
+    expect(clickPoints).toHaveLength(2);
+    expect(
+      Math.hypot(clickPoints[1]!.x - clickPoints[0]!.x, clickPoints[1]!.y - clickPoints[0]!.y),
+    ).toBeLessThanOrEqual(8);
+    await vi.waitFor(() => {
+      expect(onFillDraft).toHaveBeenCalledTimes(1);
+    });
+    expect(onFillDraft).toHaveBeenCalledWith(OPTIONS[1]!.prompt);
+    expect(onSendReply).not.toHaveBeenCalled();
+
+    // After 220ms insert without layout shift, clicking the neighbor within 550ms and 8px still inserts option 1.
+    await userEvent.click(buttons[0]!, { position: pos0 });
+    await vi.waitFor(() => {
+      expect(onFillDraft).toHaveBeenCalledTimes(2);
+    });
+    expect(onFillDraft).toHaveBeenLastCalledWith(OPTIONS[0]!.prompt);
+    expect(Math.abs(buttons[0]!.getBoundingClientRect().top - rect0.top)).toBeLessThanOrEqual(1);
+
+    await userEvent.click(buttons[1]!, { position: pos1 });
+    await vi.waitFor(() => {
+      expect(onFillDraft).toHaveBeenCalledTimes(3);
+    });
+    expect(onFillDraft).toHaveBeenLastCalledWith(OPTIONS[1]!.prompt);
+    expect(onSendReply).not.toHaveBeenCalled();
+
+    // A cross-button OS dblclick without layout shift also never sends the first option.
+    await userEvent.click(buttons[0]!, { position: pos0 });
+    await vi.waitFor(() => {
+      expect(onFillDraft).toHaveBeenCalledTimes(4);
+    });
+    await act(async () => {
+      buttons[1]!.dispatchEvent(
+        new MouseEvent("dblclick", {
+          bubbles: true,
+          detail: 2,
+          clientX: clickPoints[1]!.x,
+          clientY: clickPoints[1]!.y,
+        }),
+      );
+    });
+    group!.removeEventListener("click", recordClick, true);
+    expect(onSendReply).not.toHaveBeenCalled();
   });
 
   it("inserts immediately on keyboard activation (detail === 0) and cancels pending pointer insert on refresh or dismiss", async () => {
