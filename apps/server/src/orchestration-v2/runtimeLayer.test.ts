@@ -8316,6 +8316,192 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
     }),
   );
 
+  it.effect.each([
+    { name: "unsettle on an already-active thread", action: "unsettle" as const },
+    { name: "snooze", action: "snooze" as const },
+    { name: "pin", action: "pin" as const },
+  ])("cancels a pending settleAfterRun when the agent later dispatches $name", ({ action }) =>
+    Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const eventSink = yield* EventSink.EventSinkV2;
+      const threadManagement = yield* ThreadManagementService.ThreadManagementService;
+      const projectId = ProjectId.make(`runtime-layer-settle-cancel-${action}-project`);
+      const threadId = ThreadId.make(`runtime-layer-settle-cancel-${action}-thread`);
+
+      yield* orchestrator.dispatch({
+        type: "thread.create",
+        createdBy: "user",
+        creationSource: "web",
+        commandId: CommandId.make(`${threadId}:create`),
+        threadId,
+        projectId,
+        title: `Settle then ${action}`,
+        modelSelection,
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        branch: null,
+        worktreePath: `/tmp/${threadId}`,
+      });
+      if (action === "unsettle") {
+        // Pre-pin active so Orchestrator's alreadyPinnedActive branch skips bumping unsettledAt.
+        yield* threadManagement.dispatch({
+          type: "thread.unsettle",
+          commandId: CommandId.make(`${threadId}:pre-unsettle`),
+          threadId,
+          reason: "user",
+        });
+      }
+      yield* orchestrator.dispatch({
+        type: "message.dispatch",
+        createdBy: "user",
+        creationSource: "web",
+        commandId: CommandId.make(`${threadId}:message`),
+        threadId,
+        messageId: MessageId.make(`${threadId}:message`),
+        text: "Settle, then reconsider in the same turn.",
+        attachments: [],
+        modelSelection,
+        dispatchMode: { type: "start_immediately" },
+      });
+      const run = (yield* orchestrator.getThreadProjection(threadId)).runs[0];
+      if (run === undefined) return yield* Effect.die(new Error("Run missing."));
+
+      const settleRequest = yield* threadManagement
+        .settleAfterRun({ projectId, threadId, runId: run.id })
+        .pipe(Effect.forkChild);
+      // Let settleAfterRun register and subscribe before dispatching the superseding action.
+      yield* Effect.yieldNow;
+
+      const snoozedUntil = DateTime.formatIso(DateTime.add(yield* DateTime.now, { hours: 2 }));
+      if (action === "unsettle") {
+        yield* threadManagement.dispatch({
+          type: "thread.unsettle",
+          commandId: CommandId.make(`${threadId}:later-unsettle`),
+          threadId,
+          reason: "user",
+        });
+      } else if (action === "snooze") {
+        yield* threadManagement.dispatch({
+          type: "thread.snooze",
+          commandId: CommandId.make(`${threadId}:later-snooze`),
+          threadId,
+          snoozedUntil,
+        });
+      } else {
+        yield* threadManagement.dispatch({
+          type: "thread.pin",
+          commandId: CommandId.make(`${threadId}:later-pin`),
+          threadId,
+        });
+      }
+
+      const now = yield* DateTime.now;
+      yield* eventSink.write({
+        commandId: CommandId.make(`${threadId}:completed`),
+        events: [
+          {
+            id: EventId.make(`${threadId}:completed`),
+            type: "run.updated",
+            threadId,
+            runId: run.id,
+            occurredAt: now,
+            payload: { ...run, status: "completed", startedAt: now, completedAt: now },
+          },
+        ],
+      });
+      yield* Fiber.join(settleRequest);
+
+      const shell = yield* orchestrator.getThreadShell(threadId);
+      assert.notEqual(shell?.settledOverride, "settled");
+      if (action === "snooze") {
+        assert.isNotNull(shell?.snoozedUntil ?? null);
+      } else if (action === "pin") {
+        assert.isNotNull(shell?.pinnedAt ?? null);
+      }
+    }),
+  );
+
+  it.effect(
+    "allows re-settling in the same turn after an earlier settle was cancelled by unsettle",
+    () =>
+      Effect.gen(function* () {
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const eventSink = yield* EventSink.EventSinkV2;
+        const threadManagement = yield* ThreadManagementService.ThreadManagementService;
+        const projectId = ProjectId.make("runtime-layer-settle-unsettle-resettle-project");
+        const threadId = ThreadId.make("runtime-layer-settle-unsettle-resettle-thread");
+
+        yield* orchestrator.dispatch({
+          type: "thread.create",
+          createdBy: "user",
+          creationSource: "web",
+          commandId: CommandId.make(`${threadId}:create`),
+          threadId,
+          projectId,
+          title: "Settle unsettle settle",
+          modelSelection,
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          branch: null,
+          worktreePath: `/tmp/${threadId}`,
+        });
+        yield* orchestrator.dispatch({
+          type: "message.dispatch",
+          createdBy: "user",
+          creationSource: "web",
+          commandId: CommandId.make(`${threadId}:message`),
+          threadId,
+          messageId: MessageId.make(`${threadId}:message`),
+          text: "Settle, unsettle, then settle again.",
+          attachments: [],
+          modelSelection,
+          dispatchMode: { type: "start_immediately" },
+        });
+        const run = (yield* orchestrator.getThreadProjection(threadId)).runs[0];
+        if (run === undefined) return yield* Effect.die(new Error("Run missing."));
+
+        yield* threadManagement.settleThread({
+          threadId,
+          commandId: CommandId.make(`${threadId}:settle-1`),
+          byOwnAgent: true,
+        });
+        yield* threadManagement.dispatch({
+          type: "thread.unsettle",
+          commandId: CommandId.make(`${threadId}:unsettle`),
+          threadId,
+          reason: "user",
+        });
+        yield* TestClock.adjust("1 second");
+        const settled = yield* orchestrator
+          .streamStoredEventsFrom({ threadId, afterSequence: 0, eventType: "thread.settled" })
+          .pipe(Stream.runHead, Effect.forkChild);
+        yield* threadManagement.settleThread({
+          threadId,
+          commandId: CommandId.make(`${threadId}:settle-2`),
+          byOwnAgent: true,
+        });
+
+        const now = yield* DateTime.now;
+        yield* eventSink.write({
+          commandId: CommandId.make(`${threadId}:completed`),
+          events: [
+            {
+              id: EventId.make(`${threadId}:completed`),
+              type: "run.updated",
+              threadId,
+              runId: run.id,
+              occurredAt: now,
+              payload: { ...run, status: "completed", startedAt: now, completedAt: now },
+            },
+          ],
+        });
+        yield* Fiber.join(settled);
+
+        const projection = yield* orchestrator.getThreadProjection(threadId);
+        assert.equal(projection.thread.settledOverride, "settled");
+      }),
+  );
+
   // Settling detaches the provider session, which ends work running inside it.
   it.effect.each([
     { name: "a native subagent", work: "subagent" as const, settles: false },

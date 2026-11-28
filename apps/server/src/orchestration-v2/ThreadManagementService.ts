@@ -51,6 +51,7 @@ import { AgentScope } from "@t3tools/shared/AgentScope";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
+import * as Deferred from "effect/Deferred";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
@@ -846,10 +847,51 @@ const make = Effect.gen(function* () {
     }
   };
 
+  const pendingSettles = new Map<ThreadId, Set<Deferred.Deferred<void>>>();
+
+  const registerPendingSettle = (threadId: ThreadId) =>
+    Deferred.make<void>().pipe(
+      Effect.tap((cancelled) =>
+        Effect.sync(() => {
+          let pending = pendingSettles.get(threadId);
+          if (pending === undefined) {
+            pending = new Set();
+            pendingSettles.set(threadId, pending);
+          }
+          pending.add(cancelled);
+        }),
+      ),
+    );
+
+  const unregisterPendingSettle = (threadId: ThreadId, cancelled: Deferred.Deferred<void>) =>
+    Effect.sync(() => {
+      const pending = pendingSettles.get(threadId);
+      if (pending === undefined) return;
+      pending.delete(cancelled);
+      if (pending.size === 0) pendingSettles.delete(threadId);
+    });
+
+  const cancelPendingSettles = (threadId: ThreadId) =>
+    Effect.suspend(() => {
+      const pending = pendingSettles.get(threadId);
+      if (pending === undefined) return Effect.void;
+      pendingSettles.delete(threadId);
+      return Effect.forEach(pending, (cancelled) => Deferred.succeed(cancelled, undefined), {
+        discard: true,
+      });
+    });
+
   const dispatch: ThreadManagementServiceShape["dispatch"] = (command) =>
     ensureCommandTranscripts(command).pipe(
       Effect.andThen(assertDispatchTargetEnabled(command)),
       Effect.andThen(orchestrator.dispatch(command)),
+      Effect.tap(() =>
+        command.type === "thread.unsettle" ||
+        command.type === "thread.snooze" ||
+        command.type === "thread.pin"
+          ? cancelPendingSettles(command.threadId)
+          : Effect.void,
+      ),
     );
 
   const getProjectThreadRecords: ThreadManagementServiceShape["getProjectThreadRecords"] = (
@@ -1248,138 +1290,165 @@ const make = Effect.gen(function* () {
     return settledResult(yield* evaluate((yield* getProjectThreadRecords(input, ["runs"])).runs));
   });
 
-  const settleAfterRun: ThreadManagementServiceShape["settleAfterRun"] = Effect.fn(
-    "orchestrationV2.threadManagement.settleAfterRun",
-  )(function* (input) {
-    const requestedAt = yield* DateTime.now;
-    const { run } = yield* waitForThread({ ...input, timeoutMs: SETTLE_AFTER_RUN_WAIT_MS });
-    if (run?.status !== "completed") return;
-    // A message steered into this run and read after the request supersedes it.
-    const { turnItems } = yield* getProjectThreadRecords(input, ["turnItems"], {
-      turnItemRunIds: [run.id],
-      turnItemTypes: ["user_message"],
-    });
-    if (
-      turnItems.some(
-        (item) =>
-          item.type === "user_message" &&
-          (item.inputIntent === "steer" || item.inputIntent === "promoted_queued_to_steer") &&
-          item.completedAt !== null &&
-          !DateTime.isLessThan(DateTime.makeUnsafe(item.completedAt), requestedAt),
-      )
-    )
-      return;
-    const afterSequence = yield* orchestrator.getThreadEventSequence(input.threadId);
-    const trySettle = Effect.gen(function* () {
-      const sequence = yield* orchestrator.getThreadEventSequence(input.threadId);
-      const records = yield* getProjectThreadRecords(input, ["runs"]);
-      // Settling ends every watch; one the agent started after asking to settle must outlive it.
-      if (
-        threadPullRequestsOf(records.thread).some(
-          (link) =>
-            link.watch !== undefined &&
-            !DateTime.isLessThan(DateTime.makeUnsafe(link.watch.startedAt), requestedAt),
+  const runSettleAfterRun = Effect.fn("orchestrationV2.threadManagement.settleAfterRun")(function* (
+    input: Parameters<ThreadManagementServiceShape["settleAfterRun"]>[0],
+    cancelled: Deferred.Deferred<void>,
+  ) {
+    yield* Effect.raceFirst(
+      Deferred.await(cancelled),
+      Effect.gen(function* () {
+        const requestedAt = yield* DateTime.now;
+        const { run } = yield* waitForThread({ ...input, timeoutMs: SETTLE_AFTER_RUN_WAIT_MS });
+        if (run?.status !== "completed") return;
+        // A message steered into this run and read after the request supersedes it.
+        const { turnItems } = yield* getProjectThreadRecords(input, ["turnItems"], {
+          turnItemRunIds: [run.id],
+          turnItemTypes: ["user_message"],
+        });
+        if (
+          turnItems.some(
+            (item) =>
+              item.type === "user_message" &&
+              (item.inputIntent === "steer" || item.inputIntent === "promoted_queued_to_steer") &&
+              item.completedAt !== null &&
+              !DateTime.isLessThan(DateTime.makeUnsafe(item.completedAt), requestedAt),
+          )
         )
-      )
-        return true;
-      const later = records.runs.filter((candidate) => candidate.ordinal > run.ordinal);
-      const cancelledMessageIds = later
-        .filter((candidate) => candidate.status === "cancelled")
-        .map((candidate) => candidate.userMessageId);
-      // Send now cancels a queued run and moves its message into the running turn.
-      const steeredMessageIds =
-        cancelledMessageIds.length === 0
-          ? new Set()
-          : new Set(
-              (yield* getProjectThreadRecords(input, ["messages"], {
-                messageIds: cancelledMessageIds,
-              })).messages
-                .filter((message) => message.runId === run.id)
+          return;
+        const afterSequence = yield* orchestrator.getThreadEventSequence(input.threadId);
+        const trySettle = Effect.gen(function* () {
+          const sequence = yield* orchestrator.getThreadEventSequence(input.threadId);
+          const records = yield* getProjectThreadRecords(input, ["runs"]);
+          // Settling ends every watch; one the agent started after asking to settle must outlive it.
+          if (
+            threadPullRequestsOf(records.thread).some(
+              (link) =>
+                link.watch !== undefined &&
+                !DateTime.isLessThan(DateTime.makeUnsafe(link.watch.startedAt), requestedAt),
+            )
+          )
+            return true;
+          // An unsettle, snooze, or pin recorded after the settle request supersedes it even when dispatched outside ThreadManagementService.
+          if (
+            (records.thread.unsettledAt != null &&
+              !DateTime.isLessThan(records.thread.unsettledAt, requestedAt)) ||
+            (records.thread.snoozedAt != null &&
+              !DateTime.isLessThan(records.thread.snoozedAt, requestedAt)) ||
+            (records.thread.pinnedAt != null &&
+              !DateTime.isLessThan(records.thread.pinnedAt, requestedAt))
+          )
+            return true;
+          const later = records.runs.filter((candidate) => candidate.ordinal > run.ordinal);
+          const cancelledMessageIds = later
+            .filter((candidate) => candidate.status === "cancelled")
+            .map((candidate) => candidate.userMessageId);
+          // Send now cancels a queued run and moves its message into the running turn.
+          const steeredMessageIds =
+            cancelledMessageIds.length === 0
+              ? new Set()
+              : new Set(
+                  (yield* getProjectThreadRecords(input, ["messages"], {
+                    messageIds: cancelledMessageIds,
+                  })).messages
+                    .filter((message) => message.runId === run.id)
+                    .map((message) => message.id),
+                );
+          const following = later.filter(
+            (candidate) =>
+              candidate.status !== "cancelled" || !steeredMessageIds.has(candidate.userMessageId),
+          );
+          if (following.length > 0) {
+            const { messages } = yield* getProjectThreadRecords(input, ["messages"], {
+              messageRunIds: following.map((candidate) => candidate.id),
+              messageRoles: ["user"],
+            });
+            const automaticMessageIds = new Set(
+              messages
+                .filter(
+                  (message) =>
+                    message.role === "user" &&
+                    (message.notification !== undefined ||
+                      message.delegatedCompletion !== undefined),
+                )
                 .map((message) => message.id),
             );
-      const following = later.filter(
-        (candidate) =>
-          candidate.status !== "cancelled" || !steeredMessageIds.has(candidate.userMessageId),
-      );
-      if (following.length > 0) {
-        const { messages } = yield* getProjectThreadRecords(input, ["messages"], {
-          messageRunIds: following.map((candidate) => candidate.id),
-          messageRoles: ["user"],
-        });
-        const automaticMessageIds = new Set(
-          messages
-            .filter(
-              (message) =>
-                message.role === "user" &&
-                (message.notification !== undefined || message.delegatedCompletion !== undefined),
+            if (
+              messages.some((message) => !automaticMessageIds.has(message.id)) ||
+              following.some((candidate) => !automaticMessageIds.has(candidate.userMessageId))
+            ) {
+              return true;
+            }
+            if (
+              following.some(
+                (candidate) =>
+                  candidate.status !== "queued" && !isTerminalRunStatus(candidate.status),
+              )
             )
-            .map((message) => message.id),
-        );
-        if (
-          messages.some((message) => !automaticMessageIds.has(message.id)) ||
-          following.some((candidate) => !automaticMessageIds.has(candidate.userMessageId))
-        ) {
-          return true;
-        }
-        if (
-          following.some(
-            (candidate) => candidate.status !== "queued" && !isTerminalRunStatus(candidate.status),
-          )
-        )
-          return false;
-        // A wake cancelled before it started (its result was already read in-turn) did nothing.
-        if (
-          following.some(
-            (candidate) =>
-              candidate.status !== "queued" &&
-              candidate.status !== "completed" &&
-              !cancelledBeforeStart(candidate),
-          )
-        )
-          return true;
-      }
-      const latest = latestRun(records);
-      if (latest === undefined) return true;
-      return yield* dispatch({
-        type: "thread.settle",
-        commandId: CommandId.make(`server:settle-after-run:${input.runId}:${sequence}`),
-        threadId: input.threadId,
-        expectedLatestRunId: latest.id,
-      }).pipe(
-        Effect.as(true),
-        // A notification can start between the projection read and the guarded dispatch.
-        Effect.catchTags({
-          OrchestratorDispatchError: () => Effect.succeed(false),
-          OrchestratorCommandPreviouslyRejectedError: () => Effect.succeed(false),
-        }),
-      );
-    });
-    yield* Stream.fromEffect(trySettle).pipe(
-      Stream.concat(
-        orchestrator
-          .streamStoredEventsFrom({
+              return false;
+            // A wake cancelled before it started (its result was already read in-turn) did nothing.
+            if (
+              following.some(
+                (candidate) =>
+                  candidate.status !== "queued" &&
+                  candidate.status !== "completed" &&
+                  !cancelledBeforeStart(candidate),
+              )
+            )
+              return true;
+          }
+          const latest = latestRun(records);
+          if (latest === undefined) return true;
+          return yield* dispatch({
+            type: "thread.settle",
+            commandId: CommandId.make(`server:settle-after-run:${input.runId}:${sequence}`),
             threadId: input.threadId,
-            afterSequence,
-            eventType: "run.updated",
-          })
-          .pipe(Stream.mapEffect(() => trySettle)),
-      ),
-      Stream.filter((done) => done),
-      Stream.runHead,
-      Effect.timeoutOption(Duration.millis(SETTLE_AFTER_RUN_WAIT_MS)),
-    );
+            expectedLatestRunId: latest.id,
+          }).pipe(
+            Effect.as(true),
+            // A notification can start between the projection read and the guarded dispatch.
+            Effect.catchTags({
+              OrchestratorDispatchError: () => Effect.succeed(false),
+              OrchestratorCommandPreviouslyRejectedError: () => Effect.succeed(false),
+            }),
+          );
+        });
+        yield* Stream.fromEffect(trySettle).pipe(
+          Stream.concat(
+            orchestrator
+              .streamStoredEventsFrom({
+                threadId: input.threadId,
+                afterSequence,
+                eventType: "run.updated",
+              })
+              .pipe(Stream.mapEffect(() => trySettle)),
+          ),
+          Stream.filter((done) => done),
+          Stream.runHead,
+          Effect.timeoutOption(Duration.millis(SETTLE_AFTER_RUN_WAIT_MS)),
+        );
+      }),
+    ).pipe(Effect.ensuring(unregisterPendingSettle(input.threadId, cancelled)));
   });
+
+  const settleAfterRun: ThreadManagementServiceShape["settleAfterRun"] = (input) =>
+    registerPendingSettle(input.threadId).pipe(
+      Effect.flatMap((cancelled) => runSettleAfterRun(input, cancelled)),
+    );
 
   const settleThread: ThreadManagementServiceShape["settleThread"] = Effect.fn(
     "orchestrationV2.threadManagement.settleThread",
   )(function* (input) {
     const shell = input.byOwnAgent ? yield* orchestrator.getThreadShell(input.threadId) : null;
     if (shell != null && shell.activeRunId !== null) {
-      yield* settleAfterRun({
-        projectId: shell.projectId,
-        threadId: shell.id,
-        runId: shell.activeRunId,
-      }).pipe(Effect.ignoreCause({ log: true }), Effect.forkIn(layerScope));
+      const cancelled = yield* registerPendingSettle(shell.id);
+      yield* runSettleAfterRun(
+        {
+          projectId: shell.projectId,
+          threadId: shell.id,
+          runId: shell.activeRunId,
+        },
+        cancelled,
+      ).pipe(Effect.ignoreCause({ log: true }), Effect.forkIn(layerScope));
       return { settlesWhenTurnEnds: true } as const;
     }
     const result = yield* dispatch({
