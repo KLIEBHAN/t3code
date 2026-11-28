@@ -1886,9 +1886,10 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
           return;
         }
         if (nativeRequestId === undefined) return;
-        // The extension's follow-up input has an empty placeholder; its multi-select input does not.
+        // Fork: the extension's follow-up input has an empty or no placeholder (Pi drops an omitted
+        // one); its multi-select input has a non-empty one.
         const inputTitle =
-          method === "input" && event["placeholder"] === ""
+          method === "input" && (event["placeholder"] ?? "") === ""
             ? (recordString(event, "title") ?? "")
             : "";
         const followUpPrefix = Array.from(customAnswerFollowUps.keys())
