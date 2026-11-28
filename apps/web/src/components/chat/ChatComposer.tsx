@@ -813,6 +813,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     readonly targetKey: string;
     readonly text: string;
   } | null>(null);
+  const dismissQuickReplyBannerRef = useRef<(() => void) | null>(null);
   const previewFile = composerFiles.find((file) => file.id === previewFileId);
   const composerContextActions = {
     environmentId,
@@ -2756,6 +2757,14 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     }
   };
   const handleSendQuickReplyStable = useStableCallback(handleSendQuickReply);
+  const handleDismissQuickReplyBannerStable = useStableCallback(() => {
+    setQuickReplyDraft(null);
+  });
+  const handleRegisterQuickReplyDismissStable = useStableCallback(
+    (dismiss: (() => void) | null) => {
+      dismissQuickReplyBannerRef.current = dismiss;
+    },
+  );
   const handleRestoreQuickReplyFocusStable = useStableCallback(focusComposer);
 
   const onComposerCommandKey = (key: string, event: KeyboardEvent, isTaskItem?: boolean) => {
@@ -2763,7 +2772,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       cancelHeldSend();
       return true;
     }
-    return composerCommandKeyHandler({
+    const handled = composerCommandKeyHandler({
       keybindings,
       getShortcutContext,
       sendShortcut: settings.sendShortcut,
@@ -2806,6 +2815,20 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       suggestionPending: suggestionAlternatives.pending,
       regenerateSuggestion: regenerateComposerSuggestion,
     })(key, event, isTaskItem);
+    // Fork: Escape in the editor also dismisses the quick-reply banner when no menu or ghost
+    // suggestion consumed it (e.g. after inserting a quick reply into the composer).
+    if (
+      !handled &&
+      key === "Escape" &&
+      !event.isComposing &&
+      event.keyCode !== 229 &&
+      showQuickReplyBanner &&
+      dismissQuickReplyBannerRef.current !== null
+    ) {
+      dismissQuickReplyBannerRef.current();
+      return true;
+    }
+    return handled;
   };
 
   const {
@@ -4010,6 +4033,8 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
               activePrompt={isPromptFilledByQuickReply ? quickReplyDraft.text : null}
               onSendReply={handleSendQuickReplyStable}
               onFillDraft={handleFillQuickReplyDraftStable}
+              onDismiss={handleDismissQuickReplyBannerStable}
+              onRegisterDismiss={handleRegisterQuickReplyDismissStable}
               onRestoreFocus={handleRestoreQuickReplyFocusStable}
             />
           ) : null}

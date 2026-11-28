@@ -118,7 +118,10 @@ describe("QuickReplySuggestionsCard", () => {
     expect(secondOption?.getAttribute("aria-pressed")).toBe("false");
 
     await userEvent.click(firstOption!);
-    expect(onFillDraft).toHaveBeenCalledTimes(1);
+    expect(firstOption?.getAttribute("aria-pressed")).toBe("true");
+    await vi.waitFor(() => {
+      expect(onFillDraft).toHaveBeenCalledTimes(1);
+    });
     expect(onFillDraft).toHaveBeenCalledWith(OPTIONS[0]!.prompt);
     expect(onSendReply).not.toHaveBeenCalled();
     expect(firstOption?.getAttribute("aria-pressed")).toBe("true");
@@ -126,25 +129,36 @@ describe("QuickReplySuggestionsCard", () => {
     expect(screen.container.querySelector("[data-quick-reply-preview]")).toBeNull();
 
     await userEvent.click(secondOption!);
-    expect(onFillDraft).toHaveBeenCalledTimes(2);
+    await vi.waitFor(() => {
+      expect(onFillDraft).toHaveBeenCalledTimes(2);
+    });
     expect(onFillDraft).toHaveBeenLastCalledWith(OPTIONS[1]!.prompt);
     expect(firstOption?.getAttribute("aria-pressed")).toBe("false");
     expect(secondOption?.getAttribute("aria-pressed")).toBe("true");
   });
 
-  it("sends on real double-click without submitting an enclosing form even when click 1 fills and focuses the composer", async () => {
+  it("keeps chips stationary for real double-click send even when insertion would grow a bottom-anchored auto-growing editor", async () => {
     const onFillDraft = vi.fn();
     const onSendReply = vi.fn();
     const onOuterSubmit = vi.fn((event: Event) => event.preventDefault());
+    const multiLineOption: QuickReplyOption = {
+      id: "0:multi-line",
+      label:
+        "Migrate the legacy environment records lazily on first load, add a regression test for narrow composers, and keep the fallback path intact",
+      prompt:
+        "Migrate the legacy environment records lazily on first load, add a regression test for narrow composers, and keep the fallback path intact across every remote host.",
+      recommended: true,
+    };
+    const narrowOptions: ReadonlyArray<QuickReplyOption> = [multiLineOption, OPTIONS[1]!];
     function Harness() {
       const [draft, setDraft] = useState("");
-      const editorRef = useRef<HTMLTextAreaElement | null>(null);
+      const editorRef = useRef<HTMLDivElement | null>(null);
       return createElement(
         SharedTooltipProvider,
         null,
         createElement(
           "div",
-          { style: { position: "fixed", insetInline: 0, bottom: 0, width: "640px" } },
+          { style: { position: "fixed", insetInline: 0, bottom: 0, width: "320px" } },
           createElement(
             "form",
             { onSubmit: onOuterSubmit },
@@ -153,7 +167,7 @@ describe("QuickReplySuggestionsCard", () => {
               null,
               createElement(QuickReplySuggestionsCard, {
                 headline: "Pick an option?",
-                options: OPTIONS,
+                options: narrowOptions,
                 activePrompt: draft || null,
                 loading: false,
                 onSendReply: (text) => {
@@ -169,31 +183,34 @@ describe("QuickReplySuggestionsCard", () => {
                 onDismiss: vi.fn(),
               }),
             ),
-            createElement("textarea", {
-              ref: editorRef,
-              value: draft,
-              onChange: (event: { target: { value: string } }) => setDraft(event.target.value),
-              rows: 2,
-            }),
+            // Mirrors ComposerPromptEditorTiptap: starts at 2lh and grows upward as multi-line text fills it.
+            createElement(
+              "div",
+              {
+                ref: editorRef,
+                tabIndex: 0,
+                className: "min-h-[calc(2lh+8px)] whitespace-pre-wrap break-words p-1 text-sm",
+              },
+              draft,
+            ),
           ),
         ),
       );
     }
     await using screen = await render(createElement(Harness));
     expect(screen.container.querySelectorAll("form")).toHaveLength(1);
-    const secondOption = screen.container.querySelectorAll("button[aria-pressed]")[1] as
+    const firstOption = screen.container.querySelectorAll("button[aria-pressed]")[0] as
       | HTMLButtonElement
       | undefined;
-    expect(secondOption).toBeDefined();
-    const beforeRect = secondOption!.getBoundingClientRect();
+    expect(firstOption).toBeDefined();
+    const beforeRect = firstOption!.getBoundingClientRect();
 
-    await userEvent.dblClick(secondOption!);
+    await userEvent.dblClick(firstOption!);
     expect(onOuterSubmit).not.toHaveBeenCalled();
-    expect(onFillDraft).toHaveBeenCalledTimes(1);
-    expect(onFillDraft).toHaveBeenCalledWith(OPTIONS[1]!.prompt);
     expect(onSendReply).toHaveBeenCalledTimes(1);
-    expect(onSendReply).toHaveBeenCalledWith(OPTIONS[1]!.prompt);
-    const afterRect = secondOption!.getBoundingClientRect();
+    expect(onSendReply).toHaveBeenCalledWith(multiLineOption.prompt);
+    expect(onFillDraft).not.toHaveBeenCalled();
+    const afterRect = firstOption!.getBoundingClientRect();
     expect(Math.abs(afterRect.top - beforeRect.top)).toBeLessThanOrEqual(1);
   });
 
