@@ -1,16 +1,13 @@
 // Fork: clickable autocomplete reply-suggestion drawer rendered with native ComposerBanner slots.
 import type { ScopedThreadRef } from "@t3tools/contracts";
-import { MessageSquarePlusIcon, RotateCwIcon } from "lucide-react";
 import {
-  useEffect,
-  useLayoutEffect,
-  useRef,
-  useState,
-  type KeyboardEvent,
-  type MouseEvent,
-} from "react";
+  ArrowUpIcon,
+  CornerDownRightIcon,
+  MessageSquarePlusIcon,
+  RotateCwIcon,
+} from "lucide-react";
+import { useEffect, useRef, useState, type KeyboardEvent, type MouseEvent } from "react";
 
-import { observeResize } from "~/lib/observeResize";
 import { cn } from "~/lib/utils";
 import { observeVisibleAnimation } from "~/lib/visibleAnimation";
 import { Button } from "../ui/button";
@@ -21,10 +18,10 @@ import type { QuickReplyOption } from "./quickReplySuggestions";
 import type { DraftCompletionModel } from "./useDraftCompletion";
 import { useQuickReplySuggestions } from "./useQuickReplySuggestions";
 
-// Wait briefly on pointer click 1 so a double-click's second tap hits the stationary button
+// Wait briefly on pointer click 1 so a double-click's second tap hits the stationary row
 // before a multi-line suggestion can grow the bottom-anchored editor upward.
 const SINGLE_CLICK_INSERT_DELAY_MS = 220;
-// Guard against slow OS double-clicks (220-550ms) landing on a shifted sibling button at the same spot.
+// Guard against slow OS double-clicks (220-550ms) landing on a shifted sibling row at the same spot.
 const DOUBLE_CLICK_GUARD_MS = 550;
 const DOUBLE_CLICK_MAX_DISTANCE_PX = 8;
 
@@ -65,41 +62,6 @@ function didPreviousButtonShiftAway(
   return moved && !rectContainsPoint(currentRect, last.x, last.y);
 }
 
-/**
- * Returns true when at least two options exist and no adjacent pair fits on one row,
- * using intrinsic label/badge measurements so full-width styling never oscillates.
- */
-function shouldStackFullWidth(group: HTMLDivElement): boolean {
-  const containerWidth = group.clientWidth;
-  if (containerWidth <= 0) return false;
-  const buttons = [...group.querySelectorAll<HTMLButtonElement>("button[data-quick-reply-option]")];
-  if (buttons.length < 2) return false;
-  const groupGap = Number.parseFloat(getComputedStyle(group).columnGap) || 0;
-  const naturalWidths = buttons.map((button) => {
-    const style = getComputedStyle(button);
-    const label = button.querySelector<HTMLElement>("[data-quick-reply-label]");
-    const badge = button.querySelector<HTMLElement>("[data-quick-reply-badge]");
-    const labelWidth = label?.scrollWidth ?? 0;
-    const badgeWidth = badge ? badge.getBoundingClientRect().width : 0;
-    const innerGap = badge ? Number.parseFloat(style.columnGap) || 0 : 0;
-    const chrome =
-      (Number.parseFloat(style.paddingLeft) || 0) +
-      (Number.parseFloat(style.paddingRight) || 0) +
-      (Number.parseFloat(style.borderLeftWidth) || 0) +
-      (Number.parseFloat(style.borderRightWidth) || 0);
-    return Math.ceil(labelWidth + badgeWidth + innerGap + chrome);
-  });
-  for (let index = 1; index < naturalWidths.length; index += 1) {
-    if (
-      (naturalWidths[index - 1] ?? 0) + groupGap + (naturalWidths[index] ?? 0) <=
-      containerWidth
-    ) {
-      return false;
-    }
-  }
-  return true;
-}
-
 export interface QuickReplySuggestionsCardProps {
   readonly headline: string | null;
   readonly options: ReadonlyArray<QuickReplyOption>;
@@ -113,9 +75,9 @@ export interface QuickReplySuggestionsCardProps {
 
 /* oxlint-disable t3code/no-untranslated-copy -- fork text stays English */
 /**
- * Compact autocomplete reply-suggestion drawer mounted inside `ComposerBanner.Root`.
- * Shows up to 3 clickable options with full-text hover tooltips: single click inserts the
- * prompt directly into the composer, double-click sends immediately, and `Escape` dismisses.
+ * Borderless reply-suggestion list mounted inside `ComposerBanner.Root`.
+ * Shows up to 3 aligned rows with full-text hover tooltips: single click inserts into the
+ * composer, double-click or the trailing send button sends immediately, and `Escape` dismisses.
  */
 export function QuickReplySuggestionsCard({
   headline,
@@ -131,8 +93,6 @@ export function QuickReplySuggestionsCard({
   const [pendingInsertOptionId, setPendingInsertOptionId] = useState<string | null>(null);
   const pendingInsertTimerRef = useRef<number | null>(null);
   const lastPointerClickRef = useRef<PointerClickRecord | null>(null);
-  const [singleColumn, setSingleColumn] = useState(false);
-  const [group, setGroup] = useState<HTMLDivElement | null>(null);
 
   const clearPendingInsertTimer = () => {
     if (pendingInsertTimerRef.current !== null) {
@@ -157,25 +117,6 @@ export function QuickReplySuggestionsCard({
     },
     [],
   );
-
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- measures rendered chip widths against container width so single-column rows fill the available width
-  useLayoutEffect(() => {
-    if (!group) return;
-    const measure = () => {
-      const next = shouldStackFullWidth(group);
-      setSingleColumn((current) => (current === next ? current : next));
-    };
-    measure();
-    const stopObserving = observeResize([group], measure);
-    const mutations = new MutationObserver(measure);
-    mutations.observe(group, { childList: true, subtree: true, characterData: true });
-    document.fonts?.addEventListener("loadingdone", measure);
-    return () => {
-      stopObserving();
-      mutations.disconnect();
-      document.fonts?.removeEventListener("loadingdone", measure);
-    };
-  }, [group]);
 
   if (!loading && options.length === 0) return null;
 
@@ -318,24 +259,34 @@ export function QuickReplySuggestionsCard({
         </ComposerBanner.Actions>
       </ComposerBanner.Row>
 
-      <ComposerBanner.Body className="flex flex-col gap-2 pe-2 pt-0.5 pb-1.5">
-        <div
-          ref={setGroup}
-          role="group"
-          aria-label="Suggested replies"
-          data-quick-reply-layout={singleColumn ? "single-column" : "wrap"}
-          className="flex flex-wrap items-center gap-1.5"
-        >
-          {options.map((option) => {
-            const isSelected =
-              pendingInsertOptionId !== null
-                ? pendingInsertOptionId === option.id
-                : activePrompt !== undefined &&
-                  activePrompt !== null &&
-                  activePrompt === option.prompt;
-            return (
+      <div
+        role="group"
+        aria-label="Suggested replies"
+        className={cn(
+          "flex flex-col pb-1",
+          "[&>[data-quick-reply-row]+[data-quick-reply-row]]:before:pointer-events-none [&>[data-quick-reply-row]+[data-quick-reply-row]]:before:absolute [&>[data-quick-reply-row]+[data-quick-reply-row]]:before:top-0 [&>[data-quick-reply-row]+[data-quick-reply-row]]:before:start-[calc(var(--composer-banner-icon-column)+0.25rem)] [&>[data-quick-reply-row]+[data-quick-reply-row]]:before:end-2 [&>[data-quick-reply-row]+[data-quick-reply-row]]:before:h-px [&>[data-quick-reply-row]+[data-quick-reply-row]]:before:bg-foreground/6",
+          "[&>[data-quick-reply-row]:hover]:before:opacity-0 [&>[data-quick-reply-row]:hover+[data-quick-reply-row]]:before:opacity-0",
+          "[&>[data-quick-reply-row][data-selected=true]]:before:opacity-0 [&>[data-quick-reply-row][data-selected=true]+[data-quick-reply-row]]:before:opacity-0",
+        )}
+      >
+        {options.map((option) => {
+          const isSelected =
+            pendingInsertOptionId !== null
+              ? pendingInsertOptionId === option.id
+              : activePrompt !== undefined &&
+                activePrompt !== null &&
+                activePrompt === option.prompt;
+          return (
+            <div
+              key={option.id}
+              data-quick-reply-row="true"
+              data-selected={isSelected ? "true" : undefined}
+              className={cn(
+                "group/row relative flex w-full min-w-0 items-center rounded-lg transition-colors duration-150",
+                isSelected ? "bg-primary/10 text-foreground" : "hover:bg-foreground/5",
+              )}
+            >
               <SharedTooltipTrigger
-                key={option.id}
                 label={
                   <span className="flex max-w-sm flex-col gap-1 whitespace-normal break-words text-left">
                     <span>{option.prompt}</span>
@@ -387,34 +338,78 @@ export function QuickReplySuggestionsCard({
                       sendText(option.prompt);
                     }}
                     className={cn(
-                      "min-h-7 min-w-0 max-w-full cursor-pointer items-center gap-2 rounded-lg border px-2.5 py-1 text-left text-xs leading-4 transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-60",
-                      singleColumn ? "flex w-full justify-between" : "inline-flex",
-                      isSelected
-                        ? "border-primary bg-primary/10 text-foreground ring-1 ring-inset ring-primary/20"
-                        : "border-input bg-background/80 text-foreground/90 hover:border-foreground/25 hover:bg-accent/60 hover:text-foreground dark:bg-input/32 dark:hover:bg-input/55",
+                      "grid min-h-8 min-w-0 flex-1 cursor-pointer grid-cols-[var(--composer-banner-icon-column)_minmax(0,1fr)] items-center gap-x-1 rounded-lg py-1 pe-1 text-left text-xs leading-4 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-60",
+                      isSelected || option.recommended
+                        ? "font-medium text-foreground"
+                        : "text-foreground/82 group-hover/row:text-foreground",
                     )}
                   >
-                    <span data-quick-reply-label="true" className="min-w-0 truncate">
-                      {option.label}
+                    <span
+                      aria-hidden="true"
+                      data-quick-reply-lead="true"
+                      className={cn(
+                        "flex w-(--composer-banner-icon-column) items-center justify-center",
+                        isSelected || option.recommended
+                          ? "text-primary"
+                          : "text-muted-foreground/70 group-hover/row:text-muted-foreground",
+                      )}
+                    >
+                      <CornerDownRightIcon className="size-3" />
                     </span>
-                    {option.recommended ? (
-                      <span
-                        data-quick-reply-badge="true"
-                        className={cn(
-                          "shrink-0 text-2xs",
-                          isSelected ? "text-primary" : "text-muted-foreground",
-                        )}
-                      >
-                        Recommended
+                    <span className="flex min-w-0 items-center gap-2">
+                      <span data-quick-reply-label="true" className="min-w-0 truncate">
+                        {option.label}
                       </span>
-                    ) : null}
+                      {option.recommended ? (
+                        <span
+                          data-quick-reply-badge="true"
+                          className={cn(
+                            "shrink-0 rounded-sm px-1.5 py-0.5 text-2xs font-medium leading-none",
+                            isSelected
+                              ? "bg-primary/20 text-primary"
+                              : "bg-primary/14 text-primary",
+                          )}
+                        >
+                          Recommended
+                        </span>
+                      ) : null}
+                    </span>
                   </button>
                 }
               />
-            );
-          })}
-        </div>
-      </ComposerBanner.Body>
+
+              <span
+                className={cn(
+                  "me-0.5 flex shrink-0 items-center transition-opacity duration-150",
+                  isSelected
+                    ? "opacity-100"
+                    : "opacity-0 group-hover/row:opacity-100 group-focus-within/row:opacity-100 pointer-coarse:opacity-100",
+                )}
+              >
+                <SharedTooltipTrigger
+                  label="Send immediately"
+                  side="top"
+                  render={
+                    <Button
+                      aria-label={`Send reply: ${option.label}`}
+                      data-quick-reply-send="true"
+                      disabled={sending}
+                      size="icon-xs"
+                      variant={isSelected ? "default" : "ghost-muted"}
+                      onClick={() => {
+                        cancelPendingInsert();
+                        sendText(option.prompt);
+                      }}
+                    >
+                      <ArrowUpIcon aria-hidden="true" />
+                    </Button>
+                  }
+                />
+              </span>
+            </div>
+          );
+        })}
+      </div>
     </div>
   );
 }

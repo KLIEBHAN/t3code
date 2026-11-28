@@ -66,6 +66,10 @@ function optionButtons(container: HTMLElement): HTMLButtonElement[] {
   return [...container.querySelectorAll<HTMLButtonElement>("button[data-quick-reply-option]")];
 }
 
+function sendButtons(container: HTMLElement): HTMLButtonElement[] {
+  return [...container.querySelectorAll<HTMLButtonElement>("button[data-quick-reply-send]")];
+}
+
 function optionAt(point: { x: number; y: number }): HTMLButtonElement | null {
   return (
     document
@@ -140,9 +144,9 @@ describe("QuickReplySuggestionsCard", () => {
     expect(screen.container.textContent).toContain("Recommended");
     expect(screen.container.querySelector("[data-quick-reply-preview]")).toBeNull();
 
-    const optionButtons = screen.container.querySelectorAll("button[aria-pressed]");
-    const firstOption = optionButtons[0] as HTMLButtonElement | undefined;
-    const secondOption = optionButtons[1] as HTMLButtonElement | undefined;
+    const buttons = optionButtons(screen.container);
+    const firstOption = buttons[0];
+    const secondOption = buttons[1];
     expect(firstOption?.getAttribute("aria-pressed")).toBe("false");
     expect(secondOption?.getAttribute("aria-pressed")).toBe("false");
 
@@ -166,7 +170,52 @@ describe("QuickReplySuggestionsCard", () => {
     expect(secondOption?.getAttribute("aria-pressed")).toBe("true");
   });
 
-  it("keeps chips stationary for real double-click send even when insertion would grow a bottom-anchored auto-growing editor", async () => {
+  it("sends immediately when the trailing send button is clicked, canceling any pending insert without submitting an outer form", async () => {
+    const onFillDraft = vi.fn();
+    const onSendReply = vi.fn();
+    const onOuterSubmit = vi.fn((event: Event) => event.preventDefault());
+    await using screen = await render(
+      createElement(
+        SharedTooltipProvider,
+        null,
+        createElement(
+          "form",
+          { onSubmit: onOuterSubmit },
+          createElement(
+            ComposerBanner.Root,
+            null,
+            createElement(QuickReplySuggestionsCard, {
+              headline: "Pick an option?",
+              options: OPTIONS,
+              loading: false,
+              onSendReply,
+              onFillDraft,
+              onRefresh: vi.fn(),
+              onDismiss: vi.fn(),
+            }),
+          ),
+        ),
+      ),
+    );
+    using _timers = fakeTimers();
+    const [firstOption] = optionButtons(screen.container);
+    const [, secondSend] = sendButtons(screen.container);
+    expect(secondSend).toBeDefined();
+
+    // Start a pending single-click insert on row 0, then click row 1's direct send button before 220ms.
+    await act(async () => {
+      dispatchClick(firstOption!, { x: 40, y: 40 }, 1);
+      secondSend!.click();
+      vi.advanceTimersByTime(SINGLE_CLICK_INSERT_DELAY_MS + 50);
+    });
+
+    expect(onOuterSubmit).not.toHaveBeenCalled();
+    expect(onFillDraft).not.toHaveBeenCalled();
+    expect(onSendReply).toHaveBeenCalledTimes(1);
+    expect(onSendReply).toHaveBeenCalledWith(OPTIONS[1]!.prompt);
+  });
+
+  it("keeps rows stationary for real double-click send even when insertion would grow a bottom-anchored auto-growing editor", async () => {
     const onFillDraft = vi.fn();
     const onSendReply = vi.fn();
     const onOuterSubmit = vi.fn((event: Event) => event.preventDefault());
@@ -228,9 +277,7 @@ describe("QuickReplySuggestionsCard", () => {
     }
     await using screen = await render(createElement(Harness));
     expect(screen.container.querySelectorAll("form")).toHaveLength(1);
-    const firstOption = screen.container.querySelectorAll("button[aria-pressed]")[0] as
-      | HTMLButtonElement
-      | undefined;
+    const firstOption = optionButtons(screen.container)[0];
     expect(firstOption).toBeDefined();
     const beforeRect = firstOption!.getBoundingClientRect();
 
@@ -253,7 +300,7 @@ describe("QuickReplySuggestionsCard", () => {
       const onSendReply = vi.fn();
       const multiLineOption: QuickReplyOption = {
         id: "0:multi-line",
-        label: "First long option that grows the editor by about one chip height",
+        label: "First long option that grows the editor by about one row height",
         prompt:
           "First long option that wraps across four lines in a narrow composer so inserting it shifts option two directly under the pointer.",
         recommended: true,
@@ -362,10 +409,6 @@ describe("QuickReplySuggestionsCard", () => {
         ),
         { container },
       );
-      const group = screen.container.querySelector('[role="group"]');
-      await vi.waitFor(() => {
-        expect(group?.getAttribute("data-quick-reply-layout")).toBe("single-column");
-      });
       using _timers = fakeTimers();
       const [first, second] = optionButtons(screen.container);
       const firstRect = first!.getBoundingClientRect();
@@ -397,9 +440,7 @@ describe("QuickReplySuggestionsCard", () => {
     const onRefresh = vi.fn();
     const onDismiss = vi.fn();
     await using screen = await renderCard({ onFillDraft, onRefresh, onDismiss });
-    const firstOption = screen.container.querySelectorAll("button[data-quick-reply-option]")[0] as
-      | HTMLButtonElement
-      | undefined;
+    const firstOption = optionButtons(screen.container)[0];
     expect(firstOption).toBeDefined();
 
     // Keyboard click (detail === 0) inserts synchronously without waiting for the pointer double-click delay.
@@ -475,9 +516,7 @@ describe("QuickReplySuggestionsCard", () => {
       );
     }
     await using screen = await render(createElement(Harness));
-    const firstOption = screen.container.querySelectorAll("button[aria-pressed]")[0] as
-      | HTMLButtonElement
-      | undefined;
+    const firstOption = optionButtons(screen.container)[0];
     expect(firstOption).toBeDefined();
     await userEvent.hover(firstOption!);
     await vi.waitFor(() => {
@@ -487,7 +526,7 @@ describe("QuickReplySuggestionsCard", () => {
     });
   });
 
-  it("renders full labels when wide enough and clips headline and pills with CSS ellipsis when narrow", async () => {
+  it("renders full labels when wide enough and clips headline and rows with CSS ellipsis when narrow", async () => {
     const container = document.createElement("div");
     container.style.width = "760px";
     const longHeadline =
@@ -513,60 +552,40 @@ describe("QuickReplySuggestionsCard", () => {
       { container },
     );
 
-    const firstOption = screen.container.querySelectorAll("button[aria-pressed]")[0] as
-      | HTMLButtonElement
-      | undefined;
-    expect(firstOption).toBeDefined();
-    const labelSpan = firstOption!.querySelector("span") as HTMLSpanElement | null;
-    const badgeSpan = firstOption!.querySelectorAll("span")[1] as HTMLSpanElement | undefined;
+    const firstOption = optionButtons(screen.container)[0]!;
+    const labelSpan = firstOption.querySelector("[data-quick-reply-label]") as HTMLSpanElement;
+    const badgeSpan = firstOption.querySelector("[data-quick-reply-badge]") as HTMLSpanElement;
     const headlineSpan = screen.container.querySelector(
       '[data-slot="composer-banner-content"] span',
-    ) as HTMLSpanElement | null;
+    ) as HTMLSpanElement;
     expect(labelSpan).not.toBeNull();
-    expect(badgeSpan?.textContent).toBe("Recommended");
-    expect(headlineSpan?.textContent).toBe(longHeadline);
+    expect(badgeSpan.textContent).toBe("Recommended");
+    expect(headlineSpan.textContent).toBe(longHeadline);
 
-    // Wide composer: the 90-char pill fits on a single line without clipping.
-    expect(labelSpan!.scrollWidth).toBeLessThanOrEqual(labelSpan!.clientWidth + 1);
-    expect(firstOption!.getBoundingClientRect().right).toBeLessThanOrEqual(
+    // Wide composer: the 90-char label fits on a single line without clipping and Recommended sits right next to it.
+    expect(labelSpan.scrollWidth).toBeLessThanOrEqual(labelSpan.clientWidth + 1);
+    expect(firstOption.getBoundingClientRect().right).toBeLessThanOrEqual(
       container.getBoundingClientRect().right + 1,
     );
+    expect(
+      badgeSpan.getBoundingClientRect().left - labelSpan.getBoundingClientRect().right,
+    ).toBeLessThanOrEqual(16);
 
-    // Narrow composer: CSS truncates both headline and pill inside the container while keeping Recommended visible.
+    // Narrow composer: CSS truncates both headline and row label inside the container while keeping Recommended visible.
     container.style.width = "280px";
     const narrowRight = container.getBoundingClientRect().right + 1;
-    expect(firstOption!.getBoundingClientRect().right).toBeLessThanOrEqual(narrowRight);
-    expect(badgeSpan!.getBoundingClientRect().right).toBeLessThanOrEqual(
-      firstOption!.getBoundingClientRect().right + 1,
+    expect(firstOption.getBoundingClientRect().right).toBeLessThanOrEqual(narrowRight);
+    expect(badgeSpan.getBoundingClientRect().right).toBeLessThanOrEqual(
+      firstOption.getBoundingClientRect().right + 1,
     );
-    expect(labelSpan!.scrollWidth).toBeGreaterThan(labelSpan!.clientWidth);
-    expect(getComputedStyle(labelSpan!).textOverflow).toBe("ellipsis");
-    expect(headlineSpan!.getBoundingClientRect().right).toBeLessThanOrEqual(narrowRight);
-    expect(headlineSpan!.scrollWidth).toBeGreaterThan(headlineSpan!.clientWidth);
-    expect(getComputedStyle(headlineSpan!).textOverflow).toBe("ellipsis");
+    expect(labelSpan.scrollWidth).toBeGreaterThan(labelSpan.clientWidth);
+    expect(getComputedStyle(labelSpan).textOverflow).toBe("ellipsis");
+    expect(headlineSpan.getBoundingClientRect().right).toBeLessThanOrEqual(narrowRight);
+    expect(headlineSpan.scrollWidth).toBeGreaterThan(headlineSpan.clientWidth);
+    expect(getComputedStyle(headlineSpan).textOverflow).toBe("ellipsis");
   });
 
-  it("stretches buttons to full width when only one fits per row and keeps short chips inline", async () => {
-    const longOptions: ReadonlyArray<QuickReplyOption> = [
-      {
-        id: "0:long-1",
-        label: "Halte das Hover-Dimming beim Wechsel ins Quick-Reply-Callout stabil",
-        prompt: "Halte das Hover-Dimming beim Wechsel ins Quick-Reply-Callout stabil.",
-        recommended: true,
-      },
-      {
-        id: "1:long-2",
-        label: "Hebe beim Hover zugehörige Verbindungslinien hervor und dimme andere ab",
-        prompt: "Hebe beim Hover zugehörige Verbindungslinien hervor und dimme andere ab.",
-        recommended: false,
-      },
-      {
-        id: "2:long-3",
-        label: "Verbessere dichte Star Systems mit einem Stack für ältere Threads",
-        prompt: "Verbessere dichte Star Systems mit einem Stack für ältere Threads.",
-        recommended: false,
-      },
-    ];
+  it("aligns borderless rows onto the banner icon column and keeps the Recommended badge adjacent to short labels", async () => {
     const shortOptions: ReadonlyArray<QuickReplyOption> = [
       { id: "0:yes", label: "Yes", prompt: "Yes", recommended: true },
       { id: "1:no", label: "No", prompt: "No", recommended: false },
@@ -574,7 +593,7 @@ describe("QuickReplySuggestionsCard", () => {
     ];
     const container = document.createElement("div");
     container.style.width = "640px";
-    const renderWith = (options: ReadonlyArray<QuickReplyOption>) =>
+    await using screen = await render(
       createElement(
         SharedTooltipProvider,
         null,
@@ -583,7 +602,7 @@ describe("QuickReplySuggestionsCard", () => {
           null,
           createElement(QuickReplySuggestionsCard, {
             headline: null,
-            options,
+            options: shortOptions,
             loading: false,
             onSendReply: vi.fn(),
             onFillDraft: vi.fn(),
@@ -591,37 +610,30 @@ describe("QuickReplySuggestionsCard", () => {
             onDismiss: vi.fn(),
           }),
         ),
-      );
-    await using screen = await render(renderWith(longOptions), { container });
+      ),
+      { container },
+    );
 
-    const group = screen.container.querySelector('[role="group"]') as HTMLDivElement | null;
-    expect(group).not.toBeNull();
-    await vi.waitFor(() => {
-      expect(group!.getAttribute("data-quick-reply-layout")).toBe("single-column");
-    });
-    const groupWidth = group!.getBoundingClientRect().width;
-    const longButtons = [
-      ...screen.container.querySelectorAll("button[data-quick-reply-option]"),
-    ] as HTMLButtonElement[];
-    expect(longButtons).toHaveLength(3);
-    for (const button of longButtons) {
-      expect(Math.abs(button.getBoundingClientRect().width - groupWidth)).toBeLessThanOrEqual(2);
+    const headerIcon = screen.container.querySelector(
+      '[data-slot="composer-banner-icon"]',
+    ) as HTMLElement;
+    const rows = [...screen.container.querySelectorAll<HTMLDivElement>("[data-quick-reply-row]")];
+    const group = screen.container.querySelector('[role="group"]') as HTMLDivElement;
+    expect(rows).toHaveLength(3);
+    const groupWidth = group.getBoundingClientRect().width;
+    const headerIconLeft = headerIcon.getBoundingClientRect().left;
+    for (const row of rows) {
+      expect(Math.abs(row.getBoundingClientRect().width - groupWidth)).toBeLessThanOrEqual(2);
+      const lead = row.querySelector("[data-quick-reply-lead]") as HTMLElement;
+      expect(Math.abs(lead.getBoundingClientRect().left - headerIconLeft)).toBeLessThanOrEqual(1);
     }
 
-    // Switching to short chips that fit on one row keeps them compact side-by-side.
-    await screen.rerender(renderWith(shortOptions));
-    await vi.waitFor(() => {
-      expect(group!.getAttribute("data-quick-reply-layout")).toBe("wrap");
-    });
-    const shortButtons = [
-      ...screen.container.querySelectorAll("button[data-quick-reply-option]"),
-    ] as HTMLButtonElement[];
-    expect(shortButtons[0]!.getBoundingClientRect().width).toBeLessThan(groupWidth - 100);
+    // Even on a wide composer with a 3-letter label, Recommended sits right next to the text.
+    const firstLabel = rows[0]!.querySelector("[data-quick-reply-label]") as HTMLElement;
+    const firstBadge = rows[0]!.querySelector("[data-quick-reply-badge]") as HTMLElement;
     expect(
-      Math.abs(
-        shortButtons[0]!.getBoundingClientRect().top - shortButtons[1]!.getBoundingClientRect().top,
-      ),
-    ).toBeLessThanOrEqual(2);
+      firstBadge.getBoundingClientRect().left - firstLabel.getBoundingClientRect().right,
+    ).toBeLessThanOrEqual(16);
   });
 
   it("triggers onRefresh when the refresh button is clicked", async () => {
