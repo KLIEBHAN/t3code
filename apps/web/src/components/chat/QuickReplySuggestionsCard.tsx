@@ -1,12 +1,18 @@
 // Fork: clickable autocomplete reply-suggestion drawer rendered with native ComposerBanner slots.
 import type { ScopedThreadRef } from "@t3tools/contracts";
 import { MessageSquarePlusIcon, RotateCwIcon } from "lucide-react";
-import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent } from "react";
+import {
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type KeyboardEvent,
+  type MouseEvent,
+} from "react";
 
 import { observeResize } from "~/lib/observeResize";
 import { cn } from "~/lib/utils";
 import { observeVisibleAnimation } from "~/lib/visibleAnimation";
-import { useStableCallback } from "../../hooks/useStableCallback";
 import { Button } from "../ui/button";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 import { Spinner } from "../ui/spinner";
@@ -210,6 +216,33 @@ export function QuickReplySuggestionsCard({
     );
   };
 
+  const schedulePointerInsert = (
+    option: QuickReplyOption,
+    event: MouseEvent<HTMLButtonElement>,
+  ) => {
+    clearPendingInsertTimer();
+    const buttonRect = event.currentTarget.getBoundingClientRect();
+    const record: PointerClickRecord = {
+      optionId: option.id,
+      prompt: option.prompt,
+      button: event.currentTarget,
+      x: event.clientX,
+      y: event.clientY,
+      rectTop: buttonRect.top,
+      rectLeft: buttonRect.left,
+      timeStamp: event.timeStamp,
+      inserted: false,
+    };
+    lastPointerClickRef.current = record;
+    setPendingInsertOptionId(option.id);
+    pendingInsertTimerRef.current = window.setTimeout(() => {
+      pendingInsertTimerRef.current = null;
+      lastPointerClickRef.current = { ...record, inserted: true };
+      setPendingInsertOptionId(null);
+      onFillDraft(option.prompt);
+    }, SINGLE_CLICK_INSERT_DELAY_MS);
+  };
+
   const handleRefreshClick = () => {
     cancelPendingInsert();
     onRefresh();
@@ -335,39 +368,22 @@ export function QuickReplySuggestionsCard({
                         sendText(previous.prompt);
                         return;
                       }
-                      clearPendingInsertTimer();
-                      const buttonRect = event.currentTarget.getBoundingClientRect();
-                      const record: PointerClickRecord = {
-                        optionId: option.id,
-                        prompt: option.prompt,
-                        button: event.currentTarget,
-                        x: event.clientX,
-                        y: event.clientY,
-                        rectTop: buttonRect.top,
-                        rectLeft: buttonRect.left,
-                        timeStamp: event.timeStamp,
-                        inserted: false,
-                      };
-                      lastPointerClickRef.current = record;
-                      setPendingInsertOptionId(option.id);
-                      pendingInsertTimerRef.current = window.setTimeout(() => {
-                        pendingInsertTimerRef.current = null;
-                        if (lastPointerClickRef.current === record) {
-                          lastPointerClickRef.current = { ...record, inserted: true };
-                        }
-                        setPendingInsertOptionId(null);
-                        onFillDraft(option.prompt);
-                      }, SINGLE_CLICK_INSERT_DELAY_MS);
+                      schedulePointerInsert(option, event);
                     }}
                     onDoubleClick={(event) => {
+                      if (sending) return;
                       const previous = lastPointerClickRef.current;
-                      cancelPendingInsert();
                       if (previous !== null && previous.optionId !== option.id) {
                         if (didPreviousButtonShiftAway(previous, event)) {
+                          cancelPendingInsert();
                           sendText(previous.prompt);
+                        } else {
+                          // The OS paired clicks on two stationary neighbours; treat this one as a single click.
+                          schedulePointerInsert(option, event);
                         }
                         return;
                       }
+                      cancelPendingInsert();
                       sendText(option.prompt);
                     }}
                     className={cn(
@@ -430,11 +446,11 @@ export function ComposerQuickReplyBanner(props: {
 
   const visible =
     !quickReplies.dismissed && (quickReplies.loading || quickReplies.options.length > 0);
-  const dismissBanner = useStableCallback(() => {
+  const dismissBanner = () => {
     quickReplies.dismiss();
     props.onDismiss?.();
     props.onRestoreFocus?.();
-  });
+  };
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- registers the active dismiss handler with ChatComposer so Escape in the editor dismisses the banner
   useEffect(() => {
