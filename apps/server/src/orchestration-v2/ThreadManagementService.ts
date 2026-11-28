@@ -847,36 +847,57 @@ const make = Effect.gen(function* () {
     }
   };
 
-  const pendingSettles = new Map<ThreadId, Set<Deferred.Deferred<void>>>();
+  interface PendingSettle {
+    readonly requestedSequence: number;
+    readonly cancelled: Deferred.Deferred<void>;
+  }
 
-  const registerPendingSettle = (threadId: ThreadId) =>
-    Deferred.make<void>().pipe(
-      Effect.tap((cancelled) =>
-        Effect.sync(() => {
-          let pending = pendingSettles.get(threadId);
-          if (pending === undefined) {
-            pending = new Set();
-            pendingSettles.set(threadId, pending);
-          }
-          pending.add(cancelled);
-        }),
-      ),
-    );
+  const pendingSettles = new Map<ThreadId, Set<PendingSettle>>();
+  const latestSupersedingSequence = new Map<ThreadId, number>();
 
-  const unregisterPendingSettle = (threadId: ThreadId, cancelled: Deferred.Deferred<void>) =>
+  // Already covered by the settleThread / settleAfterRun spans.
+  const registerPendingSettle = Effect.fnUntraced(function* (threadId: ThreadId) {
+    const requestedSequence = yield* orchestrator.getThreadEventSequence(threadId);
+    const cancelled = yield* Deferred.make<void>();
+    const entry: PendingSettle = { requestedSequence, cancelled };
+    if ((latestSupersedingSequence.get(threadId) ?? -1) > requestedSequence) {
+      yield* Deferred.succeed(cancelled, undefined);
+      return entry;
+    }
+    let pending = pendingSettles.get(threadId);
+    if (pending === undefined) {
+      pending = new Set();
+      pendingSettles.set(threadId, pending);
+    }
+    pending.add(entry);
+    return entry;
+  });
+
+  const unregisterPendingSettle = (threadId: ThreadId, entry: PendingSettle) =>
     Effect.sync(() => {
       const pending = pendingSettles.get(threadId);
       if (pending === undefined) return;
-      pending.delete(cancelled);
+      pending.delete(entry);
       if (pending.size === 0) pendingSettles.delete(threadId);
     });
 
-  const cancelPendingSettles = (threadId: ThreadId) =>
+  const cancelPendingSettles = (threadId: ThreadId, mutationSequence: number) =>
     Effect.suspend(() => {
+      const previous = latestSupersedingSequence.get(threadId) ?? -1;
+      if (mutationSequence > previous) {
+        latestSupersedingSequence.set(threadId, mutationSequence);
+      }
       const pending = pendingSettles.get(threadId);
       if (pending === undefined) return Effect.void;
-      pendingSettles.delete(threadId);
-      return Effect.forEach(pending, (cancelled) => Deferred.succeed(cancelled, undefined), {
+      const superseded: Array<PendingSettle> = [];
+      for (const entry of pending) {
+        if (entry.requestedSequence < mutationSequence) {
+          superseded.push(entry);
+          pending.delete(entry);
+        }
+      }
+      if (pending.size === 0) pendingSettles.delete(threadId);
+      return Effect.forEach(superseded, (entry) => Deferred.succeed(entry.cancelled, undefined), {
         discard: true,
       });
     });
@@ -885,13 +906,21 @@ const make = Effect.gen(function* () {
     ensureCommandTranscripts(command).pipe(
       Effect.andThen(assertDispatchTargetEnabled(command)),
       Effect.andThen(orchestrator.dispatch(command)),
-      Effect.tap(() =>
-        command.type === "thread.unsettle" ||
-        command.type === "thread.snooze" ||
-        command.type === "thread.pin"
-          ? cancelPendingSettles(command.threadId)
-          : Effect.void,
-      ),
+      Effect.tap((result) => {
+        if (
+          command.type === "thread.unsettle" ||
+          command.type === "thread.snooze" ||
+          command.type === "thread.pin"
+        ) {
+          return cancelPendingSettles(command.threadId, result.sequence);
+        }
+        if (command.type === "thread.delete") {
+          return Effect.sync(() => {
+            latestSupersedingSequence.delete(command.threadId);
+          });
+        }
+        return Effect.void;
+      }),
     );
 
   const getProjectThreadRecords: ThreadManagementServiceShape["getProjectThreadRecords"] = (
@@ -1147,9 +1176,10 @@ const make = Effect.gen(function* () {
     return { runId: run.id };
   });
 
-  const waitForThread: ThreadManagementServiceShape["waitForThread"] = Effect.fn(
-    "ThreadManagementService.waitForThread",
-  )(function* (input) {
+  const waitForThreadFrom = Effect.fn("ThreadManagementService.waitForThread")(function* (
+    input: ThreadManagementWaitInput,
+    initialSequence?: number,
+  ) {
     const loadError = (cause: unknown) =>
       new ThreadManagementProjectionLoadError({
         projectId: input.projectId,
@@ -1158,9 +1188,9 @@ const make = Effect.gen(function* () {
       });
     // Taken before the first read, so a run update between that read and
     // the subscription below still replays.
-    const afterSequence = yield* orchestrator
-      .getThreadEventSequence(input.threadId)
-      .pipe(Effect.mapError(loadError));
+    const afterSequence =
+      initialSequence ??
+      (yield* orchestrator.getThreadEventSequence(input.threadId).pipe(Effect.mapError(loadError)));
     const target = yield* getProjectThreadRecords(input, ["runs"]);
     const selectedRun =
       input.runId === undefined
@@ -1290,15 +1320,21 @@ const make = Effect.gen(function* () {
     return settledResult(yield* evaluate((yield* getProjectThreadRecords(input, ["runs"])).runs));
   });
 
+  const waitForThread: ThreadManagementServiceShape["waitForThread"] = (input) =>
+    waitForThreadFrom(input);
+
   const runSettleAfterRun = Effect.fn("orchestrationV2.threadManagement.settleAfterRun")(function* (
     input: Parameters<ThreadManagementServiceShape["settleAfterRun"]>[0],
-    cancelled: Deferred.Deferred<void>,
+    entry: PendingSettle,
   ) {
     yield* Effect.raceFirst(
-      Deferred.await(cancelled),
+      Deferred.await(entry.cancelled),
       Effect.gen(function* () {
         const requestedAt = yield* DateTime.now;
-        const { run } = yield* waitForThread({ ...input, timeoutMs: SETTLE_AFTER_RUN_WAIT_MS });
+        const { run } = yield* waitForThreadFrom(
+          { ...input, timeoutMs: SETTLE_AFTER_RUN_WAIT_MS },
+          entry.requestedSequence,
+        );
         if (run?.status !== "completed") return;
         // A message steered into this run and read after the request supersedes it.
         const { turnItems } = yield* getProjectThreadRecords(input, ["turnItems"], {
@@ -1326,16 +1362,6 @@ const make = Effect.gen(function* () {
                 link.watch !== undefined &&
                 !DateTime.isLessThan(DateTime.makeUnsafe(link.watch.startedAt), requestedAt),
             )
-          )
-            return true;
-          // An unsettle, snooze, or pin recorded after the settle request supersedes it even when dispatched outside ThreadManagementService.
-          if (
-            (records.thread.unsettledAt != null &&
-              !DateTime.isLessThan(records.thread.unsettledAt, requestedAt)) ||
-            (records.thread.snoozedAt != null &&
-              !DateTime.isLessThan(records.thread.snoozedAt, requestedAt)) ||
-            (records.thread.pinnedAt != null &&
-              !DateTime.isLessThan(records.thread.pinnedAt, requestedAt))
           )
             return true;
           const later = records.runs.filter((candidate) => candidate.ordinal > run.ordinal);
@@ -1427,12 +1453,12 @@ const make = Effect.gen(function* () {
           Effect.timeoutOption(Duration.millis(SETTLE_AFTER_RUN_WAIT_MS)),
         );
       }),
-    ).pipe(Effect.ensuring(unregisterPendingSettle(input.threadId, cancelled)));
+    ).pipe(Effect.ensuring(unregisterPendingSettle(input.threadId, entry)));
   });
 
   const settleAfterRun: ThreadManagementServiceShape["settleAfterRun"] = (input) =>
     registerPendingSettle(input.threadId).pipe(
-      Effect.flatMap((cancelled) => runSettleAfterRun(input, cancelled)),
+      Effect.flatMap((entry) => runSettleAfterRun(input, entry)),
     );
 
   const settleThread: ThreadManagementServiceShape["settleThread"] = Effect.fn(
@@ -1440,14 +1466,14 @@ const make = Effect.gen(function* () {
   )(function* (input) {
     const shell = input.byOwnAgent ? yield* orchestrator.getThreadShell(input.threadId) : null;
     if (shell != null && shell.activeRunId !== null) {
-      const cancelled = yield* registerPendingSettle(shell.id);
+      const entry = yield* registerPendingSettle(shell.id);
       yield* runSettleAfterRun(
         {
           projectId: shell.projectId,
           threadId: shell.id,
           runId: shell.activeRunId,
         },
-        cancelled,
+        entry,
       ).pipe(Effect.ignoreCause({ log: true }), Effect.forkIn(layerScope));
       return { settlesWhenTurnEnds: true } as const;
     }
