@@ -1,13 +1,9 @@
 // Fork: clickable autocomplete reply-suggestion drawer rendered with native ComposerBanner slots.
 import type { ScopedThreadRef } from "@t3tools/contracts";
-import {
-  MessageSquarePlusIcon,
-  PencilLineIcon,
-  RotateCwIcon,
-  SendHorizontalIcon,
-} from "lucide-react";
-import { useState, type KeyboardEvent } from "react";
+import { MessageSquarePlusIcon, RotateCwIcon } from "lucide-react";
+import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent } from "react";
 
+import { observeResize } from "~/lib/observeResize";
 import { cn } from "~/lib/utils";
 import { observeVisibleAnimation } from "~/lib/visibleAnimation";
 import { Button } from "../ui/button";
@@ -18,12 +14,52 @@ import type { QuickReplyOption } from "./quickReplySuggestions";
 import type { DraftCompletionModel } from "./useDraftCompletion";
 import { useQuickReplySuggestions } from "./useQuickReplySuggestions";
 
+// Wait briefly on pointer click 1 so a double-click's second tap hits the stationary button
+// before a multi-line suggestion can grow the bottom-anchored editor upward.
+const SINGLE_CLICK_INSERT_DELAY_MS = 220;
+
+/**
+ * Returns true when at least two options exist and no adjacent pair fits on one row,
+ * using intrinsic label/badge measurements so full-width styling never oscillates.
+ */
+function shouldStackFullWidth(group: HTMLDivElement): boolean {
+  const containerWidth = group.clientWidth;
+  if (containerWidth <= 0) return false;
+  const buttons = [...group.querySelectorAll<HTMLButtonElement>("button[data-quick-reply-option]")];
+  if (buttons.length < 2) return false;
+  const groupGap = Number.parseFloat(getComputedStyle(group).columnGap) || 0;
+  const naturalWidths = buttons.map((button) => {
+    const style = getComputedStyle(button);
+    const label = button.querySelector<HTMLElement>("[data-quick-reply-label]");
+    const badge = button.querySelector<HTMLElement>("[data-quick-reply-badge]");
+    const labelWidth = label?.scrollWidth ?? 0;
+    const badgeWidth = badge ? badge.getBoundingClientRect().width : 0;
+    const innerGap = badge ? Number.parseFloat(style.columnGap) || 0 : 0;
+    const chrome =
+      (Number.parseFloat(style.paddingLeft) || 0) +
+      (Number.parseFloat(style.paddingRight) || 0) +
+      (Number.parseFloat(style.borderLeftWidth) || 0) +
+      (Number.parseFloat(style.borderRightWidth) || 0);
+    return Math.ceil(labelWidth + badgeWidth + innerGap + chrome);
+  });
+  for (let index = 1; index < naturalWidths.length; index += 1) {
+    if (
+      (naturalWidths[index - 1] ?? 0) + groupGap + (naturalWidths[index] ?? 0) <=
+      containerWidth
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
 export interface QuickReplySuggestionsCardProps {
   readonly headline: string | null;
   readonly options: ReadonlyArray<QuickReplyOption>;
+  readonly activePrompt?: string | null | undefined;
   readonly loading: boolean;
   readonly onSendReply: (text: string) => Promise<void> | void;
-  readonly onFillDraft?: (text: string) => void;
+  readonly onFillDraft: (text: string) => void;
   readonly onRefresh: () => void;
   readonly onDismiss: () => void;
 }
@@ -31,21 +67,66 @@ export interface QuickReplySuggestionsCardProps {
 /* oxlint-disable t3code/no-untranslated-copy -- fork text stays English */
 /**
  * Compact autocomplete reply-suggestion drawer mounted inside `ComposerBanner.Root`.
- * Shows up to 3 selectable options with full-text hover tooltips, an inline preview and
- * send/edit bar above the options once selected (keeping option buttons stationary for
- * double-click send in bottom-anchored composers), and `Escape` to clear or dismiss.
+ * Shows up to 3 clickable options with full-text hover tooltips: single click inserts the
+ * prompt directly into the composer, double-click sends immediately, and `Escape` dismisses.
  */
 export function QuickReplySuggestionsCard({
   headline,
   options,
+  activePrompt,
   loading,
   onSendReply,
   onFillDraft,
   onRefresh,
   onDismiss,
 }: QuickReplySuggestionsCardProps) {
-  const [selectedOptionId, setSelectedOptionId] = useState<string | null>(null);
   const [sending, setSending] = useState(false);
+  const [pendingInsertOptionId, setPendingInsertOptionId] = useState<string | null>(null);
+  const pendingInsertTimerRef = useRef<number | null>(null);
+  const [singleColumn, setSingleColumn] = useState(false);
+  const [group, setGroup] = useState<HTMLDivElement | null>(null);
+
+  const clearPendingInsertTimer = () => {
+    if (pendingInsertTimerRef.current !== null) {
+      window.clearTimeout(pendingInsertTimerRef.current);
+      pendingInsertTimerRef.current = null;
+    }
+  };
+
+  const cancelPendingInsert = () => {
+    clearPendingInsertTimer();
+    setPendingInsertOptionId(null);
+  };
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- clears a pending pointer single-click timer on unmount
+  useEffect(
+    () => () => {
+      if (pendingInsertTimerRef.current !== null) {
+        window.clearTimeout(pendingInsertTimerRef.current);
+        pendingInsertTimerRef.current = null;
+      }
+    },
+    [],
+  );
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- measures rendered chip widths against container width so single-column rows fill the available width
+  useLayoutEffect(() => {
+    if (!group) return;
+    const measure = () => {
+      const next = shouldStackFullWidth(group);
+      setSingleColumn((current) => (current === next ? current : next));
+    };
+    measure();
+    const stopObserving = observeResize([group], measure);
+    const mutations = new MutationObserver(measure);
+    mutations.observe(group, { childList: true, subtree: true, characterData: true });
+    document.fonts?.addEventListener("loadingdone", measure);
+    return () => {
+      stopObserving();
+      mutations.disconnect();
+      document.fonts?.removeEventListener("loadingdone", measure);
+    };
+  }, [group]);
 
   if (!loading && options.length === 0) return null;
 
@@ -72,13 +153,6 @@ export function QuickReplySuggestionsCard({
     );
   }
 
-  const activeOption =
-    selectedOptionId !== null
-      ? (options.find((option) => option.id === selectedOptionId) ?? null)
-      : null;
-  const pendingReplyText = activeOption?.prompt.trim() ?? "";
-  const canSend = pendingReplyText.length > 0 && !sending;
-
   const sendText = (rawText: string) => {
     const trimmed = rawText.trim();
     if (trimmed.length === 0 || sending) return;
@@ -86,7 +160,6 @@ export function QuickReplySuggestionsCard({
     void Promise.resolve(onSendReply(trimmed)).then(
       () => {
         setSending(false);
-        setSelectedOptionId(null);
       },
       () => {
         setSending(false);
@@ -94,31 +167,21 @@ export function QuickReplySuggestionsCard({
     );
   };
 
-  const handleSend = () => {
-    if (!canSend) return;
-    sendText(pendingReplyText);
+  const handleRefreshClick = () => {
+    cancelPendingInsert();
+    onRefresh();
+  };
+
+  const handleDismissClick = () => {
+    cancelPendingInsert();
+    onDismiss();
   };
 
   const handleKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
     if (event.key === "Escape") {
       event.preventDefault();
-      if (activeOption !== null) {
-        setSelectedOptionId(null);
-      } else {
-        onDismiss();
-      }
-      return;
+      handleDismissClick();
     }
-    if (event.key === "Enter" && (event.metaKey || event.ctrlKey) && canSend) {
-      event.preventDefault();
-      sendText(pendingReplyText);
-    }
-  };
-
-  const handleFillDraft = () => {
-    if (!onFillDraft || pendingReplyText.length === 0 || sending) return;
-    onFillDraft(pendingReplyText);
-    setSelectedOptionId(null);
   };
 
   return (
@@ -157,7 +220,7 @@ export function QuickReplySuggestionsCard({
                 disabled={loading || sending}
                 size="icon-xs"
                 variant="ghost-muted"
-                onClick={onRefresh}
+                onClick={handleRefreshClick}
               >
                 <RotateCwIcon
                   ref={loading ? observeVisibleAnimation : undefined}
@@ -172,7 +235,7 @@ export function QuickReplySuggestionsCard({
               <ComposerBanner.Dismiss
                 aria-label="Dismiss suggested replies"
                 disabled={sending}
-                onClick={onDismiss}
+                onClick={handleDismissClick}
               />
             }
           />
@@ -180,54 +243,20 @@ export function QuickReplySuggestionsCard({
       </ComposerBanner.Row>
 
       <ComposerBanner.Body className="flex flex-col gap-2 pe-2 pt-0.5 pb-1.5">
-        {/* Render above the chips so expanding the preview grows upward in the bottom-anchored
-            composer and never shifts the clicked chip away before a double-click's second tap. */}
-        {activeOption !== null ? (
-          <div
-            data-quick-reply-preview="true"
-            className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border/70 bg-muted/35 px-2.5 py-1.5 transition-opacity duration-150 ease-out starting:opacity-0 motion-reduce:transition-none"
-          >
-            <p className="min-w-0 flex-1 whitespace-pre-wrap break-words text-foreground/90 text-xs leading-relaxed">
-              {activeOption.prompt}
-            </p>
-            <div className="ms-auto flex shrink-0 items-center gap-1.5">
-              {onFillDraft !== undefined ? (
-                <Button
-                  disabled={sending}
-                  size="xs"
-                  variant="ghost-muted"
-                  onClick={handleFillDraft}
-                >
-                  <PencilLineIcon aria-hidden="true" />
-                  Edit in composer
-                </Button>
-              ) : null}
-              <Button
-                data-quick-reply-send="true"
-                disabled={!canSend}
-                size="xs"
-                type="button"
-                variant="default"
-                onClick={handleSend}
-              >
-                {sending ? (
-                  <Spinner size="xs" aria-hidden="true" />
-                ) : (
-                  <SendHorizontalIcon aria-hidden="true" />
-                )}
-                Send
-              </Button>
-            </div>
-          </div>
-        ) : null}
-
         <div
+          ref={setGroup}
           role="group"
           aria-label="Suggested replies"
+          data-quick-reply-layout={singleColumn ? "single-column" : "wrap"}
           className="flex flex-wrap items-center gap-1.5"
         >
           {options.map((option) => {
-            const isSelected = activeOption?.id === option.id;
+            const isSelected =
+              pendingInsertOptionId !== null
+                ? pendingInsertOptionId === option.id
+                : activePrompt !== undefined &&
+                  activePrompt !== null &&
+                  activePrompt === option.prompt;
             return (
               <SharedTooltipTrigger
                 key={option.id}
@@ -235,7 +264,7 @@ export function QuickReplySuggestionsCard({
                   <span className="flex max-w-sm flex-col gap-1 whitespace-normal break-words text-left">
                     <span>{option.prompt}</span>
                     <span className="text-2xs opacity-75">
-                      Click to preview · Double-click to send
+                      Click to insert · Double-click to send
                     </span>
                   </span>
                 }
@@ -243,23 +272,41 @@ export function QuickReplySuggestionsCard({
                 render={
                   <button
                     type="button"
+                    data-quick-reply-option="true"
                     aria-pressed={isSelected}
                     disabled={sending}
                     onClick={(event) => {
-                      if (event.detail > 1) return;
-                      setSelectedOptionId((current) => (current === option.id ? null : option.id));
+                      if (event.detail > 1 || sending) return;
+                      cancelPendingInsert();
+                      if (event.detail === 0) {
+                        onFillDraft(option.prompt);
+                        return;
+                      }
+                      setPendingInsertOptionId(option.id);
+                      pendingInsertTimerRef.current = window.setTimeout(() => {
+                        pendingInsertTimerRef.current = null;
+                        setPendingInsertOptionId(null);
+                        onFillDraft(option.prompt);
+                      }, SINGLE_CLICK_INSERT_DELAY_MS);
                     }}
-                    onDoubleClick={() => sendText(option.prompt)}
+                    onDoubleClick={() => {
+                      cancelPendingInsert();
+                      sendText(option.prompt);
+                    }}
                     className={cn(
-                      "inline-flex min-h-7 min-w-0 max-w-full cursor-pointer items-center gap-1.5 rounded-lg border px-2.5 py-1 text-left text-xs leading-4 transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-60",
+                      "min-h-7 min-w-0 max-w-full cursor-pointer items-center gap-2 rounded-lg border px-2.5 py-1 text-left text-xs leading-4 transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-60",
+                      singleColumn ? "flex w-full justify-between" : "inline-flex",
                       isSelected
                         ? "border-primary bg-primary/10 text-foreground ring-1 ring-inset ring-primary/20"
                         : "border-input bg-background/80 text-foreground/90 hover:border-foreground/25 hover:bg-accent/60 hover:text-foreground dark:bg-input/32 dark:hover:bg-input/55",
                     )}
                   >
-                    <span className="min-w-0 truncate">{option.label}</span>
+                    <span data-quick-reply-label="true" className="min-w-0 truncate">
+                      {option.label}
+                    </span>
                     {option.recommended ? (
                       <span
+                        data-quick-reply-badge="true"
                         className={cn(
                           "shrink-0 text-2xs",
                           isSelected ? "text-primary" : "text-muted-foreground",
@@ -288,8 +335,11 @@ export function ComposerQuickReplyBanner(props: {
   readonly threadRef: ScopedThreadRef;
   readonly model?: DraftCompletionModel | undefined;
   readonly fallbackSuggestion?: string | null | undefined;
+  readonly activePrompt?: string | null | undefined;
   readonly onSendReply: (text: string) => Promise<void> | void;
   readonly onFillDraft: (text: string) => void;
+  readonly onDismiss?: () => void;
+  readonly onRegisterDismiss?: (dismiss: (() => void) | null) => void;
   readonly onRestoreFocus?: () => void;
 }) {
   const quickReplies = useQuickReplySuggestions({
@@ -301,7 +351,25 @@ export function ComposerQuickReplyBanner(props: {
     fallbackSuggestion: props.fallbackSuggestion,
   });
 
-  if (quickReplies.dismissed || (!quickReplies.loading && quickReplies.options.length === 0)) {
+  const visible =
+    !quickReplies.dismissed && (quickReplies.loading || quickReplies.options.length > 0);
+  const dismissBanner = () => {
+    quickReplies.dismiss();
+    props.onDismiss?.();
+    props.onRestoreFocus?.();
+  };
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- registers the active dismiss handler with ChatComposer so Escape in the editor dismisses the banner
+  useEffect(() => {
+    const register = props.onRegisterDismiss;
+    if (!register) return;
+    register(visible ? dismissBanner : null);
+    return () => {
+      register(null);
+    };
+  }, [dismissBanner, props.onRegisterDismiss, visible]);
+
+  if (!visible) {
     return null;
   }
 
@@ -312,14 +380,12 @@ export function ComposerQuickReplyBanner(props: {
           key={quickReplies.scopeKey ?? "quick-replies"}
           headline={quickReplies.headline}
           options={quickReplies.options}
+          activePrompt={props.activePrompt}
           loading={quickReplies.loading}
           onSendReply={props.onSendReply}
           onFillDraft={props.onFillDraft}
           onRefresh={quickReplies.refresh}
-          onDismiss={() => {
-            quickReplies.dismiss();
-            props.onRestoreFocus?.();
-          }}
+          onDismiss={dismissBanner}
         />
       </ComposerBanner.Root>
     </ComposerBanner.Attachment>
