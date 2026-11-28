@@ -70,9 +70,12 @@ const promptDismissKey = (environmentId: EnvironmentId, runId: RunId) =>
 
 // Client-side quick-reply LRU cache keyed by thread, latest exchange, model, and thinking.
 // Exposed via a version counter so React Compiler never holds stale map lookups across refreshes.
+interface InFlightQuickReply {
+  readonly requestKey: string;
+  readonly promise: Promise<ReadonlyArray<string> | null>;
+}
 const quickReplyCache = new Map<string, ReadonlyArray<string>>();
-const quickReplyInFlight = new Map<string, Promise<ReadonlyArray<string> | null>>();
-const quickReplyGenerations = new Map<string, number>();
+const quickReplyInFlight = new Map<string, InFlightQuickReply>();
 let quickReplyCacheVersion = 0;
 const quickReplyCacheListeners = new Set<() => void>();
 const subscribeQuickReplyCache = (listener: () => void) => {
@@ -100,12 +103,6 @@ function writeQuickReplyCache(key: string, completions: ReadonlyArray<string>): 
     if (oldest !== undefined) quickReplyCache.delete(oldest);
   }
   notifyQuickReplyCacheChange();
-}
-
-function deleteQuickReplyCache(key: string): void {
-  if (quickReplyCache.delete(key)) {
-    notifyQuickReplyCacheChange();
-  }
 }
 
 let dismissedQuickReplyScopes: ReadonlySet<string> = new Set();
@@ -142,7 +139,6 @@ export function resetDismissedMobilePromptSuggestionsForTests(): void {
   for (const listener of dismissedListeners) listener();
   quickReplyCache.clear();
   quickReplyInFlight.clear();
-  quickReplyGenerations.clear();
   notifyQuickReplyCacheChange();
   dismissedQuickReplyScopes = new Set();
   for (const listener of dismissedQuickReplyListeners) listener();
@@ -269,10 +265,6 @@ export function useComposerSuggestions(
       : null;
   const automaticAllowed = allowsSuggestions && offersAutomaticSuggestions;
   const offeredPromptText = automaticAllowed ? rawNextPrompt : null;
-  const nextPromptGhost =
-    offeredPromptText !== null && composerSuggestionRemainder(draft, offeredPromptText) !== null
-      ? offeredPromptText
-      : null;
 
   const emptyDraft = draft.trim().length === 0;
   const settledRun = announcedRun(latestRun ?? null, runs);
@@ -301,6 +293,15 @@ export function useComposerSuggestions(
   const quickReplyHeadline =
     quickReplyScopeKey !== null
       ? extractAssistantPromptHeadline(quickReplyExchange.lastAssistant)
+      : null;
+  // Once a settled exchange exists, quick replies own the empty draft (both open and dismissed)
+  // so a late-arriving native promptSuggestion never reopens the bar behind a dismissed scope.
+  const quickReplyOwnsEmptyDraft = quickReplyScopeKey !== null && emptyDraft;
+  const nextPromptGhost =
+    !quickReplyOwnsEmptyDraft &&
+    offeredPromptText !== null &&
+    composerSuggestionRemainder(draft, offeredPromptText) !== null
+      ? offeredPromptText
       : null;
 
   const currentQuickReplyCacheVersion = useSyncExternalStore(
@@ -488,14 +489,23 @@ export function useComposerSuggestions(
       fresh: boolean,
       completions: ReadonlyArray<string> | null,
     ) => {
+      const priorCompletions =
+        resolvedPriorQuickReply !== null && resolvedPriorQuickReply.length > 0
+          ? resolvedPriorQuickReply
+          : readQuickReplyCache(targetCacheKey, currentQuickReplyCacheVersion);
+      const hasPriorChips =
+        priorCompletions !== undefined && formatQuickReplyOptions(priorCompletions).length > 0;
       if (completions === null) {
         setQuickReplyFailedKey(targetRequestKey);
-        const hasVisibleFallback =
-          (resolvedPriorQuickReply !== null && resolvedPriorQuickReply.length > 0) ||
-          trimmedOfferedPrompt.length > 0;
-        if (fresh && !hasVisibleFallback) {
+        if (fresh && !hasPriorChips && trimmedOfferedPrompt.length === 0) {
           setNoticeFor({ draftKey, completionKey, base: draft, kind: "error" });
         }
+        return;
+      }
+      const formatted = formatQuickReplyOptions(completions);
+      if (fresh && formatted.length === 0 && hasPriorChips) {
+        // Keep previously valid chips visible rather than blanking them on a transient empty refresh.
+        setQuickReplyFailedKey(targetRequestKey);
         return;
       }
       setQuickReplyResolved({
@@ -503,11 +513,7 @@ export function useComposerSuggestions(
         requestKey: targetRequestKey,
         completions,
       });
-      if (
-        fresh &&
-        formatQuickReplyOptions(completions).length === 0 &&
-        trimmedOfferedPrompt.length === 0
-      ) {
+      if (fresh && formatted.length === 0 && trimmedOfferedPrompt.length === 0) {
         setNoticeFor({ draftKey, completionKey, base: draft, kind: "empty" });
       }
     },
@@ -540,30 +546,28 @@ export function useComposerSuggestions(
     if (quickReplyRequestSatisfied) return;
 
     const seq = ++latestQuickReplySeqRef.current;
-    let inFlight = isFreshQuickReplyRefresh
-      ? undefined
-      : quickReplyInFlight.get(quickReplyCacheKey);
+    const existing = quickReplyInFlight.get(quickReplyCacheKey);
+    let inFlight =
+      existing !== undefined && existing.requestKey === quickReplyRequestKey
+        ? existing.promise
+        : undefined;
     if (inFlight === undefined) {
-      const generation = (quickReplyGenerations.get(quickReplyCacheKey) ?? 0) + 1;
-      quickReplyGenerations.set(quickReplyCacheKey, generation);
-      const settled = requestQuickReplies(environmentId, isFreshQuickReplyRefresh).then(
-        (completions) => {
-          // Never cache empty replies (cold-start timeouts return [] as Success) and ignore stale generations.
-          if (
-            completions !== null &&
-            completions.length > 0 &&
-            quickReplyGenerations.get(quickReplyCacheKey) === generation
-          ) {
-            writeQuickReplyCache(quickReplyCacheKey, completions);
-          }
-          return completions;
-        },
-      );
-      quickReplyInFlight.set(quickReplyCacheKey, settled);
-      void settled.then(() => {
-        if (quickReplyInFlight.get(quickReplyCacheKey) === settled) {
+      let settled!: Promise<ReadonlyArray<string> | null>;
+      settled = requestQuickReplies(environmentId, isFreshQuickReplyRefresh).then((completions) => {
+        const currentEntry = quickReplyInFlight.get(quickReplyCacheKey);
+        const isLatest = currentEntry?.promise === settled;
+        // Never cache empty replies (cold-start timeouts return [] as Success) and ignore superseded requests.
+        if (isLatest && completions !== null && completions.length > 0) {
+          writeQuickReplyCache(quickReplyCacheKey, completions);
+        }
+        if (isLatest) {
           quickReplyInFlight.delete(quickReplyCacheKey);
         }
+        return completions;
+      });
+      quickReplyInFlight.set(quickReplyCacheKey, {
+        requestKey: quickReplyRequestKey,
+        promise: settled,
       });
       inFlight = settled;
     }
@@ -730,10 +734,9 @@ export function useComposerSuggestions(
     setNoticeFor(null);
     setDraftAnswer(null);
     setSuppressedDraft({ draftKey, draft });
-    if (quickReplyScopeKey !== null && emptyDraft) {
+    if (quickReplyOwnsEmptyDraft) {
       latestQuickReplySeqRef.current += 1;
       addDismissedQuickReplyScope(quickReplyScopeKey);
-      if (offeredNextPrompt !== null) dismissPromptSuggestion();
       return;
     }
     if (nextPromptGhost !== null) dismissPromptSuggestion();
@@ -777,8 +780,6 @@ export function useComposerSuggestions(
           completions: previousDisplayed,
         });
       }
-      deleteQuickReplyCache(quickReplyCacheKey);
-      quickReplyInFlight.delete(quickReplyCacheKey);
       setQuickReplyFailedKey(null);
       setQuickReplyRefresh((current) => ({
         cacheKey: quickReplyCacheKey,

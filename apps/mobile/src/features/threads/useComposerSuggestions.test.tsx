@@ -745,7 +745,7 @@ describe("useComposerSuggestions", () => {
     act(() => remounted.unmount());
   });
 
-  it("prevents a stale in-flight refresh from overwriting a newer quick-reply cache entry", async () => {
+  it("reuses a pending refresh across draft edits, prevents superseded refreshes from overwriting cache, and preserves valid chips on empty refresh", async () => {
     visibleTurnItemsRef.current = [
       { item: { type: "user_message", text: "Check", runId: RUN_ID } },
       { item: { type: "assistant_message", text: "Done. Next?", runId: RUN_ID, streaming: false } },
@@ -772,7 +772,11 @@ describe("useComposerSuggestions", () => {
           new Promise((resolve) => {
             resolveSecondRefresh = resolve;
           }),
-      );
+      )
+      .mockResolvedValueOnce({
+        _tag: "Success",
+        value: { completion: "", completions: [] },
+      });
 
     let state: ComposerSuggestionsState | undefined;
     const onState = (next: ComposerSuggestionsState) => {
@@ -782,14 +786,19 @@ describe("useComposerSuggestions", () => {
     const root = createRoot(document.createElement("div"));
     await act(async () => root.render(<Probe input={baseInput()} onState={onState} />));
     await act(async () => state?.refresh());
+    expect(completeDraftMock).toHaveBeenCalledTimes(2);
 
-    // Type and clear while refresh A is still in flight -> starts refresh B.
+    // Typing and clearing while refresh A is still in flight reuses A instead of spawning a duplicate RPC.
     await act(async () =>
       root.render(<Probe input={baseInput({ draft: "x" })} onState={onState} />),
     );
     await act(async () =>
       root.render(<Probe input={baseInput({ draft: "" })} onState={onState} />),
     );
+    expect(completeDraftMock).toHaveBeenCalledTimes(2);
+
+    // Triggering a newer refresh B supersedes refresh A.
+    await act(async () => state?.refresh());
     expect(completeDraftMock).toHaveBeenCalledTimes(3);
 
     await act(async () => {
@@ -809,20 +818,26 @@ describe("useComposerSuggestions", () => {
     });
     expect(state?.quickReplies.map((option) => option.prompt)).toEqual(["Newer B"]);
 
+    // An empty fresh refresh preserves the previously valid chips and cache entry.
+    await act(async () => state?.refresh());
+    expect(completeDraftMock).toHaveBeenCalledTimes(4);
+    expect(state?.quickRepliesLoading).toBe(false);
+    expect(state?.quickReplies.map((option) => option.prompt)).toEqual(["Newer B"]);
+
     act(() => root.unmount());
     const revisited = createRoot(document.createElement("div"));
     await act(async () => revisited.render(<Probe input={baseInput()} onState={onState} />));
     expect(state?.quickReplies.map((option) => option.prompt)).toEqual(["Newer B"]);
-    expect(completeDraftMock).toHaveBeenCalledTimes(3);
+    expect(completeDraftMock).toHaveBeenCalledTimes(4);
     act(() => revisited.unmount());
   });
 
-  it("never caches empty replies, falls back to promptSuggestion, invalidates on thinking change, and supports dismiss/reopen", async () => {
+  it("never caches empty replies, suppresses late-arriving promptSuggestion after dismiss, and keeps fallback on reopen", async () => {
     visibleTurnItemsRef.current = [
       { item: { type: "user_message", text: "Check", runId: RUN_ID } },
       { item: { type: "assistant_message", text: "Ready.", runId: RUN_ID, streaming: false } },
     ];
-    promptSuggestionDataRef.current = { runId: RUN_ID, text: "Fallback suggestion" };
+    promptSuggestionDataRef.current = null;
     completeDraftMock
       .mockResolvedValueOnce({
         _tag: "Success",
@@ -834,7 +849,7 @@ describe("useComposerSuggestions", () => {
       })
       .mockResolvedValueOnce({
         _tag: "Success",
-        value: { completion: "Reopened reply", completions: ["Reopened reply"] },
+        value: { completion: "", completions: [] },
       });
 
     let state: ComposerSuggestionsState | undefined;
@@ -851,8 +866,7 @@ describe("useComposerSuggestions", () => {
         />,
       ),
     );
-    // Falls back to native promptSuggestion when completeDraft returned [].
-    expect(state?.quickReplies.map((option) => option.prompt)).toEqual(["Fallback suggestion"]);
+    expect(state?.quickReplies).toEqual([]);
     expect(state?.notice).toBeNull();
 
     // Switching thinking fetches fresh options rather than serving any empty cache.
@@ -870,16 +884,38 @@ describe("useComposerSuggestions", () => {
       "Second reply",
     ]);
 
-    // Dismissing hides both quick replies and underlying promptSuggestion, exposing canTrigger.
+    // Dismiss before native promptSuggestion arrives; late arrival stays suppressed behind dismissed quick replies.
     await act(async () => state?.dismiss());
     expect(state?.quickReplies).toEqual([]);
     expect(state?.suggestion).toBeNull();
     expect(state?.canTrigger).toBe(true);
 
-    // Tapping the manual toolbar trigger (refresh) un-dismisses and fetches fresh quick replies.
+    promptSuggestionDataRef.current = { runId: RUN_ID, text: "Fallback suggestion" };
+    await act(async () =>
+      root.render(
+        <Probe
+          input={baseInput({ serverConfig: makeServerConfig(true, "high") })}
+          onState={onState}
+        />,
+      ),
+    );
+    expect(state?.quickReplies).toEqual([]);
+    expect(state?.suggestion).toBeNull();
+    expect(state?.canTrigger).toBe(true);
+
+    // Explicitly reopening via refresh still has the native promptSuggestion available as fallback on empty response
+    // (on a thinking level without prior cached chips).
+    await act(async () =>
+      root.render(
+        <Probe
+          input={baseInput({ serverConfig: makeServerConfig(true, "minimal") })}
+          onState={onState}
+        />,
+      ),
+    );
     await act(async () => state?.refresh());
     expect(completeDraftMock).toHaveBeenCalledTimes(3);
-    expect(state?.quickReplies.map((option) => option.prompt)).toEqual(["Reopened reply"]);
+    expect(state?.quickReplies.map((option) => option.prompt)).toEqual(["Fallback suggestion"]);
     expect(state?.canTrigger).toBe(false);
     act(() => root.unmount());
   });

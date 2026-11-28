@@ -284,8 +284,8 @@ function hasReadableWords(text: string): boolean {
 }
 
 function extractLastQuestionSentence(text: string): string | null {
-  // Mask query-string `?` inside URLs without shifting character positions or masking a trailing sentence `?`.
-  const withoutUrlQueries = text.replace(/https?:\/\/[^\s)]+/g, (url) =>
+  // Mask query-string `?` inside URLs without shifting character positions or masking trailing sentence punctuation.
+  const withoutUrlQueries = text.replace(/https?:\/\/[^\s)"'”’\]]+/g, (url) =>
     url.replace(/\?(?=.)/g, " "),
   );
   let end = -1;
@@ -293,7 +293,7 @@ function extractLastQuestionSentence(text: string): string | null {
     if (withoutUrlQueries[index] !== "?") continue;
     const next = withoutUrlQueries[index + 1];
     if (next === undefined || /[\s"'”’)\]]/.test(next)) {
-      end = index + 1;
+      end = next !== undefined && /["'”’]/.test(next) ? index + 2 : index + 1;
       break;
     }
   }
@@ -399,4 +399,39 @@ export function formatQuickReplyOptions(
     prompt,
     recommended: markRecommended && index === 0,
   }));
+}
+
+/**
+ * Coordinates programmatic quick-reply sending on mobile: flushes uncommitted native editor text
+ * under the per-thread send lock first, aborts if the user typed/attached/switched threads in the
+ * meantime, and only then applies the prompt and dispatches without a second native flush.
+ */
+export async function runQuickReplySend(input: {
+  readonly prompt: string;
+  readonly threadKey: string;
+  readonly inFlightThreadIds: Set<string>;
+  readonly flushNativeInput: () => Promise<void>;
+  readonly canStillSendEmptyDraft: () => boolean;
+  readonly applyPrompt: (prompt: string) => void;
+  readonly dispatchWithoutFlush: () => Promise<void>;
+}): Promise<boolean> {
+  if (input.prompt.trim().length === 0 || input.inFlightThreadIds.has(input.threadKey)) {
+    return false;
+  }
+  input.inFlightThreadIds.add(input.threadKey);
+  try {
+    await input.flushNativeInput();
+  } catch {
+    input.inFlightThreadIds.delete(input.threadKey);
+    return false;
+  }
+  if (!input.canStillSendEmptyDraft()) {
+    input.inFlightThreadIds.delete(input.threadKey);
+    return false;
+  }
+  input.applyPrompt(input.prompt);
+  // Release synchronously before dispatchWithoutFlush re-acquires the same lock with skipFlush.
+  input.inFlightThreadIds.delete(input.threadKey);
+  await input.dispatchWithoutFlush();
+  return true;
 }

@@ -15,20 +15,24 @@ vi.mock("expo-haptics", () => ({
 vi.mock("react-native", () => ({
   AccessibilityInfo: { announceForAccessibility: announceForAccessibilityMock },
   Platform: { OS: "ios" },
+  useWindowDimensions: () => ({ width: 393, height: 852, scale: 3, fontScale: 1 }),
   View: ({ children }: { children?: ReactNode }) => <div>{children}</div>,
   ScrollView: ({
     children,
     horizontal,
     keyboardShouldPersistTaps,
+    style,
   }: {
     children?: ReactNode;
     horizontal?: boolean;
     keyboardShouldPersistTaps?: string;
+    style?: { readonly maxHeight?: number };
   }) => (
     <div
       data-scrollview="true"
       data-horizontal={horizontal ? "true" : "false"}
       data-keyboard-persist={keyboardShouldPersistTaps}
+      data-max-height={style?.maxHeight === undefined ? undefined : String(style.maxHeight)}
     >
       {children}
     </div>
@@ -41,6 +45,7 @@ vi.mock("react-native", () => ({
     accessibilityHint,
     accessibilityState,
     disabled,
+    style,
   }: {
     children?: ReactNode;
     onPress?: () => void;
@@ -49,12 +54,14 @@ vi.mock("react-native", () => ({
     accessibilityHint?: string;
     accessibilityState?: { readonly selected?: boolean };
     disabled?: boolean;
+    style?: { readonly maxWidth?: number };
   }) => (
     <button
       type="button"
       aria-label={accessibilityLabel}
       aria-pressed={accessibilityState?.selected}
       data-hint={accessibilityHint}
+      data-max-width={style?.maxWidth === undefined ? undefined : String(style.maxWidth)}
       disabled={disabled}
       onClick={onPress}
       onContextMenu={(event) => {
@@ -301,12 +308,16 @@ describe("ComposerSuggestionBar", () => {
       'button[aria-label="Run simulator first."]',
     ) as HTMLButtonElement | null;
     expect(firstChip?.getAttribute("aria-pressed")).toBe("false");
+    // Chip width is capped to ~72% of the 393pt viewport so adjacent chips peek in as a scroll cue.
+    expect(firstChip?.dataset.maxWidth).toBe("283");
 
-    // First tap selects and opens the preview strip ABOVE the horizontal scroll row.
+    // First tap selects and opens the bounded preview strip ABOVE the horizontal scroll row.
     await act(async () => {
       firstChip?.click();
     });
     expect(firstChip?.getAttribute("aria-pressed")).toBe("true");
+    const previewScroll = container.querySelector('[data-max-height="120"]');
+    expect(previewScroll).not.toBeNull();
     const sendButton = container.querySelector(
       'button[aria-label="Send reply"]',
     ) as HTMLButtonElement | null;

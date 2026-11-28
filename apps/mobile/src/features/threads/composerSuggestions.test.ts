@@ -13,6 +13,7 @@ import {
   offeredPromptSuggestion,
   quickReplyExchangeKey,
   resolveDraftCompletionModel,
+  runQuickReplySend,
 } from "./composerSuggestions";
 
 describe("composerSuggestionRemainder", () => {
@@ -198,6 +199,9 @@ describe("extractAssistantPromptHeadline", () => {
         "Checks passed. Should I merge **`PR #56`** from [repo](https://example.com/pr?id=56)?",
       ),
     ).toBe("Should I merge PR #56 from repo?");
+    expect(extractAssistantPromptHeadline("Should I use “https://example.com?”")).toBe(
+      "Should I use “https://example.com?”",
+    );
     expect(
       extractAssistantPromptHeadline(
         [
@@ -241,5 +245,81 @@ describe("formatQuickReplyOptions", () => {
     const single = formatQuickReplyOptions(["Sounds good."]);
     expect(single).toHaveLength(1);
     expect(single[0]?.recommended).toBe(false);
+  });
+});
+
+describe("runQuickReplySend", () => {
+  it("flushes native input under lock first, applies the prompt, and dispatches without a second flush", async () => {
+    const events: string[] = [];
+    const inFlight = new Set<string>();
+    const sent = await runQuickReplySend({
+      prompt: "Ship it now.",
+      threadKey: "env-1:thread-1",
+      inFlightThreadIds: inFlight,
+      flushNativeInput: async () => {
+        expect(inFlight.has("env-1:thread-1")).toBe(true);
+        events.push("flush");
+      },
+      canStillSendEmptyDraft: () => {
+        events.push("recheck");
+        return true;
+      },
+      applyPrompt: (prompt) => {
+        events.push(`apply:${prompt}`);
+      },
+      dispatchWithoutFlush: async () => {
+        expect(inFlight.has("env-1:thread-1")).toBe(false);
+        events.push("dispatch-skip-flush");
+      },
+    });
+    expect(sent).toBe(true);
+    expect(events).toEqual(["flush", "recheck", "apply:Ship it now.", "dispatch-skip-flush"]);
+  });
+
+  it("aborts and releases the lock if native flush delivers uncommitted typed text or fails", async () => {
+    const inFlight = new Set<string>();
+    let liveDraft = "";
+    let applied = false;
+    let dispatched = false;
+
+    const abortedByEdit = await runQuickReplySend({
+      prompt: "Ship it now.",
+      threadKey: "env-1:thread-1",
+      inFlightThreadIds: inFlight,
+      flushNativeInput: async () => {
+        liveDraft = "Wait, hold on";
+      },
+      canStillSendEmptyDraft: () => liveDraft.trim().length === 0,
+      applyPrompt: () => {
+        applied = true;
+      },
+      dispatchWithoutFlush: async () => {
+        dispatched = true;
+      },
+    });
+    expect(abortedByEdit).toBe(false);
+    expect(applied).toBe(false);
+    expect(dispatched).toBe(false);
+    expect(inFlight.has("env-1:thread-1")).toBe(false);
+
+    const abortedByError = await runQuickReplySend({
+      prompt: "Ship it now.",
+      threadKey: "env-1:thread-1",
+      inFlightThreadIds: inFlight,
+      flushNativeInput: async () => {
+        throw new Error("native bridge unavailable");
+      },
+      canStillSendEmptyDraft: () => true,
+      applyPrompt: () => {
+        applied = true;
+      },
+      dispatchWithoutFlush: async () => {
+        dispatched = true;
+      },
+    });
+    expect(abortedByError).toBe(false);
+    expect(applied).toBe(false);
+    expect(dispatched).toBe(false);
+    expect(inFlight.has("env-1:thread-1")).toBe(false);
   });
 });

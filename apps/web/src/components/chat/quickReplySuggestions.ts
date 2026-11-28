@@ -47,8 +47,8 @@ function hasReadableWords(text: string): boolean {
 
 /** Extracts the last sentence ending in `?` from `text`, ignoring URL query strings. */
 function extractLastQuestionSentence(text: string): string | null {
-  // Mask query-string `?` inside URLs without shifting character positions or masking a trailing sentence `?`.
-  const withoutUrlQueries = text.replace(/https?:\/\/[^\s)]+/g, (url) =>
+  // Mask query-string `?` inside URLs without shifting character positions or masking trailing sentence punctuation.
+  const withoutUrlQueries = text.replace(/https?:\/\/[^\s)"'”’\]]+/g, (url) =>
     url.replace(/\?(?=.)/g, " "),
   );
   let end = -1;
@@ -56,7 +56,7 @@ function extractLastQuestionSentence(text: string): string | null {
     if (withoutUrlQueries[index] !== "?") continue;
     const next = withoutUrlQueries[index + 1];
     if (next === undefined || /[\s"'”’)\]]/.test(next)) {
-      end = index + 1;
+      end = next !== undefined && /["'”’]/.test(next) ? index + 2 : index + 1;
       break;
     }
   }

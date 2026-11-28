@@ -42,6 +42,9 @@ describe("extractAssistantPromptHeadline", () => {
     expect(extractAssistantPromptHeadline(message)).toBe(
       "Should I keep strictMode enabled in config.ts?",
     );
+    expect(extractAssistantPromptHeadline("Should I use “https://example.com?”")).toBe(
+      "Should I use “https://example.com?”",
+    );
   });
 
   it("ignores question marks inside fenced code blocks and URL query strings", () => {

@@ -1,7 +1,14 @@
 // Fork: touch-friendly prompt-suggestion and quick-reply bar rendered directly above the mobile composer.
 import * as Haptics from "expo-haptics";
 import { useEffect, useState } from "react";
-import { AccessibilityInfo, Platform, Pressable, ScrollView, View } from "react-native";
+import {
+  AccessibilityInfo,
+  Platform,
+  Pressable,
+  ScrollView,
+  useWindowDimensions,
+  View,
+} from "react-native";
 import Animated, { FadeIn, FadeOut, ReduceMotion } from "react-native-reanimated";
 
 import { SymbolView } from "../../components/ui/AppSymbol";
@@ -40,6 +47,7 @@ export interface ComposerSuggestionBarProps {
 
 /* oxlint-disable t3code/no-untranslated-copy -- fork text stays English */
 export function ComposerSuggestionBar(props: ComposerSuggestionBarProps) {
+  const { width: windowWidth } = useWindowDimensions();
   const [selection, setSelection] = useState<{
     readonly scopeKey: string | null;
     readonly optionId: string;
@@ -86,6 +94,11 @@ export function ComposerSuggestionBar(props: ComposerSuggestionBarProps) {
 
   if (showQuickReplies) {
     const canSend = props.canSendQuickReply !== false && props.onSendQuickReply !== undefined;
+    const actionHitSlop = Platform.OS === "android" ? 6 : 4;
+    const iconHitSlop = Platform.OS === "android" ? 8 : 6;
+    const chipVerticalHitSlop = Platform.OS === "android" ? 6 : 4;
+    // Cap horizontal chip width to ~72% of viewport (max 320pt) so a second chip peeks in as a scroll affordance.
+    const maxChipWidth = Math.max(160, Math.min(Math.round(windowWidth * 0.72), 320));
     const headerTitle =
       quickRepliesLoading && quickReplies.length === 0
         ? "Loading replies…"
@@ -95,19 +108,26 @@ export function ComposerSuggestionBar(props: ComposerSuggestionBarProps) {
       <View>
         {selectedOption !== null ? (
           <View className="border-b border-border-subtle px-3 pb-2.5 pt-2.5">
-            <Text textRole="footnote" className="text-foreground">
-              {selectedOption.prompt}
-            </Text>
+            <ScrollView
+              nestedScrollEnabled
+              keyboardShouldPersistTaps="always"
+              style={{ maxHeight: 120 }}
+            >
+              <Text textRole="footnote" className="text-foreground">
+                {selectedOption.prompt}
+              </Text>
+            </ScrollView>
             <View className="mt-2 flex-row items-center justify-end gap-2">
               <Pressable
                 accessibilityRole="button"
                 accessibilityLabel="Edit reply in composer"
+                hitSlop={actionHitSlop}
                 onPress={() => {
                   void Haptics.selectionAsync();
                   setSelection(null);
                   props.onFillQuickReply?.(selectedOption.prompt);
                 }}
-                className="min-h-[32px] flex-row items-center gap-1 rounded-lg border border-border bg-subtle px-2.5 py-1 active:opacity-70"
+                className="min-h-[36px] flex-row items-center gap-1 rounded-lg border border-border bg-subtle px-2.5 py-1.5 active:opacity-70"
               >
                 <SymbolView
                   name="pencil"
@@ -121,12 +141,13 @@ export function ComposerSuggestionBar(props: ComposerSuggestionBarProps) {
                 accessibilityRole="button"
                 accessibilityLabel="Send reply"
                 disabled={!canSend}
+                hitSlop={actionHitSlop}
                 onPress={() => {
                   void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
                   setSelection(null);
                   props.onSendQuickReply?.(selectedOption.prompt);
                 }}
-                className="min-h-[32px] flex-row items-center gap-1 rounded-lg bg-primary px-3 py-1 active:opacity-80"
+                className="min-h-[36px] flex-row items-center gap-1 rounded-lg bg-primary px-3 py-1.5 active:opacity-80"
                 style={{ opacity: canSend ? 1 : 0.45 }}
               >
                 <SymbolView
@@ -161,13 +182,13 @@ export function ComposerSuggestionBar(props: ComposerSuggestionBarProps) {
               accessibilityRole="button"
               accessibilityLabel="Refresh replies"
               disabled={quickRepliesLoading}
-              hitSlop={6}
+              hitSlop={iconHitSlop}
               onPress={() => {
                 void Haptics.selectionAsync();
                 setSelection(null);
                 props.onRefresh();
               }}
-              className="h-7 w-7 items-center justify-center rounded-full active:bg-subtle active:opacity-70"
+              className="h-8 w-8 items-center justify-center rounded-full active:bg-subtle active:opacity-70"
               style={{ opacity: quickRepliesLoading ? 0.45 : 1 }}
             >
               <SymbolView
@@ -180,13 +201,13 @@ export function ComposerSuggestionBar(props: ComposerSuggestionBarProps) {
             <Pressable
               accessibilityRole="button"
               accessibilityLabel="Dismiss replies"
-              hitSlop={6}
+              hitSlop={iconHitSlop}
               onPress={() => {
                 void Haptics.selectionAsync();
                 setSelection(null);
                 props.onDismiss();
               }}
-              className="h-7 w-7 items-center justify-center rounded-full active:bg-subtle active:opacity-70"
+              className="h-8 w-8 items-center justify-center rounded-full active:bg-subtle active:opacity-70"
             >
               <SymbolView
                 name="xmark"
@@ -226,6 +247,12 @@ export function ComposerSuggestionBar(props: ComposerSuggestionBarProps) {
                       : "Tap to preview, long press to edit in composer"
                   }
                   accessibilityState={{ selected: isSelected }}
+                  hitSlop={{
+                    top: chipVerticalHitSlop,
+                    bottom: chipVerticalHitSlop,
+                    left: 0,
+                    right: 0,
+                  }}
                   onPress={() => {
                     void Haptics.selectionAsync();
                     setSelection((current) =>
@@ -242,19 +269,20 @@ export function ComposerSuggestionBar(props: ComposerSuggestionBarProps) {
                     props.onFillQuickReply?.(option.prompt);
                   }}
                   className={cn(
-                    "min-h-[34px] flex-row items-center gap-1.5 rounded-xl border px-3 py-1.5 active:opacity-75",
+                    "min-h-[36px] flex-row items-center gap-1.5 rounded-xl border px-3 py-1.5 active:opacity-75",
                     isSelected
                       ? "border-primary bg-update"
                       : option.recommended
                         ? "border-inline-skill-border bg-inline-skill-background"
                         : "border-border bg-subtle",
                   )}
-                  style={{ opacity: quickRepliesLoading ? 0.55 : 1 }}
+                  style={{ maxWidth: maxChipWidth, opacity: quickRepliesLoading ? 0.55 : 1 }}
                 >
                   <Text
                     numberOfLines={1}
+                    ellipsizeMode="tail"
                     className={cn(
-                      "text-xs",
+                      "shrink text-xs",
                       isSelected
                         ? "font-t3-medium text-update-foreground"
                         : option.recommended
