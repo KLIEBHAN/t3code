@@ -106,11 +106,11 @@ export function composerCommandKeyHandler(input: {
   readonly promptSuggestion: string | null;
   readonly dismissPromptSuggestion: () => void;
   /** Fork: Ctrl+. (1) and Ctrl+, (-1) switch to another suggestion; false leaves the key alone. */
-  readonly cycleSuggestion: (direction: 1 | -1) => boolean;
+  readonly cycleSuggestion?: ((direction: 1 | -1) => boolean) | undefined;
   /** Fork: alternatives are on their way, so Escape dismisses them too. */
-  readonly suggestionPending: boolean;
+  readonly suggestionPending?: boolean | undefined;
   /** Fork: Ctrl+Shift+. replaces a stale suggestion with fresh ones; false leaves the key alone. */
-  readonly regenerateSuggestion: () => boolean;
+  readonly regenerateSuggestion?: (() => boolean) | undefined;
 }) {
   const {
     keybindings,
@@ -152,7 +152,7 @@ export function composerCommandKeyHandler(input: {
     promptSuggestion,
     dismissPromptSuggestion,
     cycleSuggestion,
-    suggestionPending,
+    suggestionPending = false,
     regenerateSuggestion,
   } = input;
 
@@ -279,7 +279,7 @@ export function composerCommandKeyHandler(input: {
       !event.isComposing &&
       !menuIsActive
     ) {
-      return regenerateSuggestion();
+      return regenerateSuggestion?.() ?? false;
     }
     // Fork: Ctrl+. and Ctrl+, as in Pi's prompt autocomplete.
     if (
@@ -291,7 +291,7 @@ export function composerCommandKeyHandler(input: {
       !event.isComposing &&
       !menuIsActive
     ) {
-      return cycleSuggestion(key === "." ? 1 : -1);
+      return cycleSuggestion?.(key === "." ? 1 : -1) ?? false;
     }
     if (key === "Escape") {
       if (event.isComposing || event.keyCode === 229) return false;
