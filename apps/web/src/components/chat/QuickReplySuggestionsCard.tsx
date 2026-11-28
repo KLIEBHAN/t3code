@@ -125,7 +125,7 @@ export function QuickReplySuggestionsCard({
     <div
       data-quick-reply-suggestions="composer"
       onKeyDown={handleKeyDown}
-      className="flex flex-col"
+      className="flex min-w-0 flex-col"
     >
       <ComposerBanner.Row>
         <ComposerBanner.Icon>

@@ -77,13 +77,20 @@ describe("extractAssistantPromptHeadline", () => {
     ).toBeNull();
   });
 
-  it("truncates overly long closing questions to at most 140 characters", () => {
+  it("preserves long closing questions and options intro lines without a character cap", () => {
     const longQuestion =
       "Should we migrate every legacy workspace environment record synchronously during startup before opening the socket or lazily on first thread load across all hosts?";
-    const headline = extractAssistantPromptHeadline(longQuestion);
-    expect(headline).not.toBeNull();
-    expect(headline!.length).toBeLessThanOrEqual(140);
-    expect(headline!.endsWith("…")).toBe(true);
+    expect(longQuestion.length).toBeGreaterThan(140);
+    expect(extractAssistantPromptHeadline(longQuestion)).toBe(longQuestion);
+
+    const longIntro =
+      "I checked both the client renderer and the completion formatter and found two clean ways to handle long labels depending on how much space the composer has:";
+    expect(longIntro.length).toBeGreaterThan(140);
+    expect(
+      extractAssistantPromptHeadline(
+        [longIntro, "1. Keep one line", "2. Wrap to two lines"].join("\n"),
+      ),
+    ).toBe(longIntro);
   });
 });
 
