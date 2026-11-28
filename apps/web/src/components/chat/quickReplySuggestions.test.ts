@@ -37,7 +37,8 @@ describe("extractAssistantPromptHeadline", () => {
   });
 
   it("strips inline markdown formatting from the extracted question", () => {
-    const message = "Should I keep **`strictMode`** enabled in [config.ts](file:///config.ts)?";
+    const message =
+      "Should I keep **`strictMode`** enabled in [config.ts](https://example.com/file?id=1)?";
     expect(extractAssistantPromptHeadline(message)).toBe(
       "Should I keep strictMode enabled in config.ts?",
     );
@@ -119,13 +120,14 @@ describe("formatQuickReplyOptions", () => {
     expect(options[0]?.label).toBe("Sounds good, go ahead");
   });
 
-  it("truncates long pill labels to 56 chars while keeping the full prompt intact", () => {
+  it("keeps full single-line pill labels intact so CSS handles overflow dynamically", () => {
     const longPrompt =
       "Keep strict schemas for API contracts and add a lightweight adapter for flexible UI state.";
     const options = formatQuickReplyOptions([longPrompt, "Skip the adapter for now."]);
     expect(options[0]?.prompt).toBe(longPrompt);
-    expect(options[0]?.label.length).toBeLessThanOrEqual(56);
-    expect(options[0]?.label.endsWith("…")).toBe(true);
+    expect(options[0]?.label).toBe(
+      "Keep strict schemas for API contracts and add a lightweight adapter for flexible UI state",
+    );
   });
 
   it("generates unique ids for each option", () => {

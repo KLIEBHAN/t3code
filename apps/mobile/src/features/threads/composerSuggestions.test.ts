@@ -5,10 +5,13 @@ import { describe, expect, it } from "vite-plus/test";
 import {
   composerSuggestionRemainder,
   draftCompletionContext,
+  extractAssistantPromptHeadline,
+  formatQuickReplyOptions,
   formatSuggestionPreview,
   latestExchange,
   nextComposerSuggestionWord,
   offeredPromptSuggestion,
+  quickReplyExchangeKey,
   resolveDraftCompletionModel,
 } from "./composerSuggestions";
 
@@ -159,5 +162,84 @@ describe("offeredPromptSuggestion", () => {
         [],
       ),
     ).toBeNull();
+  });
+});
+
+describe("quickReplyExchangeKey", () => {
+  it("returns null until a non-streaming assistant reply exists and tracks run changes", () => {
+    expect(quickReplyExchangeKey([], latestExchange([]))).toBeNull();
+    const streaming = [
+      { role: "assistant" as const, text: "Working...", runId: "r1", streaming: true },
+    ];
+    expect(quickReplyExchangeKey(streaming, latestExchange(streaming))).toBeNull();
+
+    const first = [
+      { role: "user" as const, text: "Run tests", runId: "r1", streaming: false },
+      { role: "assistant" as const, text: "All green. Ship it?", runId: "r1", streaming: false },
+    ];
+    const second = [
+      ...first,
+      { role: "user" as const, text: "Check again", runId: "r2", streaming: false },
+      { role: "assistant" as const, text: "All green. Ship it?", runId: "r2", streaming: false },
+    ];
+    const firstKey = quickReplyExchangeKey(first, latestExchange(first));
+    const secondKey = quickReplyExchangeKey(second, latestExchange(second));
+    expect(firstKey).not.toBeNull();
+    expect(secondKey).not.toBeNull();
+    expect(firstKey).not.toBe(secondKey);
+  });
+});
+
+describe("extractAssistantPromptHeadline", () => {
+  it("extracts closing questions, strips inline markdown, and ignores code/URL question marks", () => {
+    expect(extractAssistantPromptHeadline(null)).toBeNull();
+    expect(
+      extractAssistantPromptHeadline(
+        "Checks passed. Should I merge **`PR #56`** from [repo](https://example.com/pr?id=56)?",
+      ),
+    ).toBe("Should I merge PR #56 from repo?");
+    expect(
+      extractAssistantPromptHeadline(
+        [
+          "```ts",
+          "type Option = { enabled?: boolean };",
+          "```",
+          "See https://example.com/?tab=1",
+        ].join("\n"),
+      ),
+    ).toBeNull();
+    expect(
+      extractAssistantPromptHeadline(
+        ["Done.", "Choose next step:", "1. Merge now", "2. Run simulator first"].join("\n"),
+      ),
+    ).toBe("Choose next step:");
+  });
+});
+
+describe("formatQuickReplyOptions", () => {
+  it("deduplicates, caps at 3, marks index 0 recommended only when >= 2, and preserves full single-line labels", () => {
+    const longPrompt =
+      "Ermögliche das Anlegen neuer Seiten direkt im aktiven Bereich mit automatischer Verlinkung.";
+    const options = formatQuickReplyOptions([
+      "  ",
+      longPrompt,
+      longPrompt.toLowerCase().replace(/\.$/, ""),
+      "Commit and push changes.",
+      "Run the iOS simulator next",
+      "Fourth option dropped",
+    ]);
+    expect(options).toHaveLength(3);
+    expect(options[0]).toMatchObject({
+      prompt: longPrompt,
+      label:
+        "Ermögliche das Anlegen neuer Seiten direkt im aktiven Bereich mit automatischer Verlinkung",
+      recommended: true,
+    });
+    expect(options[1]?.recommended).toBe(false);
+    expect(options[2]?.prompt).toBe("Run the iOS simulator next");
+
+    const single = formatQuickReplyOptions(["Sounds good."]);
+    expect(single).toHaveLength(1);
+    expect(single[0]?.recommended).toBe(false);
   });
 });

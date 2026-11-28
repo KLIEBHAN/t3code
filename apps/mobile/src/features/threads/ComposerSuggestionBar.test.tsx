@@ -16,12 +16,30 @@ vi.mock("react-native", () => ({
   AccessibilityInfo: { announceForAccessibility: announceForAccessibilityMock },
   Platform: { OS: "ios" },
   View: ({ children }: { children?: ReactNode }) => <div>{children}</div>,
+  ScrollView: ({
+    children,
+    horizontal,
+    keyboardShouldPersistTaps,
+  }: {
+    children?: ReactNode;
+    horizontal?: boolean;
+    keyboardShouldPersistTaps?: string;
+  }) => (
+    <div
+      data-scrollview="true"
+      data-horizontal={horizontal ? "true" : "false"}
+      data-keyboard-persist={keyboardShouldPersistTaps}
+    >
+      {children}
+    </div>
+  ),
   Pressable: ({
     children,
     onPress,
     onLongPress,
     accessibilityLabel,
     accessibilityHint,
+    accessibilityState,
     disabled,
   }: {
     children?: ReactNode;
@@ -29,11 +47,13 @@ vi.mock("react-native", () => ({
     onLongPress?: () => void;
     accessibilityLabel?: string;
     accessibilityHint?: string;
+    accessibilityState?: { readonly selected?: boolean };
     disabled?: boolean;
   }) => (
     <button
       type="button"
       aria-label={accessibilityLabel}
+      aria-pressed={accessibilityState?.selected}
       data-hint={accessibilityHint}
       disabled={disabled}
       onClick={onPress}
@@ -218,6 +238,191 @@ describe("ComposerSuggestionBar", () => {
     expect(onRefresh).toHaveBeenCalledOnce();
     expect(onCycle).not.toHaveBeenCalled();
     expect(onDismiss).toHaveBeenCalledOnce();
+    act(() => root.unmount());
+  });
+
+  it("renders horizontally scrollable quick-reply chips, opens preview above chips, and wires Edit/Send/LongPress/Refresh/Dismiss", async () => {
+    const onFillQuickReply = vi.fn();
+    const onSendQuickReply = vi.fn();
+    const onRefresh = vi.fn();
+    const onDismiss = vi.fn();
+    const options = [
+      {
+        id: "0:yes, merge it now",
+        label: "Yes, merge it now",
+        prompt: "Yes, merge it now.",
+        recommended: true,
+      },
+      {
+        id: "1:run simulator first",
+        label: "Run simulator first",
+        prompt: "Run simulator first.",
+        recommended: false,
+      },
+    ];
+
+    const container = document.createElement("div");
+    const root = createRoot(container);
+    await act(async () =>
+      root.render(
+        <ComposerSuggestionBar
+          draft=""
+          suggestion={null}
+          hasNextWord={false}
+          pending={false}
+          alternativeIndex={null}
+          alternativeCount={0}
+          quickReplyScopeKey="scope-1"
+          quickReplyHeadline="Should I merge now?"
+          quickReplies={options}
+          quickRepliesLoading={false}
+          canSendQuickReply
+          onFillQuickReply={onFillQuickReply}
+          onSendQuickReply={onSendQuickReply}
+          onAcceptAll={vi.fn()}
+          onAcceptNextWord={vi.fn()}
+          onCycle={vi.fn()}
+          onRefresh={onRefresh}
+          onDismiss={onDismiss}
+        />,
+      ),
+    );
+
+    const scrollView = container.querySelector('[data-scrollview="true"]') as HTMLDivElement | null;
+    expect(scrollView?.dataset.horizontal).toBe("true");
+    expect(scrollView?.dataset.keyboardPersist).toBe("always");
+    expect(container.textContent).toContain("Should I merge now?");
+    expect(container.textContent).toContain("Recommended");
+
+    const firstChip = container.querySelector(
+      'button[aria-label="Yes, merge it now., recommended"]',
+    ) as HTMLButtonElement | null;
+    const secondChip = container.querySelector(
+      'button[aria-label="Run simulator first."]',
+    ) as HTMLButtonElement | null;
+    expect(firstChip?.getAttribute("aria-pressed")).toBe("false");
+
+    // First tap selects and opens the preview strip ABOVE the horizontal scroll row.
+    await act(async () => {
+      firstChip?.click();
+    });
+    expect(firstChip?.getAttribute("aria-pressed")).toBe("true");
+    const sendButton = container.querySelector(
+      'button[aria-label="Send reply"]',
+    ) as HTMLButtonElement | null;
+    const editButton = container.querySelector(
+      'button[aria-label="Edit reply in composer"]',
+    ) as HTMLButtonElement | null;
+    expect(sendButton).not.toBeNull();
+    expect(editButton).not.toBeNull();
+    expect(
+      Boolean(
+        sendButton &&
+        scrollView &&
+        (sendButton.compareDocumentPosition(scrollView) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0,
+      ),
+    ).toBe(true);
+
+    // Tapping the same chip again collapses the preview without sending.
+    await act(async () => {
+      firstChip?.click();
+    });
+    expect(container.querySelector('button[aria-label="Send reply"]')).toBeNull();
+    expect(onSendQuickReply).not.toHaveBeenCalled();
+
+    // Select again and tap Send.
+    await act(async () => {
+      firstChip?.click();
+    });
+    await act(async () => {
+      (container.querySelector('button[aria-label="Send reply"]') as HTMLButtonElement)?.click();
+    });
+    expect(onSendQuickReply).toHaveBeenCalledWith("Yes, merge it now.");
+
+    // Select second chip and tap Edit.
+    await act(async () => {
+      secondChip?.click();
+    });
+    await act(async () => {
+      (
+        container.querySelector('button[aria-label="Edit reply in composer"]') as HTMLButtonElement
+      )?.click();
+    });
+    expect(onFillQuickReply).toHaveBeenCalledWith("Run simulator first.");
+
+    // Long press fills directly into composer.
+    await act(async () => {
+      firstChip?.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true }));
+    });
+    expect(onFillQuickReply).toHaveBeenLastCalledWith("Yes, merge it now.");
+
+    // Refresh and Dismiss actions.
+    await act(async () => {
+      (
+        container.querySelector('button[aria-label="Refresh replies"]') as HTMLButtonElement
+      )?.click();
+      (
+        container.querySelector('button[aria-label="Dismiss replies"]') as HTMLButtonElement
+      )?.click();
+    });
+    expect(onRefresh).toHaveBeenCalledOnce();
+    expect(onDismiss).toHaveBeenCalledOnce();
+    act(() => root.unmount());
+  });
+
+  it("shows quick-reply loading copy, disables refresh while loading, and hands off to inline mode when typing", async () => {
+    const container = document.createElement("div");
+    const root = createRoot(container);
+    await act(async () =>
+      root.render(
+        <ComposerSuggestionBar
+          draft=""
+          suggestion={null}
+          hasNextWord={false}
+          pending={false}
+          alternativeIndex={null}
+          alternativeCount={0}
+          quickReplyScopeKey="scope-1"
+          quickReplyHeadline={null}
+          quickReplies={[]}
+          quickRepliesLoading
+          onAcceptAll={vi.fn()}
+          onAcceptNextWord={vi.fn()}
+          onCycle={vi.fn()}
+          onRefresh={vi.fn()}
+          onDismiss={vi.fn()}
+        />,
+      ),
+    );
+    expect(container.textContent).toContain("Loading replies…");
+    const refreshButton = container.querySelector(
+      'button[aria-label="Refresh replies"]',
+    ) as HTMLButtonElement | null;
+    expect(refreshButton?.disabled).toBe(true);
+
+    // Non-empty draft hands off to the inline completion bar even if quickReplies props exist.
+    await act(async () =>
+      root.render(
+        <ComposerSuggestionBar
+          draft="Fix "
+          suggestion="Fix the tests"
+          hasNextWord
+          pending={false}
+          alternativeIndex={null}
+          alternativeCount={0}
+          quickReplyScopeKey="scope-1"
+          quickReplies={[{ id: "0:ship", label: "Ship it", prompt: "Ship it", recommended: false }]}
+          quickRepliesLoading={false}
+          onAcceptAll={vi.fn()}
+          onAcceptNextWord={vi.fn()}
+          onCycle={vi.fn()}
+          onRefresh={vi.fn()}
+          onDismiss={vi.fn()}
+        />,
+      ),
+    );
+    expect(container.querySelector('[data-scrollview="true"]')).toBeNull();
+    expect(container.textContent).toContain("the tests");
     act(() => root.unmount());
   });
 });

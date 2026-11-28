@@ -25,6 +25,12 @@ const { completeDraftMock, promptSuggestionDataRef, quietStructureRef, visibleTu
     visibleTurnItemsRef: { current: [] as Array<unknown> },
   }));
 
+vi.mock("@effect/atom-react", () => ({
+  useAtomValue: (atom: unknown) =>
+    atom !== null && typeof atom === "object" && "threadId" in atom
+      ? visibleTurnItemsRef.current
+      : [],
+}));
 vi.mock("../../state/atom-registry", () => ({
   appAtomRegistry: {
     get: () => visibleTurnItemsRef.current,
@@ -577,6 +583,304 @@ describe("useComposerSuggestions", () => {
       });
     });
     expect(state?.suggestion).toBeNull();
+    act(() => root.unmount());
+  });
+
+  it("fetches, caches, and restores horizontal quick replies on settled turns and hands off while typing", async () => {
+    visibleTurnItemsRef.current = [
+      { item: { type: "user_message", text: "Fix build", runId: RUN_ID } },
+      {
+        item: {
+          type: "assistant_message",
+          text: "Build is green. Should I merge now?",
+          runId: RUN_ID,
+          streaming: false,
+        },
+      },
+    ];
+    completeDraftMock.mockResolvedValueOnce({
+      _tag: "Success",
+      value: {
+        completion: "Yes, merge it now.",
+        completions: ["Yes, merge it now.", "Run simulator first.", "Show the diff first."],
+      },
+    });
+
+    let state: ComposerSuggestionsState | undefined;
+    const onState = (next: ComposerSuggestionsState) => {
+      state = next;
+    };
+
+    const root = createRoot(document.createElement("div"));
+    await act(async () => root.render(<Probe input={baseInput()} onState={onState} />));
+
+    expect(completeDraftMock).toHaveBeenCalledOnce();
+    expect(completeDraftMock).toHaveBeenCalledWith({
+      environmentId: ENV_ID,
+      input: {
+        draft: "",
+        alternatives: 3,
+        manual: true,
+        context: { lastUser: "Fix build", lastAssistant: "Build is green. Should I merge now?" },
+        instanceId: "pi",
+        model: "cpa/cpa-worker-plus",
+      },
+    });
+    expect(state?.quickRepliesLoading).toBe(false);
+    expect(state?.quickReplyHeadline).toBe("Should I merge now?");
+    expect(state?.quickReplies.map((option) => option.prompt)).toEqual([
+      "Yes, merge it now.",
+      "Run simulator first.",
+      "Show the diff first.",
+    ]);
+    expect(state?.quickReplies[0]?.recommended).toBe(true);
+    expect(state?.canTrigger).toBe(false);
+
+    // Typing hides quick replies so inline completion takes over, and clearing restores from cache in 0ms.
+    await act(async () =>
+      root.render(<Probe input={baseInput({ draft: "Wait" })} onState={onState} />),
+    );
+    expect(state?.quickReplies).toEqual([]);
+
+    await act(async () =>
+      root.render(<Probe input={baseInput({ draft: "" })} onState={onState} />),
+    );
+    expect(state?.quickReplies.map((option) => option.prompt)).toEqual([
+      "Yes, merge it now.",
+      "Run simulator first.",
+      "Show the diff first.",
+    ]);
+    expect(completeDraftMock).toHaveBeenCalledOnce();
+    act(() => root.unmount());
+  });
+
+  it("refreshes past cache after revisiting a cached thread and preserves old chips while loading", async () => {
+    visibleTurnItemsRef.current = [
+      { item: { type: "user_message", text: "Deploy?", runId: RUN_ID } },
+      {
+        item: {
+          type: "assistant_message",
+          text: "Ready to deploy. Proceed?",
+          runId: RUN_ID,
+          streaming: false,
+        },
+      },
+    ];
+    let resolveFresh:
+      | ((value: { _tag: "Success"; value: { completion: string; completions: string[] } }) => void)
+      | undefined;
+    completeDraftMock
+      .mockResolvedValueOnce({
+        _tag: "Success",
+        value: { completion: "Deploy now", completions: ["Deploy now", "Wait for review"] },
+      })
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveFresh = resolve;
+          }),
+      );
+
+    let state: ComposerSuggestionsState | undefined;
+    const onState = (next: ComposerSuggestionsState) => {
+      state = next;
+    };
+
+    const root = createRoot(document.createElement("div"));
+    await act(async () => root.render(<Probe input={baseInput()} onState={onState} />));
+    expect(state?.quickReplies.map((option) => option.prompt)).toEqual([
+      "Deploy now",
+      "Wait for review",
+    ]);
+
+    // Leave and remount so the options are served strictly from the client-side cache.
+    act(() => root.unmount());
+    const remounted = createRoot(document.createElement("div"));
+    await act(async () => remounted.render(<Probe input={baseInput()} onState={onState} />));
+    expect(completeDraftMock).toHaveBeenCalledOnce();
+    expect(state?.quickReplies.map((option) => option.prompt)).toEqual([
+      "Deploy now",
+      "Wait for review",
+    ]);
+
+    // Refresh must bypass cache, show loading, keep prior chips visible, then replace with fresh replies.
+    await act(async () => state?.refresh());
+    expect(completeDraftMock).toHaveBeenCalledTimes(2);
+    expect(completeDraftMock.mock.calls[1]?.[0]).toMatchObject({
+      input: { draft: "", alternatives: 3, manual: true, fresh: true },
+    });
+    expect(state?.quickRepliesLoading).toBe(true);
+    expect(state?.quickReplies.map((option) => option.prompt)).toEqual([
+      "Deploy now",
+      "Wait for review",
+    ]);
+
+    await act(async () => {
+      resolveFresh?.({
+        _tag: "Success",
+        value: {
+          completion: "Ship to staging",
+          completions: ["Ship to staging", "Cancel release"],
+        },
+      });
+    });
+    expect(state?.quickRepliesLoading).toBe(false);
+    expect(state?.quickReplies.map((option) => option.prompt)).toEqual([
+      "Ship to staging",
+      "Cancel release",
+    ]);
+
+    // Typing and clearing after a refresh restores the fresh replies without triggering another RPC.
+    await act(async () =>
+      remounted.render(<Probe input={baseInput({ draft: "Check" })} onState={onState} />),
+    );
+    await act(async () =>
+      remounted.render(<Probe input={baseInput({ draft: "" })} onState={onState} />),
+    );
+    expect(completeDraftMock).toHaveBeenCalledTimes(2);
+    expect(state?.quickReplies.map((option) => option.prompt)).toEqual([
+      "Ship to staging",
+      "Cancel release",
+    ]);
+    act(() => remounted.unmount());
+  });
+
+  it("prevents a stale in-flight refresh from overwriting a newer quick-reply cache entry", async () => {
+    visibleTurnItemsRef.current = [
+      { item: { type: "user_message", text: "Check", runId: RUN_ID } },
+      { item: { type: "assistant_message", text: "Done. Next?", runId: RUN_ID, streaming: false } },
+    ];
+    let resolveFirstRefresh:
+      | ((value: { _tag: "Success"; value: { completion: string; completions: string[] } }) => void)
+      | undefined;
+    let resolveSecondRefresh:
+      | ((value: { _tag: "Success"; value: { completion: string; completions: string[] } }) => void)
+      | undefined;
+    completeDraftMock
+      .mockResolvedValueOnce({
+        _tag: "Success",
+        value: { completion: "Initial", completions: ["Initial"] },
+      })
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveFirstRefresh = resolve;
+          }),
+      )
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveSecondRefresh = resolve;
+          }),
+      );
+
+    let state: ComposerSuggestionsState | undefined;
+    const onState = (next: ComposerSuggestionsState) => {
+      state = next;
+    };
+
+    const root = createRoot(document.createElement("div"));
+    await act(async () => root.render(<Probe input={baseInput()} onState={onState} />));
+    await act(async () => state?.refresh());
+
+    // Type and clear while refresh A is still in flight -> starts refresh B.
+    await act(async () =>
+      root.render(<Probe input={baseInput({ draft: "x" })} onState={onState} />),
+    );
+    await act(async () =>
+      root.render(<Probe input={baseInput({ draft: "" })} onState={onState} />),
+    );
+    expect(completeDraftMock).toHaveBeenCalledTimes(3);
+
+    await act(async () => {
+      resolveSecondRefresh?.({
+        _tag: "Success",
+        value: { completion: "Newer B", completions: ["Newer B"] },
+      });
+    });
+    expect(state?.quickReplies.map((option) => option.prompt)).toEqual(["Newer B"]);
+
+    // Older refresh A settles last; it must not overwrite B in state or cache.
+    await act(async () => {
+      resolveFirstRefresh?.({
+        _tag: "Success",
+        value: { completion: "Stale A", completions: ["Stale A"] },
+      });
+    });
+    expect(state?.quickReplies.map((option) => option.prompt)).toEqual(["Newer B"]);
+
+    act(() => root.unmount());
+    const revisited = createRoot(document.createElement("div"));
+    await act(async () => revisited.render(<Probe input={baseInput()} onState={onState} />));
+    expect(state?.quickReplies.map((option) => option.prompt)).toEqual(["Newer B"]);
+    expect(completeDraftMock).toHaveBeenCalledTimes(3);
+    act(() => revisited.unmount());
+  });
+
+  it("never caches empty replies, falls back to promptSuggestion, invalidates on thinking change, and supports dismiss/reopen", async () => {
+    visibleTurnItemsRef.current = [
+      { item: { type: "user_message", text: "Check", runId: RUN_ID } },
+      { item: { type: "assistant_message", text: "Ready.", runId: RUN_ID, streaming: false } },
+    ];
+    promptSuggestionDataRef.current = { runId: RUN_ID, text: "Fallback suggestion" };
+    completeDraftMock
+      .mockResolvedValueOnce({
+        _tag: "Success",
+        value: { completion: "", completions: [] },
+      })
+      .mockResolvedValueOnce({
+        _tag: "Success",
+        value: { completion: "Deep reply", completions: ["Deep reply", "Second reply"] },
+      })
+      .mockResolvedValueOnce({
+        _tag: "Success",
+        value: { completion: "Reopened reply", completions: ["Reopened reply"] },
+      });
+
+    let state: ComposerSuggestionsState | undefined;
+    const onState = (next: ComposerSuggestionsState) => {
+      state = next;
+    };
+
+    const root = createRoot(document.createElement("div"));
+    await act(async () =>
+      root.render(
+        <Probe
+          input={baseInput({ serverConfig: makeServerConfig(true, "off") })}
+          onState={onState}
+        />,
+      ),
+    );
+    // Falls back to native promptSuggestion when completeDraft returned [].
+    expect(state?.quickReplies.map((option) => option.prompt)).toEqual(["Fallback suggestion"]);
+    expect(state?.notice).toBeNull();
+
+    // Switching thinking fetches fresh options rather than serving any empty cache.
+    await act(async () =>
+      root.render(
+        <Probe
+          input={baseInput({ serverConfig: makeServerConfig(true, "high") })}
+          onState={onState}
+        />,
+      ),
+    );
+    expect(completeDraftMock).toHaveBeenCalledTimes(2);
+    expect(state?.quickReplies.map((option) => option.prompt)).toEqual([
+      "Deep reply",
+      "Second reply",
+    ]);
+
+    // Dismissing hides both quick replies and underlying promptSuggestion, exposing canTrigger.
+    await act(async () => state?.dismiss());
+    expect(state?.quickReplies).toEqual([]);
+    expect(state?.suggestion).toBeNull();
+    expect(state?.canTrigger).toBe(true);
+
+    // Tapping the manual toolbar trigger (refresh) un-dismisses and fetches fresh quick replies.
+    await act(async () => state?.refresh());
+    expect(completeDraftMock).toHaveBeenCalledTimes(3);
+    expect(state?.quickReplies.map((option) => option.prompt)).toEqual(["Reopened reply"]);
+    expect(state?.canTrigger).toBe(false);
     act(() => root.unmount());
   });
 });

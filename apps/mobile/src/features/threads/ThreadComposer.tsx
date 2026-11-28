@@ -558,6 +558,14 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
     props.onChangeDraftMessage(nextText);
     composerMenu.onSelectionChange(end);
   };
+  const canSendQuickReply =
+    (props.canOperateThread || props.connectionState !== "connected") &&
+    !contextImports[composerDraftKey] &&
+    !isSubmissionLocked &&
+    sendBlockedReason === null &&
+    !modelUnavailable &&
+    pendingNativeImageCount === 0 &&
+    pendingPastedTextAttachmentCount === 0;
 
   // A pending sheet presentation or focus restore has no composer left to act on.
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- disposes the pending settings sheet presentation and focus restore on unmount
@@ -603,19 +611,27 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
     settingsSheetPresentation.onEditorFocusChange(false);
     onEditorFocusChange?.(false);
   };
-  const handleSend = async (followUp?: ActiveTurnComposerAction) => {
+  const submitCurrentDraft = async (
+    followUp?: ActiveTurnComposerAction,
+    options?: { readonly skipFlush?: boolean },
+  ) => {
     if (isSubmissionLocked || sendBlockedReason !== null) return;
     // Sending now would leave a still-converting pasted image out of the turn, so wait for it.
     if (nativeImageSubmit.deferSend(followUp)) return;
     if (pendingPastedTextAttachmentCountRef.current > 0) return;
-    if (usageLimitsOffered && isUsageLimitsCommand(draftMessage) && draftAttachments.length === 0) {
+    const initialText = options?.skipFlush
+      ? getComposerDraftSnapshot(composerDraftKey).text
+      : draftMessage;
+    if (usageLimitsOffered && isUsageLimitsCommand(initialText) && draftAttachments.length === 0) {
       if (openUsageLimits()) onChangeDraftMessage("");
       return;
     }
     const threadKey = scopedThreadKey(props.environmentId, props.selectedThread.id);
     if (inFlightThreadIdsRef.current.has(threadKey)) return;
     inFlightThreadIdsRef.current.add(threadKey);
-    await inputRef.current?.flushPendingInput();
+    if (!options?.skipFlush) {
+      await inputRef.current?.flushPendingInput();
+    }
     const draftAtSend = getComposerDraftSnapshot(composerDraftKey);
     const stillSendable = () => {
       const draft = getComposerDraftSnapshot(composerDraftKey);
@@ -653,6 +669,27 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
       threadTitle: props.selectedThread.title,
       projectTitle: props.environmentLabel ?? "T3 Code",
     });
+  };
+  const handleSend = (followUp?: ActiveTurnComposerAction) => submitCurrentDraft(followUp);
+  const handleFillQuickReply = (prompt: string) => {
+    suggestions.suppressDraft(prompt);
+    applySuggestionText(prompt);
+    inputRef.current?.focus();
+  };
+  const handleSendQuickReply = (prompt: string) => {
+    if (!canSendQuickReply || prompt.trim().length === 0) return;
+    if (
+      pendingPastedTextAttachmentCountRef.current > 0 ||
+      pendingNativeImagePasteCountRef.current > 0
+    ) {
+      return;
+    }
+    if (getComposerDraftSnapshot(composerDraftKey).text.trim().length > 0) return;
+    const threadKey = scopedThreadKey(props.environmentId, props.selectedThread.id);
+    if (inFlightThreadIdsRef.current.has(threadKey)) return;
+    applySuggestionText(prompt);
+    // Skip flushing the native iOS editor so its still-empty text does not overwrite the programmatic quick reply.
+    void submitCurrentDraft(undefined, { skipFlush: true });
   };
 
   const nativeImageSubmit = useSubmitAfterNativeImages({
@@ -869,6 +906,13 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
             notice={suggestions.notice}
             alternativeIndex={suggestions.alternativeIndex}
             alternativeCount={suggestions.alternativeCount}
+            quickReplyScopeKey={suggestions.quickReplyScopeKey}
+            quickReplyHeadline={suggestions.quickReplyHeadline}
+            quickReplies={suggestions.quickReplies}
+            quickRepliesLoading={suggestions.quickRepliesLoading}
+            canSendQuickReply={canSendQuickReply}
+            onFillQuickReply={handleFillQuickReply}
+            onSendQuickReply={handleSendQuickReply}
             onAcceptAll={() => {
               const accepted = suggestions.acceptAll();
               if (accepted !== null) applySuggestionText(accepted);
