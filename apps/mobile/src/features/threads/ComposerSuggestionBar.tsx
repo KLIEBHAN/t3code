@@ -1,7 +1,7 @@
 // Fork: touch-friendly prompt-suggestion and quick-reply bar rendered directly above the mobile composer.
 import * as Haptics from "expo-haptics";
 import { useEffect, useState } from "react";
-import { AccessibilityInfo, Platform, Pressable, ScrollView, View } from "react-native";
+import { AccessibilityInfo, Platform, Pressable, ScrollView, StyleSheet, View } from "react-native";
 import Animated, { FadeIn, FadeOut, ReduceMotion } from "react-native-reanimated";
 
 import { SymbolView } from "../../components/ui/AppSymbol";
@@ -80,7 +80,7 @@ export function ComposerSuggestionBar(props: ComposerSuggestionBarProps) {
       {Platform.OS === "ios" ? (
         <GlassSurface style={{ borderRadius: 18 }}>{content}</GlassSurface>
       ) : (
-        <View className="rounded-2xl border border-border bg-card">{content}</View>
+        <View className="overflow-hidden rounded-2xl border border-border bg-card">{content}</View>
       )}
     </Animated.View>
   );
@@ -90,78 +90,33 @@ export function ComposerSuggestionBar(props: ComposerSuggestionBarProps) {
     // Match platform minimum touch targets (44pt iOS, 48dp Android) inside the pressable itself so parent bounds never clip hit areas.
     const touchTargetHeightClass = Platform.OS === "android" ? "min-h-[48px]" : "min-h-[44px]";
     const iconButtonSizeClass = Platform.OS === "android" ? "size-[48px]" : "size-[44px]";
-    const headerTitle =
-      quickRepliesLoading && quickReplies.length === 0
-        ? "Loading replies…"
-        : (props.quickReplyHeadline ?? "Suggested replies");
+    const showLoadingTitle = quickRepliesLoading && quickReplies.length === 0;
+    const hasHeadline = !showLoadingTitle && props.quickReplyHeadline != null;
+    const headerTitle = showLoadingTitle
+      ? "Loading replies…"
+      : (props.quickReplyHeadline ?? "Suggested replies");
 
     return wrapSurface(
       <View>
-        {selectedOption !== null ? (
-          <View className="border-b border-border-subtle px-3 pb-1 pt-2.5">
-            <ScrollView
-              nestedScrollEnabled
-              keyboardShouldPersistTaps="always"
-              style={{ maxHeight: 120 }}
-            >
-              <Text textRole="footnote" className="text-foreground">
-                {selectedOption.prompt}
-              </Text>
-            </ScrollView>
-            <View className="mt-1 flex-row items-center justify-end gap-1.5">
-              <Pressable
-                accessibilityRole="button"
-                accessibilityLabel="Edit reply in composer"
-                onPress={() => {
-                  void Haptics.selectionAsync();
-                  setSelection(null);
-                  props.onFillQuickReply?.(selectedOption.prompt);
-                }}
-                className={cn(touchTargetHeightClass, "justify-center active:opacity-70")}
-              >
-                <View className="min-h-[34px] flex-row items-center gap-1 rounded-lg border border-border bg-subtle px-2.5 py-1.5">
-                  <SymbolView
-                    name="pencil"
-                    size={12}
-                    tintColorClassName="accent-icon"
-                    type="monochrome"
-                  />
-                  <Text className="text-xs font-t3-medium text-foreground">Edit</Text>
-                </View>
-              </Pressable>
-              <Pressable
-                accessibilityRole="button"
-                accessibilityLabel="Send reply"
-                disabled={!canSend}
-                onPress={() => {
-                  void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
-                  setSelection(null);
-                  props.onSendQuickReply?.(selectedOption.prompt);
-                }}
-                className={cn(touchTargetHeightClass, "justify-center active:opacity-80")}
-                style={{ opacity: canSend ? 1 : 0.45 }}
-              >
-                <View className="min-h-[34px] flex-row items-center gap-1 rounded-lg bg-primary px-3 py-1.5">
-                  <SymbolView
-                    name="arrow.up"
-                    size={12}
-                    weight="semibold"
-                    tintColorClassName="accent-primary-foreground"
-                    type="monochrome"
-                  />
-                  <Text className="text-xs font-t3-medium text-primary-foreground">Send</Text>
-                </View>
-              </Pressable>
-            </View>
+        <View
+          className={cn(touchTargetHeightClass, "flex-row items-center gap-1 pl-[10px] pr-0.5")}
+        >
+          <View className="size-6 shrink-0 items-center justify-center">
+            <SymbolView
+              name="plus.bubble"
+              size={14}
+              tintColorClassName="accent-icon-muted"
+              type="monochrome"
+            />
           </View>
-        ) : null}
-
-        <View className={cn(touchTargetHeightClass, "flex-row items-center gap-1 pl-3 pr-0.5")}>
           <Text
             accessibilityLiveRegion={quickRepliesLoading ? "polite" : undefined}
             numberOfLines={1}
             ellipsizeMode="tail"
-            className="min-w-0 flex-1 text-2xs font-t3-medium text-foreground-muted"
+            className={cn(
+              "min-w-0 flex-1 text-2xs font-t3-medium",
+              hasHeadline ? "text-foreground" : "text-foreground-muted",
+            )}
           >
             {headerTitle}
           </Text>
@@ -212,80 +167,211 @@ export function ComposerSuggestionBar(props: ComposerSuggestionBarProps) {
         </View>
 
         {quickReplies.length > 0 ? (
-          <View testID="quick-reply-list" className="gap-1 px-2.5 pb-2">
-            {quickReplies.map((option) => {
+          <View testID="quick-reply-list" className="px-[5px] pb-[5px]">
+            {quickReplies.map((option, index) => {
               const isSelected = selectedOption?.id === option.id;
+              const prevSelected = index > 0 && quickReplies[index - 1]?.id === selectedOption?.id;
+              const showDivider = index > 0 && !isSelected && !prevSelected;
+
+              const handleToggle = () => {
+                void Haptics.selectionAsync();
+                const openingPreview = !(
+                  selection !== null &&
+                  selection.scopeKey === quickReplyScopeKey &&
+                  selection.optionId === option.id
+                );
+                if (openingPreview) {
+                  props.onPreviewQuickReply?.();
+                }
+                setSelection(
+                  openingPreview ? { scopeKey: quickReplyScopeKey, optionId: option.id } : null,
+                );
+              };
+
+              const handleLongPress = () => {
+                void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+                setSelection(null);
+                props.onFillQuickReply?.(option.prompt);
+              };
+
+              const accessibilityLabel = option.recommended
+                ? `${option.prompt}, recommended`
+                : option.prompt;
+
               return (
-                <Pressable
-                  key={option.id}
-                  accessibilityRole="button"
-                  accessibilityLabel={
-                    option.recommended ? `${option.prompt}, recommended` : option.prompt
-                  }
-                  accessibilityHint={
-                    isSelected
-                      ? "Tap to hide preview, long press to edit in composer"
-                      : "Tap to preview, long press to edit in composer"
-                  }
-                  accessibilityState={{ selected: isSelected }}
-                  onPress={() => {
-                    void Haptics.selectionAsync();
-                    const openingPreview = !(
-                      selection !== null &&
-                      selection.scopeKey === quickReplyScopeKey &&
-                      selection.optionId === option.id
-                    );
-                    if (openingPreview) {
-                      props.onPreviewQuickReply?.();
-                    }
-                    setSelection(
-                      openingPreview ? { scopeKey: quickReplyScopeKey, optionId: option.id } : null,
-                    );
-                  }}
-                  onLongPress={() => {
-                    void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
-                    setSelection(null);
-                    props.onFillQuickReply?.(option.prompt);
-                  }}
-                  className={cn(touchTargetHeightClass, "w-full justify-center active:opacity-75")}
-                  style={{ opacity: quickRepliesLoading ? 0.55 : 1 }}
-                >
+                <View key={option.id}>
+                  {showDivider ? (
+                    <View
+                      pointerEvents="none"
+                      className="ml-[33px] mr-2.5 bg-foreground/10"
+                      style={{ height: StyleSheet.hairlineWidth }}
+                    />
+                  ) : null}
                   <View
-                    className={cn(
-                      "min-h-[36px] w-full flex-row items-center justify-between gap-2 rounded-xl border px-3 py-1.5",
-                      isSelected
-                        ? "border-primary bg-update"
-                        : option.recommended
-                          ? "border-inline-skill-border bg-inline-skill-background"
-                          : "border-border bg-subtle",
-                    )}
+                    testID={isSelected ? "quick-reply-expanded-item" : undefined}
+                    className={cn("rounded-[13px]", isSelected && "bg-primary/10")}
+                    style={{ opacity: quickRepliesLoading ? 0.55 : 1 }}
                   >
-                    <Text
-                      numberOfLines={1}
-                      ellipsizeMode="tail"
-                      className={cn(
-                        "min-w-0 flex-1 text-xs",
-                        isSelected
-                          ? "font-t3-medium text-update-foreground"
-                          : option.recommended
-                            ? "font-t3-medium text-foreground"
-                            : "text-foreground",
-                      )}
-                    >
-                      {option.label}
-                    </Text>
-                    {option.recommended ? (
-                      <Text
+                    {isSelected ? (
+                      <>
+                        <ScrollView
+                          nestedScrollEnabled
+                          keyboardShouldPersistTaps="always"
+                          bounces={false}
+                          style={{ maxHeight: 120 }}
+                        >
+                          <Pressable
+                            accessibilityRole="button"
+                            accessibilityLabel={accessibilityLabel}
+                            accessibilityHint="Tap to hide preview, long press to edit in composer"
+                            accessibilityState={{ expanded: true, selected: true }}
+                            onPress={handleToggle}
+                            onLongPress={handleLongPress}
+                            className={cn(
+                              touchTargetHeightClass,
+                              "w-full flex-row items-start gap-1 pl-[5px] pr-2 pt-3 pb-1 active:opacity-75",
+                            )}
+                          >
+                            <View className="size-6 shrink-0 items-center justify-center">
+                              <SymbolView
+                                name="arrow.turn.down.right"
+                                size={13}
+                                tintColorClassName="accent-primary-text"
+                                type="monochrome"
+                              />
+                            </View>
+                            <Text className="min-w-0 flex-1 pt-[2px] text-xs leading-[18px] text-foreground">
+                              {option.prompt}
+                            </Text>
+                            <View className="h-6 w-5 shrink-0 items-center justify-center">
+                              <SymbolView
+                                name="chevron.up"
+                                size={11}
+                                tintColorClassName="accent-primary-text"
+                                type="monochrome"
+                              />
+                            </View>
+                          </Pressable>
+                        </ScrollView>
+                        <View className="flex-row items-center justify-between gap-2 pl-[33px] pr-2.5 pb-1">
+                          {option.recommended ? (
+                            <View className="shrink-0 rounded-[5px] bg-primary/15 px-1.5 py-[2px]">
+                              <Text className="text-[10px] leading-[13px] font-t3-medium text-primary-text">
+                                Recommended
+                              </Text>
+                            </View>
+                          ) : (
+                            <View />
+                          )}
+                          <View className="flex-row items-center gap-1.5">
+                            <Pressable
+                              accessibilityRole="button"
+                              accessibilityLabel="Edit reply in composer"
+                              onPress={() => {
+                                void Haptics.selectionAsync();
+                                setSelection(null);
+                                props.onFillQuickReply?.(option.prompt);
+                              }}
+                              className={cn(
+                                touchTargetHeightClass,
+                                "justify-center active:opacity-70",
+                              )}
+                            >
+                              <View className="min-h-[34px] flex-row items-center gap-1 rounded-[9px] border border-foreground/12 bg-subtle px-2.5 py-1.5">
+                                <SymbolView
+                                  name="pencil"
+                                  size={12}
+                                  tintColorClassName="accent-icon"
+                                  type="monochrome"
+                                />
+                                <Text className="text-xs font-t3-medium text-foreground">Edit</Text>
+                              </View>
+                            </Pressable>
+                            <Pressable
+                              accessibilityRole="button"
+                              accessibilityLabel="Send reply"
+                              disabled={!canSend}
+                              onPress={() => {
+                                void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+                                setSelection(null);
+                                props.onSendQuickReply?.(option.prompt);
+                              }}
+                              className={cn(
+                                touchTargetHeightClass,
+                                "justify-center active:opacity-80",
+                              )}
+                              style={{ opacity: canSend ? 1 : 0.45 }}
+                            >
+                              <View className="min-h-[34px] flex-row items-center gap-1 rounded-[9px] bg-primary px-3 py-1.5">
+                                <SymbolView
+                                  name="arrow.up"
+                                  size={12}
+                                  weight="semibold"
+                                  tintColorClassName="accent-primary-foreground"
+                                  type="monochrome"
+                                />
+                                <Text className="text-xs font-t3-medium text-primary-foreground">
+                                  Send
+                                </Text>
+                              </View>
+                            </Pressable>
+                          </View>
+                        </View>
+                      </>
+                    ) : (
+                      <Pressable
+                        accessibilityRole="button"
+                        accessibilityLabel={accessibilityLabel}
+                        accessibilityHint="Tap to preview, long press to edit in composer"
+                        accessibilityState={{ expanded: false, selected: false }}
+                        onPress={handleToggle}
+                        onLongPress={handleLongPress}
                         className={cn(
-                          "shrink-0 text-3xs font-t3-medium",
-                          isSelected ? "text-update-foreground" : "text-primary-text",
+                          touchTargetHeightClass,
+                          "w-full flex-row items-center gap-1 rounded-[13px] pl-[5px] pr-2 py-2 active:bg-foreground/5 active:opacity-80",
                         )}
                       >
-                        Recommended
-                      </Text>
-                    ) : null}
+                        <View className="size-6 shrink-0 items-center justify-center">
+                          <SymbolView
+                            name="arrow.turn.down.right"
+                            size={13}
+                            tintColorClassName={
+                              option.recommended ? "accent-primary-text" : "accent-icon-subtle"
+                            }
+                            type="monochrome"
+                          />
+                        </View>
+                        <View className="min-w-0 flex-1 flex-row items-center gap-1.5">
+                          <Text
+                            numberOfLines={1}
+                            ellipsizeMode="tail"
+                            className={cn(
+                              "min-w-0 shrink text-xs text-foreground",
+                              option.recommended && "font-t3-medium",
+                            )}
+                          >
+                            {option.label}
+                          </Text>
+                          {option.recommended ? (
+                            <View className="shrink-0 rounded-[5px] bg-primary/15 px-1.5 py-[2px]">
+                              <Text className="text-[10px] leading-[13px] font-t3-medium text-primary-text">
+                                Recommended
+                              </Text>
+                            </View>
+                          ) : null}
+                        </View>
+                        <View className="h-6 w-5 shrink-0 items-center justify-center">
+                          <SymbolView
+                            name="chevron.down"
+                            size={11}
+                            tintColorClassName="accent-icon-subtle"
+                            type="monochrome"
+                          />
+                        </View>
+                      </Pressable>
+                    )}
                   </View>
-                </Pressable>
+                </View>
               );
             })}
           </View>
