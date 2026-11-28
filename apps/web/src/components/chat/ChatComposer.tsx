@@ -332,7 +332,9 @@ import {
   readThreadMessages,
   useDraftCompletion,
 } from "./useDraftCompletion";
+import { announcedRun } from "@t3tools/client-runtime/state/thread-activity-announcement";
 import { useSuggestionAlternatives } from "./useSuggestionAlternatives";
+import { ComposerQuickReplyBanner } from "./QuickReplySuggestionsCard";
 import { useServerConfigs } from "../../state/entities";
 import { useFreshSessionArmed } from "./freshSessionArms";
 
@@ -2697,6 +2699,41 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     ? null
     : ((prompt.length === 0 ? composerSuggestion : null) ?? offeredPromptSuggestion);
 
+  // Fork: clickable reply suggestions above an empty composer after a completed turn.
+  // Mounted as a child component so turn-item updates never re-render ChatComposer itself.
+  const latestAnnouncedRun = announcedRun(activeThread?.latestRun ?? null, activeThreadRuns);
+  const showQuickReplyBanner =
+    routeKind !== "draft" &&
+    activeThreadId !== null &&
+    promptSuggestionsEnabled &&
+    composerOffersSuggestions &&
+    phase !== "connecting" &&
+    latestAnnouncedRun?.status === "completed" &&
+    pendingUserInputs.length === 0 &&
+    !hiddenThread &&
+    !isEditingQueuedMessage &&
+    !composerSendHeld &&
+    prompt.trim().length === 0 &&
+    !isComposerCollapsedMobile &&
+    canOperateThread;
+
+  const handleFillQuickReplyDraft = (text: string) => {
+    applyPromptReplacement(0, promptRef.current.length, text);
+  };
+  const handleFillQuickReplyDraftStable = useStableCallback(handleFillQuickReplyDraft);
+  const handleSendQuickReply = (text: string) => {
+    const trimmed = text.trim();
+    if (trimmed.length === 0) return;
+    promptRef.current = trimmed;
+    setPrompt(trimmed);
+    const didDispatch = submitComposer();
+    if (!didDispatch && !voiceInputActive) {
+      applyPromptReplacement(0, promptRef.current.length, trimmed);
+    }
+  };
+  const handleSendQuickReplyStable = useStableCallback(handleSendQuickReply);
+  const handleRestoreQuickReplyFocusStable = useStableCallback(focusComposer);
+
   const onComposerCommandKey = (key: string, event: KeyboardEvent, isTaskItem?: boolean) => {
     if (key === "Escape" && composerSendHeld && !event.isComposing) {
       cancelHeldSend();
@@ -3928,6 +3965,16 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                 ) : null}
               </ComposerBanner.Root>
             </ComposerBanner.Attachment>
+          ) : null}
+          {showQuickReplyBanner ? (
+            <ComposerQuickReplyBanner
+              threadRef={routeThreadRef}
+              model={draftCompletionModel}
+              fallbackSuggestion={offeredPromptSuggestion}
+              onSendReply={handleSendQuickReplyStable}
+              onFillDraft={handleFillQuickReplyDraftStable}
+              onRestoreFocus={handleRestoreQuickReplyFocusStable}
+            />
           ) : null}
         </ComposerBanner.Column>
         <ComposerStashBadge
