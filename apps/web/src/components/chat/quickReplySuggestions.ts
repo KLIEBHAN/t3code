@@ -47,9 +47,9 @@ function hasReadableWords(text: string): boolean {
 
 /** Extracts the last sentence ending in `?` from `text`, ignoring URL query strings. */
 function extractLastQuestionSentence(text: string): string | null {
-  // Mask query-string `?` inside URLs without shifting character positions or masking trailing sentence punctuation.
+  // Mask query-string `?` inside URLs with `_` (not whitespace) so `.?` never becomes a sentence break.
   const withoutUrlQueries = text.replace(/https?:\/\/[^\s)"'”’\]]+/g, (url) =>
-    url.replace(/\?(?=.)/g, " "),
+    url.replace(/\?(?=.)/g, "_"),
   );
   let end = -1;
   for (let index = withoutUrlQueries.length - 1; index >= 0; index -= 1) {
@@ -165,7 +165,7 @@ export function formatQuickReplyOptions(
 
   const markRecommended = uniquePrompts.length >= 2;
   return uniquePrompts.map((prompt, index) => ({
-    id: `${index}:${dedupeKeyForPrompt(prompt).slice(0, 48)}`,
+    id: `${index}:${dedupeKeyForPrompt(prompt)}`,
     label: formatPillLabel(prompt),
     prompt,
     recommended: markRecommended && index === 0,

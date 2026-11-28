@@ -283,7 +283,11 @@ export function useComposerSuggestions(
 
   const quickReplyMessages = subscribeToTurnItems ? turnItemMessages(turnItems) : EMPTY_MESSAGES;
   const quickReplyExchange = latestExchange(quickReplyMessages);
-  const quickReplyExchangeId = quickReplyExchangeKey(quickReplyMessages, quickReplyExchange);
+  const quickReplyExchangeId = quickReplyExchangeKey(
+    quickReplyMessages,
+    quickReplyExchange,
+    settledRun?.runId ?? null,
+  );
   const quickReplyScopeKey =
     subscribeToTurnItems && quickReplyExchangeId !== null
       ? `${environmentId}\u0000${threadId}\u0000${quickReplyExchangeId}`
@@ -513,6 +517,16 @@ export function useComposerSuggestions(
         requestKey: targetRequestKey,
         completions,
       });
+      if (fresh && formatted.length > 0) {
+        // Fresh result is now cached; clear the refresh marker so switching models/thinking and back hits cache.
+        setQuickReplyRefresh((current) =>
+          current !== null &&
+          current.cacheKey === targetCacheKey &&
+          `${current.cacheKey}\u0000${current.nonce}` === targetRequestKey
+            ? null
+            : current,
+        );
+      }
       if (fresh && formatted.length === 0 && trimmedOfferedPrompt.length === 0) {
         setNoticeFor({ draftKey, completionKey, base: draft, kind: "empty" });
       }
@@ -556,8 +570,8 @@ export function useComposerSuggestions(
       settled = requestQuickReplies(environmentId, isFreshQuickReplyRefresh).then((completions) => {
         const currentEntry = quickReplyInFlight.get(quickReplyCacheKey);
         const isLatest = currentEntry?.promise === settled;
-        // Never cache empty replies (cold-start timeouts return [] as Success) and ignore superseded requests.
-        if (isLatest && completions !== null && completions.length > 0) {
+        // Never cache empty or punctuation-only replies and ignore superseded requests.
+        if (isLatest && completions !== null && formatQuickReplyOptions(completions).length > 0) {
           writeQuickReplyCache(quickReplyCacheKey, completions);
         }
         if (isLatest) {
@@ -709,6 +723,7 @@ export function useComposerSuggestions(
 
   const suppressDraft = (draftText: string) => {
     latestDraftRequestRef.current += 1;
+    latestAltRequestRef.current += 1;
     setDraftAnswer(null);
     setAlternatives(null);
     setPendingFor(null);

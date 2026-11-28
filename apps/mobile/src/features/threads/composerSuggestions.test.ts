@@ -183,11 +183,13 @@ describe("quickReplyExchangeKey", () => {
       { role: "user" as const, text: "Check again", runId: "r2", streaming: false },
       { role: "assistant" as const, text: "All green. Ship it?", runId: "r2", streaming: false },
     ];
-    const firstKey = quickReplyExchangeKey(first, latestExchange(first));
-    const secondKey = quickReplyExchangeKey(second, latestExchange(second));
+    const firstKey = quickReplyExchangeKey(first, latestExchange(first), "r1" as RunId);
+    const secondKey = quickReplyExchangeKey(second, latestExchange(second), "r2" as RunId);
     expect(firstKey).not.toBeNull();
     expect(secondKey).not.toBeNull();
     expect(firstKey).not.toBe(secondKey);
+    // Rejects stale earlier-run assistant messages when a newer settled run has not projected its reply yet.
+    expect(quickReplyExchangeKey(first, latestExchange(first), "r2" as RunId)).toBeNull();
   });
 });
 
@@ -202,6 +204,9 @@ describe("extractAssistantPromptHeadline", () => {
     expect(extractAssistantPromptHeadline("Should I use “https://example.com?”")).toBe(
       "Should I use “https://example.com?”",
     );
+    expect(
+      extractAssistantPromptHeadline("Should I open https://example.com/file.?tab=diff or wait?"),
+    ).toBe("Should I open https://example.com/file.?tab=diff or wait?");
     expect(
       extractAssistantPromptHeadline(
         [

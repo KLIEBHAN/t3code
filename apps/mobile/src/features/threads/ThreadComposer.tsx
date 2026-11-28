@@ -566,8 +566,11 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
     props.onChangeDraftMessage(nextText);
     composerMenu.onSelectionChange(end);
   };
+  // Direct quick-reply send requires an unfocused, attachment-free editor so uncommitted native iOS
+  // edits or pending paste events cannot race programmatic draft replacement.
   const canSendQuickReply =
     (props.canOperateThread || props.connectionState !== "connected") &&
+    !isFocused &&
     draftAttachments.length === 0 &&
     !contextImports[composerDraftKey] &&
     !isSubmissionLocked &&
@@ -579,6 +582,7 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
   const latestQuickReplySendGuardRef = useRef({
     composerDraftKey,
     threadKey: activeThreadKey,
+    isFocused,
     canSendQuickReply,
     isSubmissionLocked,
     sendBlockedReason,
@@ -588,11 +592,19 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
     latestQuickReplySendGuardRef.current = {
       composerDraftKey,
       threadKey: activeThreadKey,
+      isFocused,
       canSendQuickReply,
       isSubmissionLocked,
       sendBlockedReason,
     };
-  }, [activeThreadKey, canSendQuickReply, composerDraftKey, isSubmissionLocked, sendBlockedReason]);
+  }, [
+    activeThreadKey,
+    canSendQuickReply,
+    composerDraftKey,
+    isFocused,
+    isSubmissionLocked,
+    sendBlockedReason,
+  ]);
 
   // A pending sheet presentation or focus restore has no composer left to act on.
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- disposes the pending settings sheet presentation and focus restore on unmount
@@ -698,6 +710,9 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
     });
   };
   const handleSend = (followUp?: ActiveTurnComposerAction) => submitCurrentDraft(followUp);
+  const handlePreviewQuickReply = () => {
+    if (isFocused) inputRef.current?.blur();
+  };
   const handleFillQuickReply = (prompt: string) => {
     suggestions.suppressDraft(prompt);
     applySuggestionText(prompt);
@@ -720,6 +735,7 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
         return (
           latest.composerDraftKey === startedDraftKey &&
           latest.threadKey === threadKey &&
+          !latest.isFocused &&
           latest.canSendQuickReply &&
           !latest.isSubmissionLocked &&
           latest.sendBlockedReason === null &&
@@ -953,6 +969,7 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
             quickReplies={suggestions.quickReplies}
             quickRepliesLoading={suggestions.quickRepliesLoading}
             canSendQuickReply={canSendQuickReply}
+            onPreviewQuickReply={handlePreviewQuickReply}
             onFillQuickReply={handleFillQuickReply}
             onSendQuickReply={handleSendQuickReply}
             onAcceptAll={() => {

@@ -240,16 +240,24 @@ export function draftCompletionContext({
   };
 }
 
-/** Stable exchange key for quick-reply caching and dismissal; null until an assistant message settles. */
+/** Stable exchange key for quick-reply caching and dismissal; null until `expectedRunId`'s assistant message settles. */
 export function quickReplyExchangeKey(
   messages: ReadonlyArray<ThreadCompletionMessage>,
   exchange: ReturnType<typeof latestExchange>,
+  expectedRunId?: RunId | null,
 ): string | null {
   const lastAssistant = exchange.lastAssistant?.trim() ?? "";
   if (lastAssistant.length === 0) return null;
   const lastAssistantMessage = messages.findLast(
     (message) => message.role === "assistant" && !message.streaming,
   );
+  if (
+    expectedRunId != null &&
+    lastAssistantMessage?.runId != null &&
+    lastAssistantMessage.runId !== expectedRunId
+  ) {
+    return null;
+  }
   return `${lastAssistantMessage?.runId ?? ""}:${lastAssistant.length}:${lastAssistant.slice(0, 64)}:${lastAssistant.slice(-64)}:${exchange.lastUser?.length ?? 0}:${exchange.earlier.length}`;
 }
 
@@ -284,9 +292,9 @@ function hasReadableWords(text: string): boolean {
 }
 
 function extractLastQuestionSentence(text: string): string | null {
-  // Mask query-string `?` inside URLs without shifting character positions or masking trailing sentence punctuation.
+  // Mask query-string `?` inside URLs with `_` (not whitespace) so `.?` never becomes a sentence break.
   const withoutUrlQueries = text.replace(/https?:\/\/[^\s)"'”’\]]+/g, (url) =>
-    url.replace(/\?(?=.)/g, " "),
+    url.replace(/\?(?=.)/g, "_"),
   );
   let end = -1;
   for (let index = withoutUrlQueries.length - 1; index >= 0; index -= 1) {
@@ -394,7 +402,7 @@ export function formatQuickReplyOptions(
 
   const markRecommended = uniquePrompts.length >= 2;
   return uniquePrompts.map((prompt, index) => ({
-    id: `${index}:${dedupeKeyForPrompt(prompt).slice(0, 48)}`,
+    id: `${index}:${dedupeKeyForPrompt(prompt)}`,
     label: formatQuickReplyLabel(prompt),
     prompt,
     recommended: markRecommended && index === 0,

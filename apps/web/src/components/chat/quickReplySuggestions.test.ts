@@ -45,6 +45,9 @@ describe("extractAssistantPromptHeadline", () => {
     expect(extractAssistantPromptHeadline("Should I use “https://example.com?”")).toBe(
       "Should I use “https://example.com?”",
     );
+    expect(
+      extractAssistantPromptHeadline("Should I open https://example.com/file.?tab=diff or wait?"),
+    ).toBe("Should I open https://example.com/file.?tab=diff or wait?");
   });
 
   it("ignores question marks inside fenced code blocks and URL query strings", () => {

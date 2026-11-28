@@ -249,6 +249,7 @@ describe("ComposerSuggestionBar", () => {
   });
 
   it("renders horizontally scrollable quick-reply chips, opens preview above chips, and wires Edit/Send/LongPress/Refresh/Dismiss", async () => {
+    const onPreviewQuickReply = vi.fn();
     const onFillQuickReply = vi.fn();
     const onSendQuickReply = vi.fn();
     const onRefresh = vi.fn();
@@ -284,6 +285,7 @@ describe("ComposerSuggestionBar", () => {
           quickReplies={options}
           quickRepliesLoading={false}
           canSendQuickReply
+          onPreviewQuickReply={onPreviewQuickReply}
           onFillQuickReply={onFillQuickReply}
           onSendQuickReply={onSendQuickReply}
           onAcceptAll={vi.fn()}
@@ -311,10 +313,11 @@ describe("ComposerSuggestionBar", () => {
     // Chip width is capped to ~72% of the 393pt viewport so adjacent chips peek in as a scroll cue.
     expect(firstChip?.dataset.maxWidth).toBe("283");
 
-    // First tap selects and opens the bounded preview strip ABOVE the horizontal scroll row.
+    // First tap selects, notifies preview callback, and opens the bounded preview strip ABOVE the horizontal scroll row.
     await act(async () => {
       firstChip?.click();
     });
+    expect(onPreviewQuickReply).toHaveBeenCalledTimes(1);
     expect(firstChip?.getAttribute("aria-pressed")).toBe("true");
     const previewScroll = container.querySelector('[data-max-height="120"]');
     expect(previewScroll).not.toBeNull();

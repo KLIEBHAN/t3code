@@ -742,6 +742,29 @@ describe("useComposerSuggestions", () => {
       "Ship to staging",
       "Cancel release",
     ]);
+    // Switching models after a refresh and returning hits the refreshed cache in 0ms without re-fetching.
+    const altModel: ModelSelection = {
+      instanceId: "pi" as ProviderInstanceId,
+      model: "cpa/cpa-small",
+    };
+    completeDraftMock.mockResolvedValueOnce({
+      _tag: "Success",
+      value: { completion: "Small reply", completions: ["Small reply"] },
+    });
+    await act(async () =>
+      remounted.render(
+        <Probe input={baseInput({ selectedModelSelection: altModel })} onState={onState} />,
+      ),
+    );
+    expect(completeDraftMock).toHaveBeenCalledTimes(3);
+    expect(state?.quickReplies.map((option) => option.prompt)).toEqual(["Small reply"]);
+
+    await act(async () => remounted.render(<Probe input={baseInput()} onState={onState} />));
+    expect(completeDraftMock).toHaveBeenCalledTimes(3);
+    expect(state?.quickReplies.map((option) => option.prompt)).toEqual([
+      "Ship to staging",
+      "Cancel release",
+    ]);
     act(() => remounted.unmount());
   });
 
@@ -775,7 +798,7 @@ describe("useComposerSuggestions", () => {
       )
       .mockResolvedValueOnce({
         _tag: "Success",
-        value: { completion: "", completions: [] },
+        value: { completion: "...", completions: ["..."] },
       });
 
     let state: ComposerSuggestionsState | undefined;
@@ -845,6 +868,10 @@ describe("useComposerSuggestions", () => {
       })
       .mockResolvedValueOnce({
         _tag: "Success",
+        value: { completion: "Retried reply", completions: ["Retried reply"] },
+      })
+      .mockResolvedValueOnce({
+        _tag: "Success",
         value: { completion: "Deep reply", completions: ["Deep reply", "Second reply"] },
       })
       .mockResolvedValueOnce({
@@ -869,16 +896,30 @@ describe("useComposerSuggestions", () => {
     expect(state?.quickReplies).toEqual([]);
     expect(state?.notice).toBeNull();
 
-    // Switching thinking fetches fresh options rather than serving any empty cache.
+    // Remounting with the same cache key after an empty response retries rather than serving an empty cache.
+    act(() => root.unmount());
+    const retried = createRoot(document.createElement("div"));
     await act(async () =>
-      root.render(
+      retried.render(
+        <Probe
+          input={baseInput({ serverConfig: makeServerConfig(true, "off") })}
+          onState={onState}
+        />,
+      ),
+    );
+    expect(completeDraftMock).toHaveBeenCalledTimes(2);
+    expect(state?.quickReplies.map((option) => option.prompt)).toEqual(["Retried reply"]);
+
+    // Switching thinking fetches fresh options for the isolated cache key.
+    await act(async () =>
+      retried.render(
         <Probe
           input={baseInput({ serverConfig: makeServerConfig(true, "high") })}
           onState={onState}
         />,
       ),
     );
-    expect(completeDraftMock).toHaveBeenCalledTimes(2);
+    expect(completeDraftMock).toHaveBeenCalledTimes(3);
     expect(state?.quickReplies.map((option) => option.prompt)).toEqual([
       "Deep reply",
       "Second reply",
@@ -892,7 +933,7 @@ describe("useComposerSuggestions", () => {
 
     promptSuggestionDataRef.current = { runId: RUN_ID, text: "Fallback suggestion" };
     await act(async () =>
-      root.render(
+      retried.render(
         <Probe
           input={baseInput({ serverConfig: makeServerConfig(true, "high") })}
           onState={onState}
@@ -906,7 +947,7 @@ describe("useComposerSuggestions", () => {
     // Explicitly reopening via refresh still has the native promptSuggestion available as fallback on empty response
     // (on a thinking level without prior cached chips).
     await act(async () =>
-      root.render(
+      retried.render(
         <Probe
           input={baseInput({ serverConfig: makeServerConfig(true, "minimal") })}
           onState={onState}
@@ -914,9 +955,9 @@ describe("useComposerSuggestions", () => {
       ),
     );
     await act(async () => state?.refresh());
-    expect(completeDraftMock).toHaveBeenCalledTimes(3);
+    expect(completeDraftMock).toHaveBeenCalledTimes(4);
     expect(state?.quickReplies.map((option) => option.prompt)).toEqual(["Fallback suggestion"]);
     expect(state?.canTrigger).toBe(false);
-    act(() => root.unmount());
+    act(() => retried.unmount());
   });
 });
