@@ -85,11 +85,14 @@ export function ComposerSuggestionBar(props: ComposerSuggestionBarProps) {
     </Animated.View>
   );
 
+  // Match platform minimum touch targets (44pt iOS, 48dp Android) inside the pressable itself so parent bounds never clip hit areas.
+  const touchTargetHeightClass = Platform.OS === "android" ? "min-h-[48px]" : "min-h-[44px]";
+  const iconButtonSizeClass = Platform.OS === "android" ? "size-[48px]" : "size-[44px]";
+  const minIconButtonSizeClass =
+    Platform.OS === "android" ? "min-h-[48px] min-w-[48px]" : "min-h-[44px] min-w-[44px]";
+
   if (showQuickReplies) {
     const canSend = props.canSendQuickReply !== false && props.onSendQuickReply !== undefined;
-    // Match platform minimum touch targets (44pt iOS, 48dp Android) inside the pressable itself so parent bounds never clip hit areas.
-    const touchTargetHeightClass = Platform.OS === "android" ? "min-h-[48px]" : "min-h-[44px]";
-    const iconButtonSizeClass = Platform.OS === "android" ? "size-[48px]" : "size-[44px]";
     const showLoadingTitle = quickRepliesLoading && quickReplies.length === 0;
     const hasHeadline = !showLoadingTitle && props.quickReplyHeadline != null;
     const headerTitle = showLoadingTitle
@@ -387,7 +390,7 @@ export function ComposerSuggestionBar(props: ComposerSuggestionBarProps) {
       : null;
 
   return wrapSurface(
-    <View className="min-h-[40px] flex-row items-center gap-1 py-1 pl-3 pr-1.5">
+    <View className={cn(touchTargetHeightClass, "flex-row items-center gap-1 pl-[10px] pr-0.5")}>
       <Pressable
         accessibilityRole="button"
         accessibilityLabel={preview === null ? statusCopy : "Accept suggestion"}
@@ -396,54 +399,63 @@ export function ComposerSuggestionBar(props: ComposerSuggestionBarProps) {
           void Haptics.selectionAsync();
           props.onAcceptAll();
         }}
-        className="min-w-0 flex-1 py-1 pr-1 active:opacity-65"
+        className={cn(
+          touchTargetHeightClass,
+          "min-w-0 flex-1 flex-row items-center gap-1 py-2 pr-1 active:opacity-70",
+        )}
       >
+        <View className="size-6 shrink-0 items-center justify-center">
+          <SymbolView
+            name={preview === null ? "plus.bubble" : "arrow.turn.down.right"}
+            size={preview === null ? 14 : 13}
+            tintColorClassName={preview === null ? "accent-icon-muted" : "accent-primary-text"}
+            type="monochrome"
+          />
+        </View>
         {preview === null ? (
           <Text
             accessibilityLiveRegion="polite"
-            textRole="footnote"
             numberOfLines={1}
-            className="text-foreground-muted"
+            ellipsizeMode="tail"
+            className="min-w-0 flex-1 text-2xs font-t3-medium text-foreground-muted"
           >
             {statusCopy}
           </Text>
         ) : (
-          <Text textRole="footnote" numberOfLines={2} ellipsizeMode="tail">
+          <Text
+            numberOfLines={2}
+            ellipsizeMode="tail"
+            className="min-w-0 flex-1 text-xs leading-[18px]"
+          >
             {preview.prefix.length > 0 ? (
-              <Text textRole="footnote" className="text-foreground-muted">
-                {preview.prefix}
-              </Text>
+              <Text className="text-foreground-muted">{preview.prefix}</Text>
             ) : null}
-            <Text textRole="footnote" className="text-foreground">
-              {preview.remainder}
-            </Text>
-            {props.pending ? (
-              <Text textRole="footnote" className="text-foreground-muted">
-                {" …"}
-              </Text>
-            ) : null}
+            <Text className="font-t3-medium text-foreground">{preview.remainder}</Text>
+            {props.pending ? <Text className="text-foreground-muted">{" …"}</Text> : null}
           </Text>
         )}
       </Pressable>
 
-      <View className="shrink-0 flex-row items-center gap-0.5">
+      <View className="shrink-0 flex-row items-center">
         {showWordAction ? (
           <Pressable
             accessibilityRole="button"
             accessibilityLabel="Accept next word"
-            hitSlop={6}
             onPress={() => {
               void Haptics.selectionAsync();
               props.onAcceptNextWord();
             }}
-            className="h-8 min-w-8 items-center justify-center rounded-full bg-subtle px-2 active:opacity-65"
+            className={cn(iconButtonSizeClass, "items-center justify-center active:opacity-70")}
           >
-            <SymbolView
-              name="arrow.right"
-              size={13}
-              tintColorClassName="accent-icon"
-              type="monochrome"
-            />
+            <View className="size-7 items-center justify-center rounded-[9px] bg-primary/15">
+              <SymbolView
+                name="arrow.right"
+                size={12}
+                weight="semibold"
+                tintColorClassName="accent-primary-text"
+                type="monochrome"
+              />
+            </View>
           </Pressable>
         ) : null}
 
@@ -452,7 +464,6 @@ export function ComposerSuggestionBar(props: ComposerSuggestionBarProps) {
           accessibilityLabel={notice !== null ? "Retry suggestions" : "Next suggestion"}
           accessibilityHint={notice !== null ? undefined : "Long press for fresh suggestions"}
           disabled={props.pending}
-          hitSlop={6}
           onPress={() => {
             void Haptics.selectionAsync();
             if (notice !== null) {
@@ -465,7 +476,10 @@ export function ComposerSuggestionBar(props: ComposerSuggestionBarProps) {
             void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
             props.onRefresh();
           }}
-          className="h-8 min-w-8 flex-row items-center justify-center gap-1 rounded-full px-1.5 active:bg-subtle active:opacity-70"
+          className={cn(
+            minIconButtonSizeClass,
+            "flex-row items-center justify-center gap-1 rounded-full px-1.5 active:bg-subtle active:opacity-70",
+          )}
           style={{ opacity: props.pending ? 0.45 : 1 }}
         >
           <SymbolView
@@ -487,12 +501,14 @@ export function ComposerSuggestionBar(props: ComposerSuggestionBarProps) {
         <Pressable
           accessibilityRole="button"
           accessibilityLabel={notice !== null ? "Dismiss" : "Dismiss suggestion"}
-          hitSlop={6}
           onPress={() => {
             void Haptics.selectionAsync();
             props.onDismiss();
           }}
-          className="h-8 w-8 items-center justify-center rounded-full active:bg-subtle active:opacity-70"
+          className={cn(
+            iconButtonSizeClass,
+            "items-center justify-center rounded-full active:bg-subtle active:opacity-70",
+          )}
         >
           <SymbolView
             name="xmark"

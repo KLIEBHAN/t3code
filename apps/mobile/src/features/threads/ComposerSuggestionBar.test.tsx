@@ -184,9 +184,15 @@ describe("ComposerSuggestionBar", () => {
 
     expect(container.textContent).toContain("tests now");
     expect(container.textContent).toContain("2/3");
+    expect(container.querySelector('[data-symbol="arrow.turn.down.right"]')).not.toBeNull();
 
     const button = (label: string) =>
       container.querySelector(`button[aria-label="${label}"]`) as HTMLButtonElement | null;
+
+    expect(button("Accept suggestion")?.className).toContain("min-h-[44px]");
+    expect(button("Accept next word")?.className).toContain("size-[44px]");
+    expect(button("Next suggestion")?.className).toContain("min-h-[44px]");
+    expect(button("Dismiss suggestion")?.className).toContain("size-[44px]");
 
     await act(async () => {
       button("Accept suggestion")?.click();
@@ -227,6 +233,7 @@ describe("ComposerSuggestionBar", () => {
       ),
     );
     expect(container.textContent).toContain("Loading suggestions…");
+    expect(container.querySelector('[data-symbol="plus.bubble"]')).not.toBeNull();
     expect(container.querySelector('button[aria-label="Accept next word"]')).toBeNull();
     act(() => root.unmount());
   });
