@@ -117,7 +117,15 @@ vi.mock("../../components/ui/useAndroidControlSizing", () => ({
   useAndroidControlSizing: () => ({ scale: 1 }),
 }));
 vi.mock("../../components/ui/AppSymbol", () => ({
-  SymbolView: ({ name }: { name: string }) => <span data-symbol={name} />,
+  SymbolView: ({ name }: { name: string | { readonly ios: string } }) => (
+    <span data-symbol={typeof name === "string" ? name : name.ios} />
+  ),
+}));
+vi.mock("uniwind", () => ({
+  withUniwind: <T,>(component: T) => component,
+}));
+vi.mock("@tabler/icons-react-native/IconCornerDownRight", () => ({
+  default: () => <span data-symbol="android.corner-down-right" />,
 }));
 vi.mock("../../components/ui/AppText", () => ({
   AppText: ({ children }: { children?: ReactNode }) => <span>{children}</span>,

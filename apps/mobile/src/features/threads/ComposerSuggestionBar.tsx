@@ -1,8 +1,10 @@
 // Fork: touch-friendly prompt-suggestion and quick-reply bar rendered directly above the mobile composer.
+import IconCornerDownRight from "@tabler/icons-react-native/IconCornerDownRight";
 import * as Haptics from "expo-haptics";
 import { useEffect, useState } from "react";
 import { AccessibilityInfo, Platform, Pressable, ScrollView, StyleSheet, View } from "react-native";
 import Animated, { FadeIn, FadeOut, ReduceMotion } from "react-native-reanimated";
+import { withUniwind } from "uniwind";
 
 import { SymbolView } from "../../components/ui/AppSymbol";
 import { AppText as Text } from "../../components/ui/AppText";
@@ -15,6 +17,35 @@ import type { ComposerSuggestionNotice } from "./useComposerSuggestions";
 const BAR_ENTERING = FadeIn.duration(150).reduceMotion(ReduceMotion.System);
 const BAR_EXITING = FadeOut.duration(110).reduceMotion(ReduceMotion.System);
 const EMPTY_QUICK_REPLIES: ReadonlyArray<QuickReplyOption> = [];
+
+// Upstream's Android symbol map (AppSymbol.android.tsx, not fork-owned) has no
+// "arrow.turn.down.right", so Android draws Tabler's matching icon here directly.
+const AndroidReplyArrowIcon = withUniwind(IconCornerDownRight);
+const REPLY_ARROW_SYMBOL = {
+  ios: "arrow.turn.down.right",
+  // Unused: Android renders AndroidReplyArrowIcon instead of SymbolView.
+  android: "keyboard_arrow_down",
+} as const;
+
+function ReplyArrowSymbol(props: { readonly size: number; readonly tintColorClassName: string }) {
+  if (Platform.OS === "android") {
+    return (
+      <AndroidReplyArrowIcon
+        colorClassName={props.tintColorClassName}
+        size={props.size}
+        strokeWidth={2}
+      />
+    );
+  }
+  return (
+    <SymbolView
+      name={REPLY_ARROW_SYMBOL}
+      size={props.size}
+      tintColorClassName={props.tintColorClassName}
+      type="monochrome"
+    />
+  );
+}
 
 export interface ComposerSuggestionBarProps {
   readonly draft: string;
@@ -236,11 +267,9 @@ export function ComposerSuggestionBar(props: ComposerSuggestionBarProps) {
                             )}
                           >
                             <View className="size-6 shrink-0 items-center justify-center">
-                              <SymbolView
-                                name="arrow.turn.down.right"
+                              <ReplyArrowSymbol
                                 size={13}
                                 tintColorClassName="accent-primary-text"
-                                type="monochrome"
                               />
                             </View>
                             <Text className="min-w-0 flex-1 pt-[2px] text-xs leading-[18px] text-foreground">
@@ -335,13 +364,11 @@ export function ComposerSuggestionBar(props: ComposerSuggestionBarProps) {
                         )}
                       >
                         <View className="size-6 shrink-0 items-center justify-center">
-                          <SymbolView
-                            name="arrow.turn.down.right"
+                          <ReplyArrowSymbol
                             size={13}
                             tintColorClassName={
                               option.recommended ? "accent-primary-text" : "accent-icon-subtle"
                             }
-                            type="monochrome"
                           />
                         </View>
                         <View className="min-w-0 flex-1 flex-row items-center gap-1.5">
@@ -405,12 +432,16 @@ export function ComposerSuggestionBar(props: ComposerSuggestionBarProps) {
         )}
       >
         <View className="size-6 shrink-0 items-center justify-center">
-          <SymbolView
-            name={preview === null ? "plus.bubble" : "arrow.turn.down.right"}
-            size={preview === null ? 14 : 13}
-            tintColorClassName={preview === null ? "accent-icon-muted" : "accent-primary-text"}
-            type="monochrome"
-          />
+          {preview === null ? (
+            <SymbolView
+              name="plus.bubble"
+              size={14}
+              tintColorClassName="accent-icon-muted"
+              type="monochrome"
+            />
+          ) : (
+            <ReplyArrowSymbol size={13} tintColorClassName="accent-primary-text" />
+          )}
         </View>
         {preview === null ? (
           <Text
