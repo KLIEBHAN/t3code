@@ -3926,6 +3926,24 @@ export const layer = Layer.unwrap(
     const peerClientPairing = yield* PeerClientPairing.PeerClientPairing;
     const threadHandoff = yield* ThreadHandoff.ThreadHandoff;
     const sql = yield* SqlClient.SqlClient;
+    const layerSharedServerServices = Layer.mergeAll(
+      Layer.succeed(SqlClient.SqlClient, sql),
+      // Installs outlive the connection that started them and lock across clients.
+      Layer.succeed(ProviderMaintenanceRunner.ProviderMaintenanceRunner, providerMaintenanceRunner),
+      Layer.succeed(NpmRelease.NpmRelease, npmRelease),
+      Layer.succeed(ServerSelfUpdate.ServerSelfUpdate, serverSelfUpdate),
+      // Share server-lifetime PR caches so WS mutations invalidate every client's HTTP diffs.
+      Layer.succeed(PullRequestService.PullRequestService, pullRequests),
+      Layer.succeed(IssueService.IssueService, issues),
+      Layer.succeed(ThreadIssueService.ThreadIssueService, threadIssues),
+      Layer.succeed(IssueTrackerConnections.IssueTrackerConnections, issueTrackers),
+      Layer.succeed(PullRequestReviewGuideService.PullRequestReviewGuideService, reviewGuides),
+      Layer.succeed(PeerLinks.PeerLinks, peerLinks),
+      Layer.succeed(PeerLinkRequests.PeerLinkRequests, peerLinkRequests),
+      Layer.succeed(PeerThreadRelay.PeerThreadRelay, peerThreadRelay),
+      Layer.succeed(PeerClientPairing.PeerClientPairing, peerClientPairing),
+      Layer.succeed(ThreadHandoff.ThreadHandoff, threadHandoff),
+    );
     return HttpRouter.add(
       "GET",
       "/ws",
@@ -4005,35 +4023,8 @@ export const layer = Layer.unwrap(
               // Handler-context reporters see only request defects, not server-wide defects.
               Layer.provide(DefectReporter.layer),
               Layer.provide(AcpRegistrySessions.layer),
-              Layer.provide(Layer.succeed(SqlClient.SqlClient, sql)),
-              // Installs outlive the connection that started them and lock across clients.
-              Layer.provide(
-                Layer.succeed(
-                  ProviderMaintenanceRunner.ProviderMaintenanceRunner,
-                  providerMaintenanceRunner,
-                ),
-              ),
-              Layer.provide(Layer.succeed(NpmRelease.NpmRelease, npmRelease)),
-              Layer.provide(Layer.succeed(ServerSelfUpdate.ServerSelfUpdate, serverSelfUpdate)),
-              // Share server-lifetime PR caches so WS mutations invalidate every client's HTTP diffs.
-              Layer.provide(Layer.succeed(PullRequestService.PullRequestService, pullRequests)),
-              Layer.provide(Layer.succeed(IssueService.IssueService, issues)),
-              Layer.provide(Layer.succeed(ThreadIssueService.ThreadIssueService, threadIssues)),
-              Layer.provide(
-                Layer.succeed(IssueTrackerConnections.IssueTrackerConnections, issueTrackers),
-              ),
+              Layer.provide(layerSharedServerServices),
               Layer.provide(OtlpEndpointCheck.layer),
-              Layer.provide(
-                Layer.succeed(
-                  PullRequestReviewGuideService.PullRequestReviewGuideService,
-                  reviewGuides,
-                ),
-              ),
-              Layer.provide(Layer.succeed(PeerLinks.PeerLinks, peerLinks)),
-              Layer.provide(Layer.succeed(PeerLinkRequests.PeerLinkRequests, peerLinkRequests)),
-              Layer.provide(Layer.succeed(PeerThreadRelay.PeerThreadRelay, peerThreadRelay)),
-              Layer.provide(Layer.succeed(PeerClientPairing.PeerClientPairing, peerClientPairing)),
-              Layer.provide(Layer.succeed(ThreadHandoff.ThreadHandoff, threadHandoff)),
               Layer.provide(
                 SourceControlDiscovery.layer.pipe(
                   Layer.provide(
