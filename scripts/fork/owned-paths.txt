@@ -6,6 +6,8 @@ packages/provider-pi/src/server/adapter.ts
 packages/provider-pi/src/server/adapter.test.ts
 apps/desktop/src/app/DesktopUserData.ts
 apps/desktop/src/app/DesktopUserData.test.ts
+apps/desktop/src/backend/DesktopBackendConfiguration.ts
+apps/desktop/src/backend/DesktopBackendConfiguration.test.ts
 apps/web/src/components/composerGhostText.ts
 apps/web/src/components/composerGhostText.test.ts
 apps/web/src/components/composerGhostText.browser.test.tsx
