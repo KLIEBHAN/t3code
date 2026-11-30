@@ -738,7 +738,7 @@ const layerServerRestart = Layer.effect(
   }),
 );
 
-const layerRuntimeCoreDependenciesBase = Layer.mergeAll(
+const layerRuntimeOrchestrationDependencies = Layer.mergeAll(
   AgentAwarenessRelay.layer,
   ProviderHostPathWatcher.layer.pipe(Layer.provide(layerDesktopTelemetryReceiver)),
   HeldHooksWaker.layer,
@@ -803,6 +803,9 @@ const layerRuntimeCoreDependenciesBase = Layer.mergeAll(
   // Above the settings it writes when a theme is applied.
   Layer.provideMerge(EnvironmentTheme.layer),
   Layer.provideMerge(layerServerSettings),
+);
+
+const layerRuntimeCoreDependenciesBase = layerRuntimeOrchestrationDependencies.pipe(
   Layer.provideMerge(layerSourceControlProviderRegistry),
   Layer.provideMerge(layerGit),
   Layer.provideMerge(layerVcs),
@@ -906,7 +909,7 @@ const layerCommandReadiness = HttpRouter.middleware(
   { global: true },
 );
 
-const layerMakeRoutes = Layer.mergeAll(
+const layerMakeRoutesBase = Layer.mergeAll(
   Layer.mergeAll(
     HttpApiBuilder.layer(EnvironmentHttpApi).pipe(
       Layer.provide(AuthHttp.layer),
@@ -982,6 +985,9 @@ const layerMakeRoutes = Layer.mergeAll(
       Layer.provideMerge(PeerLinks.layer),
     ),
   ),
+);
+
+const layerMakeRoutes = layerMakeRoutesBase.pipe(
   Layer.provide(
     SpeechService.layer.pipe(
       Layer.provide(layerServerSettings),
