@@ -8,12 +8,14 @@
 # With fork.buildHost set (setup.sh --build-host), this Mac neither syncs nor
 # builds: every run fetches the build host's newest app (fetch-app.sh).
 #
-# Usage: scripts/fork/update.sh [--scheduled] [--restart]
-#   --scheduled  launchd mode, started every hour: sync with upstream at most
-#                once a day, from 04:00; every run builds fork commits merged on
-#                origin and installs a waiting build.
-#   --restart    restart a running app for a waiting build now, whatever the
-#                hour and whether threads run; the Dock applet asks first.
+# Usage: scripts/fork/update.sh [--scheduled] [--restart] [--install-only]
+#   --scheduled     launchd mode, started every hour: sync with upstream at most
+#                   once a day, from 04:00; every run builds fork commits merged on
+#                   origin and installs a waiting build.
+#   --restart       restart a running app for a waiting build now, whatever the
+#                   hour and whether threads run; the Dock applet asks first.
+#   --install-only  only install an already staged build; skip remote checks,
+#                   script sync, upstream merge, fetch, and build.
 # Exit codes: 0 done, 1 sync, build, fetch, or install failed, 2 wrong checkout state.
 set -euo pipefail
 
@@ -47,8 +49,14 @@ if [ "${FORK_UPDATE_LOCKED:-}" != 1 ]; then
     # update.lock reads its scripts as it goes, so the move happens inside the
     # locked run, before it starts update.sh: one lock covers both, and while
     # another run holds it this run reports busy and moves nothing.
+    install_only=0
+    for arg in "$@"; do
+      if [ "$arg" = "--install-only" ]; then
+        install_only=1
+      fi
+    done
     move_to=""
-    if [ -n "$FORK_BUILD_HOST" ] && [ "$(git branch --show-current)" = "$FORK_BRANCH" ]; then
+    if [ "$install_only" = 0 ] && [ -n "$FORK_BUILD_HOST" ] && [ "$(git branch --show-current)" = "$FORK_BRANCH" ]; then
       wanted="$(scripts/fork/fetch-app.sh --commit 2>/dev/null || true)"
       [ -n "$wanted" ] || wanted="$(fork_app_commit "$FORK_STAGED_APP")"
       [ -n "$wanted" ] || wanted="$(fork_app_commit "$FORK_APP_PATH")"
@@ -88,7 +96,7 @@ if [ "${FORK_UPDATE_LOCKED:-}" != 1 ]; then
     fi
     # Run the iOS update outside update.lock with a bounded process-group timeout so an iOS
     # build never makes the macOS Dock applet report busy or leaves hung child processes behind.
-    if [ "$was_locked" = 0 ] && [ "$locked" != 2 ] && [ -z "$FORK_BUILD_HOST" ] && [ -x scripts/fork/update-ios.sh ]; then
+    if [ "$install_only" = 0 ] && [ "$was_locked" = 0 ] && [ "$locked" != 2 ] && [ -z "$FORK_BUILD_HOST" ] && [ -x scripts/fork/update-ios.sh ]; then
       case " $* " in
         *" --scheduled "*)
           # Write to a regular file instead of the stamp_lines pipe so resident Xcode daemons
@@ -132,10 +140,12 @@ fi
 
 scheduled=0
 restart_now=0
+install_only=0
 for arg in "$@"; do
   case "$arg" in
     --scheduled) scheduled=1 ;;
     --restart) restart_now=1 ;;
+    --install-only) install_only=1 ;;
     *)
       echo "update: unknown argument $arg" >&2
       exit 2
@@ -249,7 +259,9 @@ build_head() {
   fi
 }
 
-if [ -n "$FORK_BUILD_HOST" ]; then
+if [ "$install_only" = 1 ]; then
+  :
+elif [ -n "$FORK_BUILD_HOST" ]; then
   # Runs every hour, so a lasting failure is announced once, as for the branch above.
   failed="$FORK_STATE_DIR/fetch-failed"
   if scripts/fork/fetch-app.sh; then
@@ -325,8 +337,10 @@ staged="$(fork_app_commit "$FORK_STAGED_APP")"
 if [ -n "$staged" ] && [ "$staged" != "$(fork_app_commit "$FORK_APP_PATH")" ]; then
   hour="$((10#$(date +%H)))"
   pids="$(fork_app_pids)"
+  pid_count=0
+  [ -z "$pids" ] || pid_count="$(wc -l <<<"$pids" | tr -d ' ')"
   # One app only: with two, the homes and their threads cannot be told apart by one check.
-  if [ -n "$pids" ] && [ "$(wc -l <<<"$pids" | tr -d ' ')" = 1 ] && {
+  if [ "$pid_count" = 1 ] && {
     [ "$restart_now" = 1 ] ||
       { [ "$hour" -ge "$FORK_RESTART_FROM_HOUR" ] && [ "$hour" -lt "$FORK_RESTART_BEFORE_HOUR" ]; }
   }; then
@@ -336,10 +350,24 @@ if [ -n "$staged" ] && [ "$staged" != "$(fork_app_commit "$FORK_APP_PATH")" ]; t
       # Set first: a run stopped while the app quits must still bring it back.
       quit_home="$app_home"
       if ! stop_app "$pids"; then
-        quit_home=""
-        echo "update: $FORK_APP_NAME did not quit" >&2
+        if kill -0 "$pids" 2>/dev/null; then
+          quit_home=""
+          echo "update: could not restart $FORK_APP_NAME: app did not quit" >&2
+        else
+          echo "update: could not install $FORK_APP_NAME: another process still uses the app bundle" >&2
+        fi
+        if [ "$restart_now" = 1 ]; then
+          status=1
+        fi
       fi
     fi
+  elif [ "$restart_now" = 1 ] && fork_app_running; then
+    if [ "$pid_count" -gt 1 ]; then
+      echo "update: could not restart $FORK_APP_NAME: $pid_count app instances are running" >&2
+    else
+      echo "update: could not restart $FORK_APP_NAME: no single launchd app process found while the app bundle is in use" >&2
+    fi
+    status=1
   fi
 
   incoming="$FORK_APP_PATH.incoming"

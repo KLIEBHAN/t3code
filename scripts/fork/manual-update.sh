@@ -22,13 +22,25 @@ set -uo pipefail
 cd "$(dirname "$0")/../.."
 . scripts/fork/config.sh
 
+restart=0
+for arg in "$@"; do
+  if [ "$arg" = "--restart" ]; then
+    restart=1
+  fi
+done
+
 log="$FORK_STATE_DIR/logs/update.log"
 run_id="${MANUAL_RUN_ID:-last}"
 progress="$FORK_STATE_DIR/manual-progress.$run_id"
 result="$FORK_STATE_DIR/manual-result.$run_id"
 mkdir -p "$(dirname "$log")"
-echo "1|Prüft auf neue Versionen …" >"$progress"
-echo "[$(date '+%Y-%m-%d %H:%M:%S')] update: manual run" >>"$log"
+if [ "$restart" = 1 ]; then
+  echo "4|Installiert die neue Version …" >"$progress"
+  echo "[$(date '+%Y-%m-%d %H:%M:%S')] update: manual run (--restart)" >>"$log"
+else
+  echo "1|Prüft auf neue Versionen …" >"$progress"
+  echo "[$(date '+%Y-%m-%d %H:%M:%S')] update: manual run" >>"$log"
+fi
 before="$(fork_app_commit "$FORK_APP_PATH")"
 version_of() {
   plutil -extract CFBundleShortVersionString raw "$1/Contents/Info.plist" 2>/dev/null || true
@@ -58,7 +70,11 @@ while IFS= read -r line; do
     "update: installing "*) echo "4|Installiert die neue Version …" >"$progress" ;;
   esac
 done < <(
-  scripts/fork/update.sh "$@" 2>&1
+  if [ "$restart" = 1 ]; then
+    scripts/fork/update.sh --install-only "$@" 2>&1
+  else
+    scripts/fork/update.sh "$@" 2>&1
+  fi
   echo "manual: exit $?"
 )
 
