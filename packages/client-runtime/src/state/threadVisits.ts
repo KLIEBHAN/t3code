@@ -100,6 +100,13 @@ export function createThreadVisitTracker(options: ThreadVisitTrackerOptions) {
           lastAcceptedUpdatedAt = visitedAt;
       };
 
+      const openAdvanced = (currentShell: VisitedShell | null, openedAtBefore: number | null) => {
+        const currentOpenedAt = currentShell?.opens?.openedAt ?? null;
+        return (
+          currentOpenedAt !== null && (openedAtBefore === null || currentOpenedAt > openedAtBefore)
+        );
+      };
+
       const openConfirmedByShell = (
         currentShell: VisitedShell | null,
         baseline: {
@@ -108,7 +115,7 @@ export function createThreadVisitTracker(options: ThreadVisitTrackerOptions) {
         },
         targetVisitedAtMs: number,
       ) =>
-        (currentShell?.opens?.openedAt ?? null) !== baseline.openedAtBefore ||
+        openAdvanced(currentShell, baseline.openedAtBefore) ||
         (!baseline.alreadySeenBefore &&
           lastAcceptedUpdatedAt !== null &&
           Date.parse(lastAcceptedUpdatedAt) >= targetVisitedAtMs);
@@ -146,17 +153,14 @@ export function createThreadVisitTracker(options: ThreadVisitTrackerOptions) {
           }
           const currentShell = registry.get(options.threadShellAtom(ref));
           const baseline = { openedAtBefore, alreadySeenBefore };
-          const openPersisted =
+          const openConfirmed =
             !opened || openConfirmedByShell(currentShell, baseline, visitedAtMs);
+          const watermarkConfirmed =
+            lastAcceptedUpdatedAt !== null && Date.parse(lastAcceptedUpdatedAt) >= visitedAtMs;
           // Keep acceptance across a subsequent mark-unread, even if the ack was lost.
-          if (
-            openPersisted &&
-            lastAcceptedUpdatedAt !== null &&
-            Date.parse(lastAcceptedUpdatedAt) >= visitedAtMs
-          )
-            return;
+          if (openConfirmed && watermarkConfirmed) return;
           if (lastDispatchedUpdatedAt !== visitedAt) return;
-          if (opened) {
+          if (opened && !openConfirmed) {
             openPending = true;
             pendingOpenConfirmation = baseline;
           }
@@ -181,6 +185,14 @@ export function createThreadVisitTracker(options: ThreadVisitTrackerOptions) {
           return;
         }
         if (shell.lastVisitedAt) accept(shell.lastVisitedAt);
+        if (
+          openPending &&
+          pendingOpenConfirmation !== null &&
+          openAdvanced(shell, pendingOpenConfirmation.openedAtBefore)
+        ) {
+          openPending = false;
+          pendingOpenConfirmation = null;
+        }
         if (
           retryPending &&
           lastAcceptedUpdatedAt !== null &&
