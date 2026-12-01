@@ -370,3 +370,43 @@ it("does not re-send opened after a lost ack once a later shell echo confirms th
   await vi.advanceTimersByTimeAsync(VISIT_DISPATCH_THROTTLE_MS);
   expect(t.attempts).toHaveLength(1);
 });
+
+it("keeps a failed open pending when a stale snapshot delivers an older or missing openedAt", async () => {
+  using t = setup("thread-stale-open-snapshot", {
+    updatedAt: at(10),
+    lastVisitedAt: at(10),
+    latestRun: null,
+    opens: { openedAt: 200 },
+  });
+  t.setOnline(false);
+  t.mount();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(t.visits).toEqual([]);
+
+  t.update({ opens: { openedAt: 100 } });
+  t.update({ opens: null });
+  t.setOnline(true);
+  t.reconnect();
+  await vi.advanceTimersByTimeAsync(VISIT_DISPATCH_THROTTLE_MS);
+  expect(t.visits).toEqual([{ threadId: t.ref.threadId, visitedAt: at(10), opened: true }]);
+});
+
+it("does not resend a lost-ack open or overwrite mark-unread when openedAt advanced before the rewind", async () => {
+  using t = setup("thread-confirmed-open-rewound-unread", {
+    updatedAt: at(10),
+    lastVisitedAt: at(0),
+    latestRun: null,
+    opens: { openedAt: 100 },
+  });
+  t.setOnline(false);
+  t.mount();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(t.attempts).toEqual([{ threadId: t.ref.threadId, visitedAt: at(10), opened: true }]);
+
+  // The first shell seen after the lost ack already carries both the newer open and a later mark-unread.
+  t.update({ lastVisitedAt: at(5), opens: { openedAt: 200 } });
+  t.setOnline(true);
+  t.reconnect();
+  await vi.advanceTimersByTimeAsync(VISIT_DISPATCH_THROTTLE_MS);
+  expect(t.attempts).toEqual([{ threadId: t.ref.threadId, visitedAt: at(10), opened: true }]);
+});
