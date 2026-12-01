@@ -377,7 +377,10 @@ describe("seedPullRequestWatch", () => {
       [],
       NOW_MS + 60_000,
     );
-    assert.deepEqual(failedLater.changes, [{ kind: "checks-failed", failed: [gatedFail] }]);
+    assert.deepEqual(failedLater.changes, [
+      { kind: "checks-failed", failed: [gatedFail] },
+      { kind: "checks-finished", passed: 1, failing: [gatedFail] },
+    ]);
 
     const passedLater = evaluatePullRequestWatch(
       partial.initialWatch,
