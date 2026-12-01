@@ -339,6 +339,8 @@ if [ -n "$staged" ] && [ "$staged" != "$(fork_app_commit "$FORK_APP_PATH")" ]; t
   pids="$(fork_app_pids)"
   pid_count=0
   [ -z "$pids" ] || pid_count="$(wc -l <<<"$pids" | tr -d ' ')"
+  stop_attempted=0
+  restart_error=""
   # One app only: with two, the homes and their threads cannot be told apart by one check.
   if [ "$pid_count" = 1 ] && {
     [ "$restart_now" = 1 ] ||
@@ -347,27 +349,23 @@ if [ -n "$staged" ] && [ "$staged" != "$(fork_app_commit "$FORK_APP_PATH")" ]; t
     app_home="$(fork_app_home "$pids")"
     if [ "$restart_now" = 1 ] || [ "$(fork_active_runs "$app_home")" = 0 ]; then
       echo "update: restarting $FORK_APP_NAME on $app_home for the update"
+      stop_attempted=1
       # Set first: a run stopped while the app quits must still bring it back.
       quit_home="$app_home"
       if ! stop_app "$pids"; then
         if kill -0 "$pids" 2>/dev/null; then
-          quit_home=""
-          echo "update: could not restart $FORK_APP_NAME: app did not quit" >&2
+          restart_error="update: could not restart $FORK_APP_NAME: app did not quit"
         else
-          echo "update: could not install $FORK_APP_NAME: another process still uses the app bundle" >&2
-        fi
-        if [ "$restart_now" = 1 ]; then
-          status=1
+          restart_error="update: could not install $FORK_APP_NAME: another process still uses the app bundle"
         fi
       fi
     fi
   elif [ "$restart_now" = 1 ] && fork_app_running; then
     if [ "$pid_count" -gt 1 ]; then
-      echo "update: could not restart $FORK_APP_NAME: $pid_count app instances are running" >&2
+      restart_error="update: could not restart $FORK_APP_NAME: $pid_count app instances are running"
     else
-      echo "update: could not restart $FORK_APP_NAME: no single launchd app process found while the app bundle is in use" >&2
+      restart_error="update: could not restart $FORK_APP_NAME: no single launchd app process found while the app bundle is in use"
     fi
-    status=1
   fi
 
   incoming="$FORK_APP_PATH.incoming"
@@ -381,6 +379,22 @@ if [ -n "$staged" ] && [ "$staged" != "$(fork_app_commit "$FORK_APP_PATH")" ]; t
   fi
   if fork_app_running; then
     rm -rf "$incoming"
+    if [ "$stop_attempted" = 1 ]; then
+      if kill -0 "$pids" 2>/dev/null; then
+        quit_home=""
+        restart_error="update: could not restart $FORK_APP_NAME: app did not quit"
+      elif [ -n "$(fork_app_pids)" ]; then
+        quit_home=""
+      fi
+    fi
+    if [ -n "$restart_error" ]; then
+      echo "$restart_error" >&2
+    elif [ "$restart_now" = 1 ]; then
+      echo "update: could not install $FORK_APP_NAME: app started again before install completed" >&2
+    fi
+    if [ "$restart_now" = 1 ]; then
+      status=1
+    fi
     echo "update: a new build waits until $FORK_APP_NAME is closed or idle at night"
     if [ "$(cat "$FORK_STATE_DIR/announced" 2>/dev/null)" != "$staged" ]; then
       echo "$staged" >"$FORK_STATE_DIR/announced"

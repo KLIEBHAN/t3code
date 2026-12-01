@@ -72,8 +72,8 @@ fork_app_pids() {
     env="$(ps eww -o command= -p "$pid" 2>/dev/null || true)"
     [ -n "$env" ] || continue
     # Detached Node helpers (such as the agent-device daemon) execute the app binary
-    # with ELECTRON_RUN_AS_NODE=1 and get reparented to PID 1; exclude them.
-    if [[ " $env " =~ [[:space:]]ELECTRON_RUN_AS_NODE=([^[:space:]]+) ]] && [ "${BASH_REMATCH[1]}" != 0 ]; then
+    # with a non-empty ELECTRON_RUN_AS_NODE (including 0) and get reparented to PID 1.
+    if [[ " $env " =~ [[:space:]]ELECTRON_RUN_AS_NODE=[^[:space:]] ]]; then
       continue
     fi
     printf '%s\n' "$pid"

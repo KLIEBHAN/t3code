@@ -1586,6 +1586,7 @@ if [ "$1" = "-axo" ] && [ "$2" = "pid=,ppid=,comm=" ]; then
   printf '103 101 %s\\n' "${exe}"
   printf '104 1 %s\\n' "${exe}"
   printf '105 1 %s\\n' "${exe}"
+  printf '106 1 %s\\n' "${exe}"
   exit 0
 fi
 if [ "$1" = "eww" ] && [ "$2" = "-o" ] && [ "$3" = "command=" ] && [ "$4" = "-p" ]; then
@@ -1594,12 +1595,13 @@ if [ "$1" = "eww" ] && [ "$2" = "-o" ] && [ "$3" = "command=" ] && [ "$4" = "-p"
     102) printf '%s /Users/fabi/.t3/tools/agent-device/daemon.js ELECTRON_RUN_AS_NODE=1\\n' "${exe}" ;;
     104)
       if [ "\${TEST_SECOND_GUI:-0}" = "1" ]; then
-        printf '%s ELECTRON_RUN_AS_NODE=0 T3CODE_HOME=/Users/fabi/.t3-alt\\n' "${exe}"
+        printf '%s ELECTRON_RUN_AS_NODE= T3CODE_HOME=/Users/fabi/.t3-alt\\n' "${exe}"
       else
-        printf '%s /Users/fabi/.t3/bin/t3 ELECTRON_RUN_AS_NODE=true\\n' "${exe}"
+        printf '%s /Users/fabi/.t3/bin/t3 ELECTRON_RUN_AS_NODE=0\\n' "${exe}"
       fi
       ;;
     105) exit 1 ;;
+    106) printf '%s /Users/fabi/.t3/bin/t3 ELECTRON_RUN_AS_NODE=true\\n' "${exe}" ;;
   esac
   exit 0
 fi
@@ -1925,6 +1927,61 @@ exec /bin/ps "$@"
         "could not install T3 Code (Fork): another process still uses the app bundle",
       );
       expect(readLines(relaunchLog)).toHaveLength(1);
+
+      // Case C: Helper exits right after stop_app's 60th check (before the install check) ->
+      // update installs cleanly with exit 0 and relaunches instead of reporting failure.
+      const latePid = NodeChildProcess.execFileSync(
+        "/bin/sh",
+        ["-c", "/bin/sleep 60 </dev/null >/dev/null 2>&1 & echo $!"],
+        { encoding: "utf8" },
+      ).trim();
+      const pollCountFile = NodePath.join(fixture.root, "poll-count");
+      try {
+        expect(Number(latePid)).toBeGreaterThan(0);
+        writeExecutable(
+          NodePath.join(fixture.binDir, "ps"),
+          `#!/usr/bin/env bash
+if [ "$1" = "-axo" ] && [ "$2" = "comm=" ]; then
+  n=$(($(cat "${pollCountFile}" 2>/dev/null || echo 0) + 1))
+  echo "$n" >"${pollCountFile}"
+  # Stay running through stop_app's 60 polls (2 attempts x 30), then exit before the install check.
+  if [ "$n" -le 60 ]; then
+    printf '%s\\n' "${exe}"
+  fi
+  exit 0
+fi
+if [ "$1" = "-axo" ] && [ "$2" = "pid=,ppid=,comm=" ]; then
+  if kill -0 ${latePid} 2>/dev/null; then
+    printf '%s 1 %s\\n' "${latePid}" "${exe}"
+  fi
+  exit 0
+fi
+if [ "$1" = "eww" ] && [ "$2" = "-o" ] && [ "$3" = "command=" ] && [ "$4" = "-p" ]; then
+  printf '%s USER=fabi\\n' "${exe}"
+  exit 0
+fi
+exec /bin/ps "$@"
+`,
+        );
+        const lateInstallRun = runForkScript(
+          fixture,
+          "scripts/fork/manual-update.sh",
+          ["--restart"],
+          { MANUAL_RUN_ID: "late-exit-1" },
+        );
+        expect(lateInstallRun.exitCode).toBe(0);
+        expect(lateInstallRun.output.trim()).toContain(
+          "status=installed version=0.1.14-nightly.20261201.5564 current=0.1.14-nightly.20261130.5492",
+        );
+        expect(NodeFS.existsSync(stagedPath)).toBe(false);
+        expect(readLines(relaunchLog)).toHaveLength(2);
+      } finally {
+        try {
+          process.kill(Number(latePid), "SIGKILL");
+        } catch {
+          // already exited on SIGTERM
+        }
+      }
     } finally {
       try {
         process.kill(Number(appPid), "SIGKILL");
