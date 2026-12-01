@@ -384,4 +384,32 @@ describe("CommandPalette open intents", () => {
     await userEvent.keyboard("{Escape}");
     await expect.element(palette).not.toBeInTheDocument();
   });
+
+  it("shows Recent Threads first sorted descending by last access when opened with an empty query", async () => {
+    const environmentId = EnvironmentId.make("local");
+    const older = makeThreadFixture({
+      environmentId,
+      id: ThreadId.make("older-opened"),
+      title: "Older opened thread",
+      opens: { openedAt: Date.parse("2026-03-01T10:00:00.000Z"), score: 1, picks: [] },
+    });
+    const newer = makeThreadFixture({
+      environmentId,
+      id: ThreadId.make("newer-opened"),
+      title: "Newer opened thread",
+      opens: { openedAt: Date.parse("2026-03-01T11:00:00.000Z"), score: 1, picks: [] },
+    });
+    const current = makeThreadFixture({
+      environmentId,
+      id: ThreadId.make("current-thread"),
+      title: "Current thread",
+      opens: { openedAt: Date.parse("2026-03-01T12:00:00.000Z"), score: 1, picks: [] },
+    });
+    setup({ threads: [older, newer, current], activeThread: current });
+    await using _screen = await render(<CommandPalette>{null}</CommandPalette>);
+
+    openCommandPalette({});
+    await expect.element(page.getByRole("option").nth(0)).toMatchTextContent("Newer opened thread");
+    await expect.element(page.getByRole("option").nth(1)).toMatchTextContent("Older opened thread");
+  });
 });

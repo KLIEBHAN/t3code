@@ -15,6 +15,7 @@ import {
   nextShownOrder,
   createThreadSearchResultsAtomFamily,
   makeThreadSearchKey,
+  releaseThreadOpen,
   threadSearchMatchKey,
   threadSearchSubject,
   visibleThreadSearch,
@@ -252,10 +253,16 @@ it("keeps shown message rows in place and leaves room for a slower environment",
   expect(nextShownOrder(second, "rusty", ["b0"], 10).keys).toEqual(["b0"]);
 });
 
-it("sends one open per thread every ten minutes by this client's clock", () => {
+it("dedupes repeated opens of the same active thread, but sends a fresh open after switching threads", () => {
   const minute = 60_000;
   expect(claimThreadOpen(envA, "thread-open", 0)).toBe(true);
   expect(claimThreadOpen(envA, "thread-open", 9 * minute)).toBe(false);
   expect(claimThreadOpen(envB, "thread-open", 9 * minute)).toBe(true);
-  expect(claimThreadOpen(envA, "thread-open", 10 * minute)).toBe(true);
+  // Switching back to the first thread sends a new open even within ten minutes so last access persists.
+  expect(claimThreadOpen(envA, "thread-open", 9 * minute + 1_000)).toBe(true);
+  expect(claimThreadOpen(envA, "thread-open", 9 * minute + 2_000)).toBe(false);
+  // Leaving the thread and returning to it also sends a fresh open.
+  releaseThreadOpen(envA, "thread-open");
+  expect(claimThreadOpen(envA, "thread-open", 9 * minute + 3_000)).toBe(true);
+  expect(claimThreadOpen(envA, "thread-open", 19 * minute + 3_000)).toBe(true);
 });

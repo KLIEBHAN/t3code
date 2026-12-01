@@ -19,30 +19,58 @@ import {
 import { threadSearchPullRequests } from "@t3tools/shared/threadPullRequests";
 
 import type { EnvironmentThreadShell } from "./models.ts";
-import { getThreadSortTimestamp } from "./threadSort.ts";
+import { getThreadSortTimestamp, toSortableTimestamp } from "./threadSort.ts";
 
 // When this client last sent an open per thread, by its own clock: a server
-// timestamp would be off by any clock skew. The server merges opens closer
-// together than THREAD_OPEN_DEDUPE_MS anyway, so skipping them saves a command
-// and a broadcast while flipping between threads.
+// timestamp would be off by any clock skew. Reopening the same active thread
+// within THREAD_OPEN_DEDUPE_MS is deduped, while switching to another thread
+// sends an open so the server persists the latest access order.
 const sentThreadOpens = new Map<string, number>();
 // When this client last opened each thread, sent or not, so recent threads
-// follow quick switches the server merges.
+// update immediately before the server echo arrives.
 const localThreadOpens = new Map<string, number>();
 let localThreadOpensVersion = 0;
+let lastOpenedThreadKey: string | null = null;
+const localThreadOpensListeners = new Set<() => void>();
+
+export function subscribeLocalThreadOpens(listener: () => void): () => void {
+  localThreadOpensListeners.add(listener);
+  return () => {
+    localThreadOpensListeners.delete(listener);
+  };
+}
+
+export function getLocalThreadOpensVersion(): number {
+  return localThreadOpensVersion;
+}
+
 /**
  * Records that this client opened a thread, and says whether to send the open
  * to the server now.
  */
 export function claimThreadOpen(environmentId: EnvironmentId, threadId: string, now: number) {
   const key = `${environmentId}:${threadId}`;
-  localThreadOpens.set(key, now);
-  localThreadOpensVersion += 1;
-  if (now - (sentThreadOpens.get(key) ?? Number.NEGATIVE_INFINITY) < THREAD_OPEN_DEDUPE_MS) {
+  if (now > (localThreadOpens.get(key) ?? Number.NEGATIVE_INFINITY)) {
+    localThreadOpens.set(key, now);
+    localThreadOpensVersion += 1;
+    for (const listener of localThreadOpensListeners) listener();
+  }
+  if (
+    key === lastOpenedThreadKey &&
+    now - (sentThreadOpens.get(key) ?? Number.NEGATIVE_INFINITY) < THREAD_OPEN_DEDUPE_MS
+  ) {
     return false;
   }
+  lastOpenedThreadKey = key;
   sentThreadOpens.set(key, now);
   return true;
+}
+
+/** Clears the active-thread dedupe lock when leaving a thread so returning to it persists a new open. */
+export function releaseThreadOpen(environmentId: EnvironmentId, threadId: string) {
+  if (lastOpenedThreadKey === `${environmentId}:${threadId}`) {
+    lastOpenedThreadKey = null;
+  }
 }
 
 export interface EnvironmentThreadSearchMatch extends OrchestrationThreadSearchMatch {
@@ -261,6 +289,7 @@ function buildThreadSearchSubject(
   environmentLabel: string | null | undefined,
 ): ThreadSearchSubject {
   const activityAt = getThreadSortTimestamp(thread, "updated_at");
+  const userAuthoredAt = toSortableTimestamp(thread.latestUserAuthoredMessageAt ?? undefined);
   const localOpenedAt = localThreadOpens.get(`${thread.environmentId}:${thread.id}`) ?? 0;
   return {
     id: thread.id,
@@ -270,6 +299,7 @@ function buildThreadSearchSubject(
     environmentLabel: environmentLabel ?? null,
     pullRequests: threadSearchPullRequests(thread),
     activityAt: Number.isFinite(activityAt) ? activityAt : null,
+    userAuthoredAt,
     // This client's own latest open counts too: the server merged it, or has
     // no record yet (an older server ignores opens).
     opens:

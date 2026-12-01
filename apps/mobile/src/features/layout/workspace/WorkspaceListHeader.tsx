@@ -65,7 +65,12 @@ function SidebarColumnHeader(
           obscureBackground: false,
           placeholder: search.placeholder,
           placement: "stacked",
-          onCancelButtonPress: () => search.onChangeText(""),
+          onFocus: () => search.onActiveChange?.(true),
+          onBlur: () => search.onActiveChange?.(false),
+          onCancelButtonPress: () => {
+            search.onChangeText("");
+            search.onActiveChange?.(false);
+          },
           onChangeText: (event) => search.onChangeText(event.nativeEvent.text),
         },
         unstable_headerRightItems: () => items,

@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vite-plus/test";
 
 import {
+  compareThreadsByRecentAccess,
   findSearchTokenRanges,
   foldSearchQuery,
   pickedQuery,
@@ -12,6 +13,7 @@ import {
   scoreSearchTerms,
   scoreThreadSearch,
   SEARCH_RECENCY_HALF_LIFE_MS,
+  threadLastAccessedAt,
   type SearchTermsMatch,
   type ThreadSearchSubject,
 } from "./paletteSearch.ts";
@@ -697,26 +699,78 @@ describe("rankSearchGroups with keywords and picks", () => {
 });
 
 describe("recordThreadOpen", () => {
-  it("decays the open count, merges quick reopens, and keeps the latest picked queries", () => {
+  it("decays the open count, advances openedAt without inflating score on quick reopens, and keeps picked queries", () => {
     const first = recordThreadOpen(null, NOW, "  Upl ");
     expect(first).toEqual({ openedAt: NOW, score: 1, picks: [{ query: "upl", at: NOW }] });
     const reopened = recordThreadOpen(first, NOW + 60_000, "uploadthing");
     expect(reopened).toEqual({
-      openedAt: NOW,
+      openedAt: NOW + 60_000,
+      scoredAt: NOW,
       score: 1,
       picks: [
         { query: "uploadthing", at: NOW + 60_000 },
         { query: "upl", at: NOW },
       ],
     });
+    // Regular reopens every 9 minutes keep advancing openedAt and still increment score once 10 minutes pass since scoredAt.
+    const atNineMin = recordThreadOpen(reopened, NOW + 9 * 60_000, undefined);
+    expect(atNineMin.openedAt).toBe(NOW + 9 * 60_000);
+    expect(atNineMin.scoredAt).toBe(NOW);
+    expect(atNineMin.score).toBe(1);
+    const atTenMin = recordThreadOpen(atNineMin, NOW + 10 * 60_000, undefined);
+    expect(atTenMin.openedAt).toBe(NOW + 10 * 60_000);
+    expect(atTenMin.scoredAt).toBeUndefined();
+    expect(atTenMin.score).toBeGreaterThan(1.9);
+
     const later = recordThreadOpen(reopened, NOW + SEARCH_RECENCY_HALF_LIFE_MS, "x".repeat(50));
     expect(later.score).toBe(1.5);
+    expect(later.scoredAt).toBeUndefined();
     expect(later.picks.map((pick) => pick.query)).toEqual(["x".repeat(32), "uploadthing", "upl"]);
     const repicked = recordThreadOpen(later, later.openedAt + DAY, "upl");
     expect(repicked.picks).toEqual([
       { query: "upl", at: later.openedAt + DAY },
       { query: "x".repeat(32), at: later.openedAt },
       { query: "uploadthing", at: NOW + 60_000 },
+    ]);
+  });
+
+  it("sorts recent threads descending by last access and keeps unopened background threads below them", () => {
+    const openedLatest = thread("Opened latest", {
+      activityAt: NOW - 5 * DAY,
+      userAuthoredAt: NOW - 5 * DAY,
+      opens: { openedAt: NOW - 1_000, score: 1, picks: [] },
+    });
+    const writtenRecently = thread("Written recently", {
+      activityAt: NOW - 2_000,
+      userAuthoredAt: NOW - 2_000,
+      opens: { openedAt: NOW - 10_000, score: 1, picks: [] },
+    });
+    const openedEarlier = thread("Opened earlier", {
+      activityAt: NOW - 10 * DAY,
+      userAuthoredAt: NOW - 10 * DAY,
+      opens: { openedAt: NOW - 5_000, score: 1, picks: [] },
+    });
+    const unopenedCron = thread("Unopened cron", {
+      activityAt: NOW,
+      userAuthoredAt: null,
+      opens: null,
+    });
+    const olderUnopened = thread("Older unopened", {
+      activityAt: NOW - DAY,
+      userAuthoredAt: null,
+      opens: null,
+    });
+    expect(threadLastAccessedAt(unopenedCron)).toBeNull();
+    expect(
+      [olderUnopened, openedEarlier, unopenedCron, writtenRecently, openedLatest]
+        .toSorted(compareThreadsByRecentAccess)
+        .map((item) => item.title),
+    ).toEqual([
+      "Opened latest",
+      "Written recently",
+      "Opened earlier",
+      "Unopened cron",
+      "Older unopened",
     ]);
   });
 

@@ -22,7 +22,13 @@ import {
   threadSearchMatchKey,
   threadSearchSubject,
 } from "@t3tools/client-runtime/state/thread-search";
-import { foldSearchQuery, rankSearchItems, scoreThreadSearch } from "@t3tools/shared/paletteSearch";
+import {
+  compareThreadsByRecentAccess,
+  foldSearchQuery,
+  rankSearchItems,
+  RECENT_THREAD_LIMIT,
+  scoreThreadSearch,
+} from "@t3tools/shared/paletteSearch";
 import {
   createInboxReturnTracker,
   isThreadWorking,
@@ -756,6 +762,29 @@ function sortSettledThreadsReusingLast(
   return lastSettledOutput;
 }
 
+export function hasRecentThreadsForEmptySearch(input: {
+  readonly threads: ReadonlyArray<EnvironmentThreadShell>;
+  readonly environmentId: EnvironmentId | null;
+  readonly projectRefs?: ReadonlyArray<{
+    readonly environmentId: EnvironmentId;
+    readonly projectId: ProjectId;
+  }> | null;
+  readonly selectedThreadKey?: string | null;
+}): boolean {
+  const projectKeys = input.projectRefs
+    ? new Set(input.projectRefs.map((ref) => `${ref.environmentId}:${ref.projectId}`))
+    : null;
+  return input.threads.some(
+    (thread) =>
+      thread.archivedAt === null &&
+      isListedThreadLineage(thread.lineage) &&
+      (input.environmentId === null || thread.environmentId === input.environmentId) &&
+      (projectKeys === null || projectKeys.has(`${thread.environmentId}:${thread.projectId}`)) &&
+      (input.selectedThreadKey == null ||
+        `${thread.environmentId}:${thread.id}` !== input.selectedThreadKey),
+  );
+}
+
 export function buildThreadListV2Items(input: {
   readonly pendingOrder?: PendingThreadOrder | null;
   readonly threads: ReadonlyArray<EnvironmentThreadShell>;
@@ -765,6 +794,7 @@ export function buildThreadListV2Items(input: {
     readonly projectId: ProjectId;
   }> | null;
   readonly searchQuery: string;
+  readonly searchActive?: boolean;
   readonly matchedThreadKeys?: ReadonlySet<string>;
   readonly settlementEnvironmentIds?: ReadonlySet<EnvironmentId>;
   readonly snoozeEnvironmentIds?: ReadonlySet<EnvironmentId>;
@@ -866,24 +896,47 @@ export function buildThreadListV2Items(input: {
     }
   }
 
-  if (rankedMatches !== null) {
+  const recentSearchResults =
+    rankedMatches === null && input.searchActive === true
+      ? listedThreads
+          .filter(
+            (thread) =>
+              input.selectedThreadKey == null ||
+              `${thread.environmentId}:${thread.id}` !== input.selectedThreadKey,
+          )
+          .sort((left, right) =>
+            compareThreadsByRecentAccess(
+              threadSearchSubject(left, null),
+              threadSearchSubject(right, null),
+            ),
+          )
+          .slice(0, RECENT_THREAD_LIMIT)
+      : null;
+
+  if (rankedMatches !== null || (recentSearchResults !== null && recentSearchResults.length > 0)) {
     // Searching lists every match by rank across shelves, as the palette and
     // the web sidebar do, then threads listed for their messages in the
-    // server's order. Each row keeps its shelf's look.
+    // server's order. An empty active search lists recent threads by last access
+    // when at least one other thread exists, otherwise falls back to the normal list.
     const slim = new Set([...snoozed, ...settled]);
     const snoozedThreads = new Set(snoozed);
     const pinnedThreads = new Set(pinned);
-    const threadByKey = new Map(
-      listedThreads.map((thread) => [
-        threadSearchMatchKey({ environmentId: thread.environmentId, threadId: thread.id }),
-        thread,
-      ]),
-    );
-    const contentOnly = [...(input.matchedThreadKeys ?? [])].flatMap((key) => {
-      const thread = contentOnlyThreadKeys.has(key) ? threadByKey.get(key) : undefined;
-      return thread ? [thread] : [];
-    });
-    const results = [...rankedMatches, ...contentOnly];
+    const results =
+      rankedMatches !== null
+        ? (() => {
+            const threadByKey = new Map(
+              listedThreads.map((thread) => [
+                threadSearchMatchKey({ environmentId: thread.environmentId, threadId: thread.id }),
+                thread,
+              ]),
+            );
+            const contentOnly = [...(input.matchedThreadKeys ?? [])].flatMap((key) => {
+              const thread = contentOnlyThreadKeys.has(key) ? threadByKey.get(key) : undefined;
+              return thread ? [thread] : [];
+            });
+            return [...rankedMatches, ...contentOnly];
+          })()
+        : recentSearchResults!;
     return {
       items: results.map((thread, index) => ({
         thread,

@@ -4,7 +4,7 @@ import { AsyncResult, Atom } from "effect/reactivity";
 
 import { parseThreadKey, threadKey } from "./entities.ts";
 import { type AtomCommand, runAtomCommand } from "./runtime.ts";
-import { claimThreadOpen } from "./threadSearch.ts";
+import { claimThreadOpen, releaseThreadOpen } from "./threadSearch.ts";
 import type { VisitThreadInput } from "../operations/commands.ts";
 
 // During an active turn the thread's updatedAt advances several times per
@@ -21,6 +21,7 @@ interface VisitedShell {
   readonly id: ThreadId;
   readonly updatedAt: string;
   readonly lastVisitedAt?: string | null | undefined;
+  readonly opens?: { readonly openedAt: number } | null | undefined;
   readonly latestRun: { readonly completedAt: string | null } | null;
   /**
    * When a scheduled wake the user is looking at took effect. A wake later
@@ -85,6 +86,7 @@ export function createThreadVisitTracker(options: ThreadVisitTrackerOptions) {
       get.addFinalizer(() => {
         active = false;
         clearTimer();
+        releaseThreadOpen(ref.environmentId, ref.threadId);
       });
 
       const accept = (visitedAt: string) => {
@@ -97,6 +99,12 @@ export function createThreadVisitTracker(options: ThreadVisitTrackerOptions) {
       const dispatch = (shell: VisitedShell, visitedAt: string, opened: boolean) => {
         clearTimer();
         retryPending = false;
+        const visitedAtMs = Date.parse(visitedAt);
+        const alreadySeenBefore =
+          shell.lastVisitedAt != null &&
+          !Number.isNaN(visitedAtMs) &&
+          Date.parse(shell.lastVisitedAt) >= visitedAtMs;
+        const openedAtBefore = shell.opens?.openedAt ?? null;
         lastDispatchedUpdatedAt = visitedAt;
         lastDispatchAt = Date.now();
         lastDispatchGeneration = registry.get(sessionGenerationAtom);
@@ -118,16 +126,24 @@ export function createThreadVisitTracker(options: ThreadVisitTrackerOptions) {
             accept(visitedAt);
             return;
           }
+          const currentShell = registry.get(options.threadShellAtom(ref));
+          const openPersisted =
+            !opened ||
+            (currentShell?.opens?.openedAt ?? null) !== openedAtBefore ||
+            (!alreadySeenBefore &&
+              lastAcceptedUpdatedAt !== null &&
+              Date.parse(lastAcceptedUpdatedAt) >= visitedAtMs);
           // Keep acceptance across a subsequent mark-unread, even if the ack was lost.
           if (
+            openPersisted &&
             lastAcceptedUpdatedAt !== null &&
-            Date.parse(lastAcceptedUpdatedAt) >= Date.parse(visitedAt)
+            Date.parse(lastAcceptedUpdatedAt) >= visitedAtMs
           )
             return;
           if (lastDispatchedUpdatedAt !== visitedAt) return;
           if (opened) openPending = true;
           retryPending = true;
-          onShell(registry.get(options.threadShellAtom(ref)));
+          onShell(currentShell);
         });
       };
 
@@ -149,12 +165,12 @@ export function createThreadVisitTracker(options: ThreadVisitTrackerOptions) {
         if (shell.lastVisitedAt) accept(shell.lastVisitedAt);
         if (
           retryPending &&
+          !openPending &&
           lastAcceptedUpdatedAt !== null &&
           lastDispatchedUpdatedAt !== null &&
           Date.parse(lastAcceptedUpdatedAt) >= Date.parse(lastDispatchedUpdatedAt)
         ) {
           retryPending = false;
-          openPending = false;
         }
         // A rejected visit waits for a new session, even if streaming changes the shell.
         if (retryPending && registry.get(sessionGenerationAtom) === lastDispatchGeneration) return;

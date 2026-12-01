@@ -313,3 +313,38 @@ it("retries rejected opens only once per connection generation", async () => {
   await vi.advanceTimersByTimeAsync(3 * VISIT_DISPATCH_THROTTLE_MS);
   expect(t.attempts).toHaveLength(2);
 });
+
+it("retries a failed open on an already-read thread after reconnect", async () => {
+  using t = setup("thread-already-read-retry", {
+    updatedAt: at(10),
+    lastVisitedAt: at(10),
+    latestRun: null,
+  });
+  t.setOnline(false);
+  t.mount();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(t.visits).toEqual([]);
+
+  t.setOnline(true);
+  t.reconnect();
+  await vi.advanceTimersByTimeAsync(VISIT_DISPATCH_THROTTLE_MS);
+  expect(t.visits).toEqual([{ threadId: t.ref.threadId, visitedAt: at(10), opened: true }]);
+});
+
+it("records a fresh open when leaving and returning to the same thread", () => {
+  using t = setup("thread-leave-return", {
+    updatedAt: at(10),
+    lastVisitedAt: at(10),
+    latestRun: null,
+  });
+  const unmount = t.mount();
+  expect(t.visits).toEqual([{ threadId: t.ref.threadId, visitedAt: at(10), opened: true }]);
+  unmount();
+
+  vi.advanceTimersByTime(5_000);
+  t.mount();
+  expect(t.visits).toEqual([
+    { threadId: t.ref.threadId, visitedAt: at(10), opened: true },
+    { threadId: t.ref.threadId, visitedAt: at(10), opened: true },
+  ]);
+});

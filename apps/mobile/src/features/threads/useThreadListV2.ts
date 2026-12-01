@@ -1,3 +1,7 @@
+import {
+  getLocalThreadOpensVersion,
+  subscribeLocalThreadOpens,
+} from "@t3tools/client-runtime/state/thread-search";
 import type { OlderSettledScope } from "@t3tools/client-runtime/state/threads";
 import type { EnvironmentId } from "@t3tools/contracts";
 import type { SnoozePresetSetting } from "@t3tools/contracts/settings";
@@ -12,6 +16,7 @@ import {
   buildThreadListV2Items,
   buildThreadListV2ListItems,
   getThreadListV2OrderedSection,
+  hasRecentThreadsForEmptySearch,
   resolveThreadListV2SnoozePresetsByEnvironment,
   threadListInboxReturns,
   threadListV2LayoutTime,
@@ -61,6 +66,10 @@ function observeInbox(
   return threadListInboxReturns.observe(threads);
 }
 
+function observeLocalThreadOpens<T>(threads: T, _opensVersion: number): T {
+  return threads;
+}
+
 /**
  * Shelf callbacks prevent compiler caching across the whole derivation, so each stage keeps
  * its own memo boundary to preserve the list's identity during unrelated navigation renders.
@@ -71,6 +80,7 @@ export function useThreadListV2(input: {
   readonly environmentId: EnvironmentId | null;
   readonly projectRefs: LayoutInput["projectRefs"];
   readonly searchQuery: string;
+  readonly searchActive?: boolean;
   /** Threads that match the search by content, keyed like `threadSearchMatchKey`. */
   readonly searchMatches: ReadonlyMap<string, unknown>;
   readonly settlementEnvironmentIds: ReadonlySet<EnvironmentId>;
@@ -98,6 +108,11 @@ export function useThreadListV2(input: {
     threadListInboxReturns.subscribe,
     threadListInboxReturns.getSnapshot,
   );
+  const localOpensVersion = useSyncExternalStore(
+    subscribeLocalThreadOpens,
+    getLocalThreadOpensVersion,
+  );
+  const recentOpensVersion = input.searchActive === true ? localOpensVersion : 0;
   const inbox = useMemo(
     () => observeInbox(workingShelfEnabled ? threads : null, inboxVersion),
     [threads, workingShelfEnabled, inboxVersion],
@@ -146,21 +161,34 @@ export function useThreadListV2(input: {
       }),
     [input.environmentId, input.projectRefs, input.settlementEnvironmentIds],
   );
+  const showingRecentSearch =
+    input.searchQuery.trim().length === 0 &&
+    input.searchActive === true &&
+    hasRecentThreadsForEmptySearch({
+      threads,
+      environmentId: input.environmentId,
+      projectRefs: input.projectRefs,
+      selectedThreadKey: input.selectedThreadKey,
+    });
   const olderSettledShelf = useOlderSettledShelf({
     scopes,
     expanded: input.settledShelfExpanded,
     // A search lists only matches, so the shelf would page forever; loaded pages stay.
-    visibleCount: input.searchQuery.trim().length === 0 ? input.settledLimit : 0,
+    visibleCount:
+      input.searchQuery.trim().length === 0 && !showingRecentSearch ? input.settledLimit : 0,
   });
   const { isListed, unloadedCount } = olderSettledShelf;
   const layout = useMemo(
     () =>
       buildThreadListV2Items({
         pendingOrder: input.pendingOrder,
-        threads: threads.filter((thread) => thread.archivedAt === null),
+        threads: observeLocalThreadOpens(threads, recentOpensVersion).filter(
+          (thread) => thread.archivedAt === null,
+        ),
         environmentId: input.environmentId,
         projectRefs: input.projectRefs,
         searchQuery: input.searchQuery,
+        searchActive: input.searchActive === true,
         matchedThreadKeys: new Set(input.searchMatches.keys()),
         settlementEnvironmentIds: input.settlementEnvironmentIds,
         snoozeEnvironmentIds: input.snoozeEnvironmentIds,
@@ -193,7 +221,9 @@ export function useThreadListV2(input: {
       input.environmentId,
       input.projectRefs,
       input.searchQuery,
+      input.searchActive,
       input.searchMatches,
+      recentOpensVersion,
       input.settlementEnvironmentIds,
       input.snoozeEnvironmentIds,
       input.queuedThreadKeys,

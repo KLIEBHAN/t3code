@@ -53,4 +53,14 @@ describe("filterCommandPaletteItems", () => {
     ]);
     expect(filterCommandPaletteItems(items, "> layout", ["siva:one"], NOW)).toEqual([]);
   });
+
+  it("shows recent threads ahead of actions on an empty query and actions only for >", () => {
+    expect(keys(filterCommandPaletteItems(items, "", [], NOW))).toEqual([
+      "siva:one",
+      "mac:one",
+      "new",
+      "settings",
+    ]);
+    expect(keys(filterCommandPaletteItems(items, ">", [], NOW))).toEqual(["new", "settings"]);
+  });
 });
