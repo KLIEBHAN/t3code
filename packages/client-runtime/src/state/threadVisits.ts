@@ -120,15 +120,20 @@ export function createThreadVisitTracker(options: ThreadVisitTrackerOptions) {
           lastAcceptedUpdatedAt !== null &&
           Date.parse(lastAcceptedUpdatedAt) >= targetVisitedAtMs);
 
-      const dispatch = (shell: VisitedShell, visitedAt: string, opened: boolean) => {
+      const dispatch = (
+        shell: VisitedShell,
+        visitedAt: string,
+        opened: boolean,
+        requestVisitedAt = visitedAt,
+      ) => {
         clearTimer();
         retryPending = false;
         if (opened) pendingOpenConfirmation = null;
         const visitedAtMs = Date.parse(visitedAt);
         const alreadySeenBefore =
-          shell.lastVisitedAt != null &&
           !Number.isNaN(visitedAtMs) &&
-          Date.parse(shell.lastVisitedAt) >= visitedAtMs;
+          ((lastAcceptedUpdatedAt !== null && Date.parse(lastAcceptedUpdatedAt) >= visitedAtMs) ||
+            (shell.lastVisitedAt != null && Date.parse(shell.lastVisitedAt) >= visitedAtMs));
         const openedAtBefore = shell.opens?.openedAt ?? null;
         lastDispatchedUpdatedAt = visitedAt;
         lastDispatchAt = Date.now();
@@ -140,7 +145,7 @@ export function createThreadVisitTracker(options: ThreadVisitTrackerOptions) {
             environmentId: shell.environmentId,
             input: {
               threadId: shell.id,
-              visitedAt,
+              visitedAt: requestVisitedAt,
               ...(opened ? { opened: true } : {}),
             },
           },
@@ -148,7 +153,7 @@ export function createThreadVisitTracker(options: ThreadVisitTrackerOptions) {
         ).then((result) => {
           if (!active) return;
           if (!AsyncResult.isFailure(result)) {
-            accept(visitedAt);
+            accept(requestVisitedAt);
             return;
           }
           const currentShell = registry.get(options.threadShellAtom(ref));
@@ -225,7 +230,19 @@ export function createThreadVisitTracker(options: ThreadVisitTrackerOptions) {
         if (openPending) {
           openPending = false;
           pendingOpenConfirmation = null;
-          dispatch(shell, visitedAt, true);
+          const acceptedWatermark =
+            lastAcceptedUpdatedAt !== null && Date.parse(lastAcceptedUpdatedAt) >= updatedAtMs
+              ? lastAcceptedUpdatedAt
+              : null;
+          // Retry an open without replaying an accepted watermark over a subsequent mark-unread.
+          dispatch(
+            shell,
+            acceptedWatermark ?? visitedAt,
+            true,
+            acceptedWatermark !== null && shell.lastVisitedAt != null
+              ? shell.lastVisitedAt
+              : visitedAt,
+          );
           return;
         }
         const lastVisitedAtMs = shell.lastVisitedAt ? Date.parse(shell.lastVisitedAt) : NaN;
