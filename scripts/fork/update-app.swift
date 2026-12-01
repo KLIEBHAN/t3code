@@ -153,9 +153,30 @@ final class UpdateModel {
     failure = ""
     started = Date()
     now = started
-    steps = Self.plannedSteps(buildHost: config.buildHost)
-    steps[0].state = .active
-    steps[0].started = started
+    if restart {
+      // A build is already staged; resume directly at the install step while
+      // keeping the earlier steps from the check that offered this restart.
+      for index in steps.indices {
+        if steps[index].id < 4 {
+          if steps[index].state == .pending || steps[index].state == .active
+            || steps[index].state == .failed
+          {
+            steps[index].state = .skipped
+            steps[index].detail = ""
+          }
+        } else if steps[index].id == 4 {
+          steps[index].state = .active
+          steps[index].started = started
+          steps[index].duration = nil
+          steps[index].detail = ""
+        }
+      }
+    } else {
+      offered = ""
+      steps = Self.plannedSteps(buildHost: config.buildHost)
+      steps[0].state = .active
+      steps[0].started = started
+    }
     let files = FileManager.default
     // Runs this app stopped watching wrote to files nobody reads any more; they
     // report through banners and the log.
@@ -446,7 +467,9 @@ struct UpdateView: View {
 
   private var versions: some View {
     let from = VersionLabel(model.installed)
-    let showsNew = !model.offered.isEmpty && (model.phase == .waiting || model.phase == .installed)
+    let showsNew =
+      !model.offered.isEmpty
+      && (model.phase == .running || model.phase == .waiting || model.phase == .installed)
     let to = VersionLabel(model.offered)
     return HStack(spacing: 8) {
       from.text

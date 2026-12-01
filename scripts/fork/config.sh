@@ -66,7 +66,18 @@ fork_app_running() {
 # The running app's main processes, one PID per line: those launchd started.
 # An app started twice, each time with another T3 home, gives two.
 fork_app_pids() {
-  ps -axo pid=,ppid=,comm= | awk -v exe="$FORK_APP_PATH/Contents/MacOS/" '$2 == 1 && index($0, exe) { print $1 }'
+  local pid env
+  while IFS= read -r pid; do
+    [ -n "$pid" ] || continue
+    env="$(ps eww -o command= -p "$pid" 2>/dev/null || true)"
+    [ -n "$env" ] || continue
+    # Detached Node helpers (such as the agent-device daemon) execute the app binary
+    # with a non-empty ELECTRON_RUN_AS_NODE (including 0) and get reparented to PID 1.
+    if [[ " $env " =~ [[:space:]]ELECTRON_RUN_AS_NODE=[^[:space:]] ]]; then
+      continue
+    fi
+    printf '%s\n' "$pid"
+  done < <(ps -axo pid=,ppid=,comm= | awk -v exe="$FORK_APP_PATH/Contents/MacOS/" '$2 == 1 && index($0, exe) { print $1 }')
 }
 
 # The T3 home a running app process was started with; ~/.t3 unless its

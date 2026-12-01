@@ -10,6 +10,7 @@ const CONFIG_SH = NodePath.join(REPO_ROOT, "scripts/fork/config.sh");
 const BUILD_IOS_SH = NodePath.join(REPO_ROOT, "scripts/fork/build-ios.sh");
 const UPDATE_IOS_SH = NodePath.join(REPO_ROOT, "scripts/fork/update-ios.sh");
 const UPDATE_SH = NodePath.join(REPO_ROOT, "scripts/fork/update.sh");
+const MANUAL_UPDATE_SH = NodePath.join(REPO_ROOT, "scripts/fork/manual-update.sh");
 const SYNC_UPSTREAM_SH = NodePath.join(REPO_ROOT, "scripts/fork/sync-upstream.sh");
 const FIXED_NOW = 1_800_000_000;
 
@@ -31,6 +32,24 @@ afterEach(() => {
     NodeFS.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+function writeFakeMacAppBundle(bundlePath: string, commit: string, version: string) {
+  NodeFS.mkdirSync(NodePath.join(bundlePath, "Contents"), { recursive: true });
+  NodeFS.writeFileSync(
+    NodePath.join(bundlePath, "Contents/Info.plist"),
+    `<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>CFBundleShortVersionString</key>
+  <string>${version}</string>
+  <key>T3ForkCommit</key>
+  <string>${commit}</string>
+</dict>
+</plist>
+`,
+  );
+}
 
 function writeExecutable(path: string, content: string) {
   NodeFS.writeFileSync(path, content, "utf8");
@@ -1551,5 +1570,455 @@ fi
     expect(
       readLines(fixture.pushLog).filter((line) => line.includes("--event fehler")),
     ).toHaveLength(1);
+  });
+
+  it("excludes detached ELECTRON_RUN_AS_NODE helpers from fork_app_pids while preserving real multi-instance detection", () => {
+    const fixture = createFixture({ realUpdateScript: true });
+    const appPath = NodePath.join(fixture.root, "installed/T3 Code (Fork).app");
+    const exe = `${appPath}/Contents/MacOS/T3 Code (Nightly)`;
+
+    writeExecutable(
+      NodePath.join(fixture.binDir, "ps"),
+      `#!/usr/bin/env bash
+if [ "$1" = "-axo" ] && [ "$2" = "pid=,ppid=,comm=" ]; then
+  printf '101 1 %s\\n' "${exe}"
+  printf '102 1 %s\\n' "${exe}"
+  printf '103 101 %s\\n' "${exe}"
+  printf '104 1 %s\\n' "${exe}"
+  printf '105 1 %s\\n' "${exe}"
+  printf '106 1 %s\\n' "${exe}"
+  exit 0
+fi
+if [ "$1" = "eww" ] && [ "$2" = "-o" ] && [ "$3" = "command=" ] && [ "$4" = "-p" ]; then
+  case "$5" in
+    101) printf '%s USER=fabi T3CODE_HOME=/Users/fabi/.t3\\n' "${exe}" ;;
+    102) printf '%s /Users/fabi/.t3/tools/agent-device/daemon.js ELECTRON_RUN_AS_NODE=1\\n' "${exe}" ;;
+    104)
+      if [ "\${TEST_SECOND_GUI:-0}" = "1" ]; then
+        printf '%s ELECTRON_RUN_AS_NODE= T3CODE_HOME=/Users/fabi/.t3-alt\\n' "${exe}"
+      else
+        printf '%s /Users/fabi/.t3/bin/t3 ELECTRON_RUN_AS_NODE=0\\n' "${exe}"
+      fi
+      ;;
+    105) exit 1 ;;
+    106) printf '%s /Users/fabi/.t3/bin/t3 ELECTRON_RUN_AS_NODE=true\\n' "${exe}" ;;
+  esac
+  exit 0
+fi
+exec /bin/ps "$@"
+`,
+    );
+
+    const single = NodeChildProcess.execFileSync(
+      "/bin/bash",
+      ["-euo", "pipefail", "-c", ". scripts/fork/config.sh; fork_app_pids"],
+      {
+        cwd: fixture.repo,
+        env: {
+          ...process.env,
+          PATH: `${fixture.binDir}:/usr/bin:/bin:/usr/sbin:/sbin`,
+          VP_ENV: NodePath.join(fixture.root, "vp-env.sh"),
+          FORK_STATE_DIR: fixture.stateDir,
+          FORK_APP_PATH: appPath,
+          TEST_SECOND_GUI: "0",
+        },
+        encoding: "utf8",
+      },
+    )
+      .trim()
+      .split("\n")
+      .filter(Boolean);
+    expect(single).toEqual(["101"]);
+
+    const multi = NodeChildProcess.execFileSync(
+      "/bin/bash",
+      ["-euo", "pipefail", "-c", ". scripts/fork/config.sh; fork_app_pids"],
+      {
+        cwd: fixture.repo,
+        env: {
+          ...process.env,
+          PATH: `${fixture.binDir}:/usr/bin:/bin:/usr/sbin:/sbin`,
+          VP_ENV: NodePath.join(fixture.root, "vp-env.sh"),
+          FORK_STATE_DIR: fixture.stateDir,
+          FORK_APP_PATH: appPath,
+          TEST_SECOND_GUI: "1",
+        },
+        encoding: "utf8",
+      },
+    )
+      .trim()
+      .split("\n")
+      .filter(Boolean);
+    expect(multi).toEqual(["101", "104"]);
+  });
+
+  it("restarts and installs a staged build directly via manual-update.sh --restart without re-syncing or re-fetching", () => {
+    const fixture = createFixture({ realUpdateScript: true });
+    writeExecutable(
+      NodePath.join(fixture.repo, "scripts/fork/manual-update.sh"),
+      NodeFS.readFileSync(MANUAL_UPDATE_SH, "utf8"),
+    );
+
+    const appPath = NodePath.join(fixture.root, "installed/T3 Code (Fork).app");
+    const stagedPath = NodePath.join(fixture.stateDir, "staged/T3 Code (Fork).app");
+    const exe = `${appPath}/Contents/MacOS/T3 Code (Nightly)`;
+    const appHome = NodePath.join(fixture.root, "t3-home");
+    const syncLog = NodePath.join(fixture.root, "sync.log");
+    const fetchLog = NodePath.join(fixture.root, "fetch.log");
+    const relaunchLog = NodePath.join(fixture.root, "relaunch.log");
+    const restartProgressLog = NodePath.join(fixture.root, "restart-progress.log");
+
+    const headCommit = NodeChildProcess.execFileSync("git", ["rev-parse", "HEAD"], {
+      cwd: fixture.repo,
+      encoding: "utf8",
+    }).trim();
+    writeFakeMacAppBundle(
+      appPath,
+      "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "0.1.14-nightly.20261130.5492",
+    );
+    writeFakeMacAppBundle(stagedPath, headCommit, "0.1.14-nightly.20261201.5564");
+
+    writeExecutable(
+      NodePath.join(fixture.repo, "scripts/fork/sync-upstream.sh"),
+      `#!/usr/bin/env bash
+echo "sync" >> "${syncLog}"
+exit 0
+`,
+    );
+    writeExecutable(
+      NodePath.join(fixture.repo, "scripts/fork/fetch-app.sh"),
+      `#!/usr/bin/env bash
+echo "fetch $*" >> "${fetchLog}"
+exit 1
+`,
+    );
+    writeExecutable(
+      NodePath.join(fixture.binDir, "sqlite3"),
+      `#!/usr/bin/env bash
+echo "2"
+`,
+    );
+    writeExecutable(
+      NodePath.join(fixture.binDir, "env"),
+      `#!/usr/bin/env bash
+if [[ " $* " == *" open -g -a "* ]]; then
+  echo "$*" >> "${relaunchLog}"
+  exit 0
+fi
+exec /usr/bin/env "$@"
+`,
+    );
+
+    // Spawn via a short-lived shell so launchd reaps the process immediately on SIGTERM (no zombie during execFileSync).
+    const appPid = NodeChildProcess.execFileSync(
+      "/bin/sh",
+      ["-c", "/bin/sleep 60 </dev/null >/dev/null 2>&1 & echo $!"],
+      { encoding: "utf8" },
+    ).trim();
+    try {
+      expect(Number(appPid)).toBeGreaterThan(0);
+
+      writeExecutable(
+        NodePath.join(fixture.binDir, "ps"),
+        `#!/usr/bin/env bash
+if [ -f "${fixture.stateDir}/manual-progress.restart-1" ]; then
+  cat "${fixture.stateDir}/manual-progress.restart-1" >> "${restartProgressLog}"
+fi
+if [ "$1" = "-axo" ] && [ "$2" = "comm=" ]; then
+  if kill -0 ${appPid} 2>/dev/null; then
+    printf '%s\\n' "${exe}"
+    printf '%s\\n' "${exe}"
+  fi
+  exit 0
+fi
+if [ "$1" = "-axo" ] && [ "$2" = "pid=,ppid=,comm=" ]; then
+  if kill -0 ${appPid} 2>/dev/null; then
+    printf '%s 1 %s\\n' "${appPid}" "${exe}"
+    printf '999999 1 %s\\n' "${exe}"
+  fi
+  exit 0
+fi
+if [ "$1" = "eww" ] && [ "$2" = "-o" ] && [ "$3" = "command=" ] && [ "$4" = "-p" ]; then
+  case "$5" in
+    ${appPid}) printf '%s T3CODE_HOME=%s USER=fabi\\n' "${exe}" "${appHome}" ;;
+    999999) printf '%s agent-device/daemon.js ELECTRON_RUN_AS_NODE=1\\n' "${exe}" ;;
+  esac
+  exit 0
+fi
+exec /bin/ps "$@"
+`,
+      );
+
+      // 1. Initial check reports waiting with the real active run count (2) despite the detached helper.
+      const checkRun = runForkScript(fixture, "scripts/fork/manual-update.sh", [], {
+        MANUAL_RUN_ID: "check-1",
+      });
+      expect(checkRun.exitCode).toBe(0);
+      expect(readLines(syncLog)).toEqual(["sync"]);
+      expect(checkRun.output.trim()).toContain(
+        "status=waiting version=0.1.14-nightly.20261201.5564 current=0.1.14-nightly.20261130.5492 runs=2",
+      );
+
+      // 2. Clicking "Jetzt neu starten" runs manual-update.sh --restart -> update.sh --install-only --restart:
+      //    no second sync/build, stops the single GUI PID, installs staged app, and relaunches on its T3CODE_HOME.
+      const restartRun = runForkScript(fixture, "scripts/fork/manual-update.sh", ["--restart"], {
+        MANUAL_RUN_ID: "restart-1",
+      });
+      expect(restartRun.exitCode).toBe(0);
+      expect(readLines(syncLog)).toEqual(["sync"]);
+      expect(readLines(fixture.buildLog)).toEqual([]);
+      expect(restartRun.output.trim()).toContain(
+        "status=installed version=0.1.14-nightly.20261201.5564 current=0.1.14-nightly.20261130.5492",
+      );
+      expect(NodeFS.existsSync(stagedPath)).toBe(false);
+      expect(readLines(relaunchLog)).toHaveLength(1);
+      expect(readLines(relaunchLog)[0]).toContain(`T3CODE_HOME=${appHome}`);
+      expect(readLines(relaunchLog)[0]).toContain(`open -g -a ${appPath}`);
+
+      // Verify update.log recorded the restart without a second daily sync line.
+      const updateLog = NodeFS.readFileSync(
+        NodePath.join(fixture.stateDir, "logs/update.log"),
+        "utf8",
+      );
+      const afterRestartMarker = updateLog.split("update: manual run (--restart)")[1] ?? "";
+      expect(afterRestartMarker).not.toContain("update: daily sync and build");
+      expect(afterRestartMarker).toContain(`update: restarting T3 Code (Fork) on ${appHome}`);
+      expect(afterRestartMarker).toContain("update: installed 0.1.14-nightly.20261201.5564");
+
+      // 3. On a fetching Mac (FORK_BUILD_HOST set), --install-only --restart skips both move-scripts SSH and fetch-app.sh.
+      writeFakeMacAppBundle(
+        stagedPath,
+        "cccccccccccccccccccccccccccccccccccccccc",
+        "0.1.14-nightly.20261202.5600",
+      );
+      const fetchHostRestart = runForkScript(
+        fixture,
+        "scripts/fork/manual-update.sh",
+        ["--restart"],
+        {
+          MANUAL_RUN_ID: "fetch-restart-1",
+          FORK_BUILD_HOST: "mac-mini",
+        },
+      );
+      expect(fetchHostRestart.exitCode).toBe(0);
+      expect(readLines(fetchLog)).toEqual([]);
+      expect(fetchHostRestart.output.trim()).toContain(
+        "status=installed version=0.1.14-nightly.20261202.5600 current=0.1.14-nightly.20261201.5564",
+      );
+      const observedRestartProgress = readLines(restartProgressLog);
+      expect(observedRestartProgress.length).toBeGreaterThan(0);
+      expect(observedRestartProgress.every((line) => line.startsWith("4|"))).toBe(true);
+    } finally {
+      try {
+        process.kill(Number(appPid), "SIGKILL");
+      } catch {
+        // already exited on SIGTERM
+      }
+    }
+  });
+
+  it("fails explicitly on --restart when restart cannot proceed and relaunches if Electron exited while a helper lingered", () => {
+    const fixture = createFixture({ realUpdateScript: true });
+    writeExecutable(
+      NodePath.join(fixture.repo, "scripts/fork/manual-update.sh"),
+      NodeFS.readFileSync(MANUAL_UPDATE_SH, "utf8"),
+    );
+
+    const appPath = NodePath.join(fixture.root, "installed/T3 Code (Fork).app");
+    const stagedPath = NodePath.join(fixture.stateDir, "staged/T3 Code (Fork).app");
+    const exe = `${appPath}/Contents/MacOS/T3 Code (Nightly)`;
+    const relaunchLog = NodePath.join(fixture.root, "relaunch.log");
+
+    const headCommit = NodeChildProcess.execFileSync("git", ["rev-parse", "HEAD"], {
+      cwd: fixture.repo,
+      encoding: "utf8",
+    }).trim();
+    writeFakeMacAppBundle(
+      appPath,
+      "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "0.1.14-nightly.20261130.5492",
+    );
+    writeFakeMacAppBundle(stagedPath, headCommit, "0.1.14-nightly.20261201.5564");
+
+    writeExecutable(NodePath.join(fixture.binDir, "sleep"), "#!/usr/bin/env bash\nexit 0\n");
+    writeExecutable(
+      NodePath.join(fixture.binDir, "env"),
+      `#!/usr/bin/env bash
+if [[ " $* " == *" open -g -a "* ]]; then
+  echo "$*" >> "${relaunchLog}"
+  exit 0
+fi
+exec /usr/bin/env "$@"
+`,
+    );
+
+    // Case A: Two genuine GUI instances running -> manual-update.sh --restart reports failed instead of looping waiting.
+    writeExecutable(
+      NodePath.join(fixture.binDir, "ps"),
+      `#!/usr/bin/env bash
+if [ "$1" = "-axo" ] && [ "$2" = "comm=" ]; then
+  printf '%s\\n%s\\n' "${exe}" "${exe}"
+  exit 0
+fi
+if [ "$1" = "-axo" ] && [ "$2" = "pid=,ppid=,comm=" ]; then
+  printf '201 1 %s\\n202 1 %s\\n' "${exe}" "${exe}"
+  exit 0
+fi
+if [ "$1" = "eww" ] && [ "$2" = "-o" ] && [ "$3" = "command=" ] && [ "$4" = "-p" ]; then
+  printf '%s USER=fabi\\n' "${exe}"
+  exit 0
+fi
+exec /bin/ps "$@"
+`,
+    );
+    const multiRun = runForkScript(fixture, "scripts/fork/manual-update.sh", ["--restart"], {
+      MANUAL_RUN_ID: "multi-1",
+    });
+    expect(multiRun.exitCode).toBe(0);
+    expect(multiRun.output.trim()).toContain("status=failed");
+    const logAfterMulti = NodeFS.readFileSync(
+      NodePath.join(fixture.stateDir, "logs/update.log"),
+      "utf8",
+    );
+    expect(logAfterMulti).toContain(
+      "could not restart T3 Code (Fork): 2 app instances are running",
+    );
+
+    // Case B: Electron exits on SIGTERM, but a lingering helper still keeps fork_app_running true ->
+    // fails cleanly AND relaunches Electron so the user's app is not left closed.
+    const appPid = NodeChildProcess.execFileSync(
+      "/bin/sh",
+      ["-c", "/bin/sleep 60 </dev/null >/dev/null 2>&1 & echo $!"],
+      { encoding: "utf8" },
+    ).trim();
+    try {
+      expect(Number(appPid)).toBeGreaterThan(0);
+      writeExecutable(
+        NodePath.join(fixture.binDir, "ps"),
+        `#!/usr/bin/env bash
+if [ "$1" = "-axo" ] && [ "$2" = "comm=" ]; then
+  printf '%s\\n' "${exe}"
+  exit 0
+fi
+if [ "$1" = "-axo" ] && [ "$2" = "pid=,ppid=,comm=" ]; then
+  if kill -0 ${appPid} 2>/dev/null; then
+    printf '%s 1 %s\\n' "${appPid}" "${exe}"
+  fi
+  printf '888888 1 %s\\n' "${exe}"
+  exit 0
+fi
+if [ "$1" = "eww" ] && [ "$2" = "-o" ] && [ "$3" = "command=" ] && [ "$4" = "-p" ]; then
+  case "$5" in
+    ${appPid}) printf '%s USER=fabi\\n' "${exe}" ;;
+    888888) printf '%s helper.js ELECTRON_RUN_AS_NODE=1\\n' "${exe}" ;;
+  esac
+  exit 0
+fi
+exec /bin/ps "$@"
+`,
+      );
+      const lingerRun = runForkScript(fixture, "scripts/fork/update.sh", [
+        "--install-only",
+        "--restart",
+      ]);
+      expect(lingerRun.exitCode).toBe(1);
+      expect(lingerRun.output).toContain(
+        "could not install T3 Code (Fork): another process still uses the app bundle",
+      );
+      expect(readLines(relaunchLog)).toHaveLength(1);
+
+      // Case C: Helper exits right after stop_app's 60th check (before the install check) ->
+      // update installs cleanly with exit 0 and relaunches instead of reporting failure.
+      const latePid = NodeChildProcess.execFileSync(
+        "/bin/sh",
+        ["-c", "/bin/sleep 60 </dev/null >/dev/null 2>&1 & echo $!"],
+        { encoding: "utf8" },
+      ).trim();
+      const pollCountFile = NodePath.join(fixture.root, "poll-count");
+      try {
+        expect(Number(latePid)).toBeGreaterThan(0);
+        writeExecutable(
+          NodePath.join(fixture.binDir, "ps"),
+          `#!/usr/bin/env bash
+if [ "$1" = "-axo" ] && [ "$2" = "comm=" ]; then
+  n=$(($(cat "${pollCountFile}" 2>/dev/null || echo 0) + 1))
+  echo "$n" >"${pollCountFile}"
+  # Stay running through stop_app's 60 polls (2 attempts x 30), then exit before the install check.
+  if [ "$n" -le 60 ]; then
+    printf '%s\\n' "${exe}"
+  fi
+  exit 0
+fi
+if [ "$1" = "-axo" ] && [ "$2" = "pid=,ppid=,comm=" ]; then
+  if kill -0 ${latePid} 2>/dev/null; then
+    printf '%s 1 %s\\n' "${latePid}" "${exe}"
+  fi
+  exit 0
+fi
+if [ "$1" = "eww" ] && [ "$2" = "-o" ] && [ "$3" = "command=" ] && [ "$4" = "-p" ]; then
+  printf '%s USER=fabi\\n' "${exe}"
+  exit 0
+fi
+exec /bin/ps "$@"
+`,
+        );
+        const lateInstallRun = runForkScript(
+          fixture,
+          "scripts/fork/manual-update.sh",
+          ["--restart"],
+          { MANUAL_RUN_ID: "late-exit-1" },
+        );
+        expect(lateInstallRun.exitCode).toBe(0);
+        expect(lateInstallRun.output.trim()).toContain(
+          "status=installed version=0.1.14-nightly.20261201.5564 current=0.1.14-nightly.20261130.5492",
+        );
+        expect(NodeFS.existsSync(stagedPath)).toBe(false);
+        expect(readLines(relaunchLog)).toHaveLength(2);
+      } finally {
+        try {
+          process.kill(Number(latePid), "SIGKILL");
+        } catch {
+          // already exited on SIGTERM
+        }
+      }
+
+      // Case D: App exits right after the pre-copy check (skipped ditto) ->
+      // update must not attempt to swap a missing $incoming directory.
+      writeFakeMacAppBundle(
+        stagedPath,
+        "dddddddddddddddddddddddddddddddddddddddd",
+        "0.1.14-nightly.20261202.5601",
+      );
+      const betweenChecksPollFile = NodePath.join(fixture.root, "between-checks-poll");
+      writeExecutable(
+        NodePath.join(fixture.binDir, "ps"),
+        `#!/usr/bin/env bash
+if [ "$1" = "-axo" ] && [ "$2" = "comm=" ]; then
+  n=$(($(cat "${betweenChecksPollFile}" 2>/dev/null || echo 0) + 1))
+  echo "$n" >"${betweenChecksPollFile}"
+  if [ "$n" -eq 1 ]; then
+    printf '%s\\n' "${exe}"
+  fi
+  exit 0
+fi
+if [ "$1" = "-axo" ] && [ "$2" = "pid=,ppid=,comm=" ]; then
+  exit 0
+fi
+exec /bin/ps "$@"
+`,
+      );
+      const betweenChecksRun = runForkScript(fixture, "scripts/fork/update.sh", ["--install-only"]);
+      expect(betweenChecksRun.exitCode).toBe(0);
+      expect(betweenChecksRun.output).not.toContain("could not move the new build into place");
+      expect(NodeFS.existsSync(appPath)).toBe(true);
+      expect(NodeFS.existsSync(stagedPath)).toBe(true);
+    } finally {
+      try {
+        process.kill(Number(appPid), "SIGKILL");
+      } catch {
+        // already exited on SIGTERM
+      }
+    }
   });
 });
