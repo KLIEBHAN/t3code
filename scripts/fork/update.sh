@@ -373,11 +373,14 @@ if [ -n "$staged" ] && [ "$staged" != "$(fork_app_commit "$FORK_APP_PATH")" ]; t
   rm -rf "$incoming" "$previous"
   # Copy next to the target first, so the swap itself is two renames. The check
   # comes after the copy: an app started during the copy keeps its bundle.
+  copied=0
   if ! fork_app_running; then
     echo "update: installing ${staged:0:10}"
     ditto "$FORK_STAGED_APP" "$incoming"
+    copied=1
+    restart_error=""
   fi
-  if fork_app_running; then
+  if [ "$copied" = 0 ] || fork_app_running; then
     rm -rf "$incoming"
     if [ "$stop_attempted" = 1 ]; then
       if kill -0 "$pids" 2>/dev/null; then

@@ -1982,6 +1982,37 @@ exec /bin/ps "$@"
           // already exited on SIGTERM
         }
       }
+
+      // Case D: App exits right after the pre-copy check (skipped ditto) ->
+      // update must not attempt to swap a missing $incoming directory.
+      writeFakeMacAppBundle(
+        stagedPath,
+        "dddddddddddddddddddddddddddddddddddddddd",
+        "0.1.14-nightly.20261202.5601",
+      );
+      const betweenChecksPollFile = NodePath.join(fixture.root, "between-checks-poll");
+      writeExecutable(
+        NodePath.join(fixture.binDir, "ps"),
+        `#!/usr/bin/env bash
+if [ "$1" = "-axo" ] && [ "$2" = "comm=" ]; then
+  n=$(($(cat "${betweenChecksPollFile}" 2>/dev/null || echo 0) + 1))
+  echo "$n" >"${betweenChecksPollFile}"
+  if [ "$n" -eq 1 ]; then
+    printf '%s\\n' "${exe}"
+  fi
+  exit 0
+fi
+if [ "$1" = "-axo" ] && [ "$2" = "pid=,ppid=,comm=" ]; then
+  exit 0
+fi
+exec /bin/ps "$@"
+`,
+      );
+      const betweenChecksRun = runForkScript(fixture, "scripts/fork/update.sh", ["--install-only"]);
+      expect(betweenChecksRun.exitCode).toBe(0);
+      expect(betweenChecksRun.output).not.toContain("could not move the new build into place");
+      expect(NodeFS.existsSync(appPath)).toBe(true);
+      expect(NodeFS.existsSync(stagedPath)).toBe(true);
     } finally {
       try {
         process.kill(Number(appPid), "SIGKILL");
