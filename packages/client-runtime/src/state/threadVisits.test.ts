@@ -17,6 +17,7 @@ interface Shell {
   readonly lastVisitedAt?: string | null;
   readonly latestRun: { readonly completedAt: string | null } | null;
   readonly wokeAt?: string | null;
+  readonly opens?: { readonly openedAt: number } | null;
 }
 
 function at(seconds: number) {
@@ -347,4 +348,25 @@ it("records a fresh open when leaving and returning to the same thread", () => {
     { threadId: t.ref.threadId, visitedAt: at(10), opened: true },
     { threadId: t.ref.threadId, visitedAt: at(10), opened: true },
   ]);
+});
+
+it("does not re-send opened after a lost ack once a later shell echo confirms the open", async () => {
+  using t = setup("thread-confirmed-open-echo", {
+    updatedAt: at(10),
+    lastVisitedAt: at(10),
+    latestRun: null,
+    opens: { openedAt: 100 },
+  });
+  const failAck = t.deferNextVisit();
+  t.mount();
+  expect(t.attempts).toEqual([{ threadId: t.ref.threadId, visitedAt: at(10), opened: true }]);
+
+  failAck();
+  await vi.advanceTimersByTimeAsync(0);
+
+  // Server committed the open before the ack failed and later echoes the updated opens timestamp.
+  t.update({ opens: { openedAt: 200 } });
+  t.reconnect();
+  await vi.advanceTimersByTimeAsync(VISIT_DISPATCH_THROTTLE_MS);
+  expect(t.attempts).toHaveLength(1);
 });

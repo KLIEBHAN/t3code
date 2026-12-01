@@ -73,6 +73,10 @@ export function createThreadVisitTracker(options: ThreadVisitTrackerOptions) {
       let lastDispatchedUpdatedAt: string | null = null;
       let lastAcceptedUpdatedAt: string | null = null;
       let retryPending = false;
+      let pendingOpenConfirmation: {
+        readonly openedAtBefore: number | null;
+        readonly alreadySeenBefore: boolean;
+      } | null = null;
       const sessionGenerationAtom = options.sessionGenerationAtom(ref.environmentId);
       let lastDispatchGeneration = registry.get(sessionGenerationAtom);
       let active = true;
@@ -96,9 +100,23 @@ export function createThreadVisitTracker(options: ThreadVisitTrackerOptions) {
           lastAcceptedUpdatedAt = visitedAt;
       };
 
+      const openConfirmedByShell = (
+        currentShell: VisitedShell | null,
+        baseline: {
+          readonly openedAtBefore: number | null;
+          readonly alreadySeenBefore: boolean;
+        },
+        targetVisitedAtMs: number,
+      ) =>
+        (currentShell?.opens?.openedAt ?? null) !== baseline.openedAtBefore ||
+        (!baseline.alreadySeenBefore &&
+          lastAcceptedUpdatedAt !== null &&
+          Date.parse(lastAcceptedUpdatedAt) >= targetVisitedAtMs);
+
       const dispatch = (shell: VisitedShell, visitedAt: string, opened: boolean) => {
         clearTimer();
         retryPending = false;
+        if (opened) pendingOpenConfirmation = null;
         const visitedAtMs = Date.parse(visitedAt);
         const alreadySeenBefore =
           shell.lastVisitedAt != null &&
@@ -127,12 +145,9 @@ export function createThreadVisitTracker(options: ThreadVisitTrackerOptions) {
             return;
           }
           const currentShell = registry.get(options.threadShellAtom(ref));
+          const baseline = { openedAtBefore, alreadySeenBefore };
           const openPersisted =
-            !opened ||
-            (currentShell?.opens?.openedAt ?? null) !== openedAtBefore ||
-            (!alreadySeenBefore &&
-              lastAcceptedUpdatedAt !== null &&
-              Date.parse(lastAcceptedUpdatedAt) >= visitedAtMs);
+            !opened || openConfirmedByShell(currentShell, baseline, visitedAtMs);
           // Keep acceptance across a subsequent mark-unread, even if the ack was lost.
           if (
             openPersisted &&
@@ -141,7 +156,10 @@ export function createThreadVisitTracker(options: ThreadVisitTrackerOptions) {
           )
             return;
           if (lastDispatchedUpdatedAt !== visitedAt) return;
-          if (opened) openPending = true;
+          if (opened) {
+            openPending = true;
+            pendingOpenConfirmation = baseline;
+          }
           retryPending = true;
           onShell(currentShell);
         });
@@ -165,12 +183,20 @@ export function createThreadVisitTracker(options: ThreadVisitTrackerOptions) {
         if (shell.lastVisitedAt) accept(shell.lastVisitedAt);
         if (
           retryPending &&
-          !openPending &&
           lastAcceptedUpdatedAt !== null &&
           lastDispatchedUpdatedAt !== null &&
           Date.parse(lastAcceptedUpdatedAt) >= Date.parse(lastDispatchedUpdatedAt)
         ) {
-          retryPending = false;
+          const dispatchedAtMs = Date.parse(lastDispatchedUpdatedAt);
+          if (
+            !openPending ||
+            (pendingOpenConfirmation !== null &&
+              openConfirmedByShell(shell, pendingOpenConfirmation, dispatchedAtMs))
+          ) {
+            openPending = false;
+            pendingOpenConfirmation = null;
+            retryPending = false;
+          }
         }
         // A rejected visit waits for a new session, even if streaming changes the shell.
         if (retryPending && registry.get(sessionGenerationAtom) === lastDispatchGeneration) return;
@@ -186,6 +212,7 @@ export function createThreadVisitTracker(options: ThreadVisitTrackerOptions) {
         // the shell arrives, so it still counts toward search ranking.
         if (openPending) {
           openPending = false;
+          pendingOpenConfirmation = null;
           dispatch(shell, visitedAt, true);
           return;
         }

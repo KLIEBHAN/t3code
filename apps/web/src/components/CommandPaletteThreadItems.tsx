@@ -112,8 +112,8 @@ function useConnectedThreadSearch(query: string) {
 
 type PaletteActiveThread = { readonly environmentId: EnvironmentId; readonly id: ThreadId };
 
-function withLocalOpensVersion<T>(value: T, _version: number): T {
-  return value;
+function withLocalOpensVersion<T>(value: ReadonlyArray<T>, _version: number): ReadonlyArray<T> {
+  return value.slice();
 }
 
 /**
