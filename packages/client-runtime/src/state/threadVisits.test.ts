@@ -434,3 +434,45 @@ it("drops the open flag in the failure callback when openedAt already advanced b
   await vi.advanceTimersByTimeAsync(VISIT_DISPATCH_THROTTLE_MS);
   expect(t.visits).toEqual([{ threadId: t.ref.threadId, visitedAt: at(15) }]);
 });
+
+it("preserves mark-unread when retrying a failed open on an already-read thread", async () => {
+  using t = setup("thread-already-read-open-mark-unread", {
+    updatedAt: at(10),
+    lastVisitedAt: at(10),
+    opens: { openedAt: 1_000 },
+    latestRun: null,
+  });
+  t.setOnline(false);
+  t.mount();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(t.attempts).toEqual([{ threadId: t.ref.threadId, visitedAt: at(10), opened: true }]);
+
+  // Another client marks the thread unread before reconnect.
+  t.update({ lastVisitedAt: at(5) });
+
+  // A second failed attempt must stay pending without advancing the rewound watermark.
+  t.reconnect();
+  await vi.advanceTimersByTimeAsync(VISIT_DISPATCH_THROTTLE_MS);
+  expect(t.attempts).toEqual([
+    { threadId: t.ref.threadId, visitedAt: at(10), opened: true },
+    { threadId: t.ref.threadId, visitedAt: at(5), opened: true },
+  ]);
+
+  t.setOnline(true);
+  t.reconnect();
+  await vi.advanceTimersByTimeAsync(VISIT_DISPATCH_THROTTLE_MS);
+  expect(t.visits).toEqual([{ threadId: t.ref.threadId, visitedAt: at(5), opened: true }]);
+
+  // Subsequent echoes of the rewound watermark must not undo mark-unread.
+  t.update({ lastVisitedAt: at(5), opens: { openedAt: 2_000 } });
+  await vi.advanceTimersByTimeAsync(VISIT_DISPATCH_THROTTLE_MS);
+  expect(t.visits).toEqual([{ threadId: t.ref.threadId, visitedAt: at(5), opened: true }]);
+
+  // New thread activity still advances the watermark normally.
+  t.update({ updatedAt: at(20), lastVisitedAt: at(5) });
+  await vi.advanceTimersByTimeAsync(VISIT_DISPATCH_THROTTLE_MS);
+  expect(t.visits).toEqual([
+    { threadId: t.ref.threadId, visitedAt: at(5), opened: true },
+    { threadId: t.ref.threadId, visitedAt: at(20) },
+  ]);
+});
