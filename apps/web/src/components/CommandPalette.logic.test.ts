@@ -4,6 +4,7 @@ import { EnvironmentId, ProjectId, ProviderInstanceId, ThreadId } from "@t3tools
 import type { Thread } from "../types";
 import { makeThreadFixture } from "../test-fixtures";
 import {
+  buildRootGroups,
   newThreadNoProjectIndex,
   buildNestedSearchItems,
   resolveCommandPaletteProject,
@@ -1001,5 +1002,34 @@ describe("newThreadNoProjectIndex", () => {
   it("keeps a pinned or current scratch project in its own place", () => {
     expect(newThreadNoProjectIndex([entry(false, true, true), entry()])).toBe(0);
     expect(newThreadNoProjectIndex([entry(true), entry(true, false, true), entry()])).toBe(1);
+  });
+});
+
+describe("buildRootGroups", () => {
+  it("lists Recent Threads ahead of Actions when recent threads exist", () => {
+    const action = {
+      kind: "action" as const,
+      value: "action:settings",
+      searchTerms: ["settings"],
+      title: "Open settings",
+      icon: null,
+      run: async () => undefined,
+    };
+    const recent = {
+      kind: "action" as const,
+      value: "thread:local:1",
+      searchTerms: ["Recent work"],
+      title: "Recent work",
+      icon: null,
+      run: async () => undefined,
+    };
+    expect(
+      buildRootGroups({ actionItems: [action], recentThreadItems: [recent] }).map(
+        (group) => group.value,
+      ),
+    ).toEqual(["recent-threads", "actions"]);
+    expect(
+      buildRootGroups({ actionItems: [action], recentThreadItems: [] }).map((group) => group.value),
+    ).toEqual(["actions"]);
   });
 });

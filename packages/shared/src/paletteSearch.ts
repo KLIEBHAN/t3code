@@ -952,6 +952,7 @@ export const SEARCH_RECENCY_HALF_LIFE_MS = 14 * DAY_MS;
  * not frequency. Clients skip sending them.
  */
 export const THREAD_OPEN_DEDUPE_MS = 10 * 60 * 1000;
+export const RECENT_THREAD_LIMIT = 12;
 const THREAD_SEARCH_PICK_LIMIT = 3;
 /** Picked queries are stored this long; clients send no more. */
 const THREAD_SEARCH_PICK_MAX_LENGTH = 32;
@@ -992,11 +993,19 @@ export function recordThreadOpen(
         THREAD_SEARCH_PICK_LIMIT,
       )
     : earlier;
-  if (previous !== null && at - previous.openedAt < THREAD_OPEN_DEDUPE_MS) {
-    return { ...previous, picks };
+  const openedAt = previous === null ? at : Math.max(previous.openedAt, at);
+  const lastScoredAt = previous === null ? null : (previous.scoredAt ?? previous.openedAt);
+  if (previous !== null && lastScoredAt !== null && at - lastScoredAt < THREAD_OPEN_DEDUPE_MS) {
+    return {
+      ...previous,
+      openedAt,
+      ...(lastScoredAt !== openedAt ? { scoredAt: lastScoredAt } : {}),
+      picks,
+    };
   }
-  const score = previous === null ? 1 : previous.score * decay(at - previous.openedAt) + 1;
-  return { openedAt: at, score, picks };
+  const score =
+    previous === null || lastScoredAt === null ? 1 : previous.score * decay(at - lastScoredAt) + 1;
+  return { openedAt, ...(at !== openedAt ? { scoredAt: at } : {}), score, picks };
 }
 
 export interface ThreadSearchSubject {
@@ -1015,6 +1024,8 @@ export interface ThreadSearchSubject {
   }>;
   /** Latest user activity, in epoch ms. */
   readonly activityAt: number | null;
+  /** Latest human-authored message, in epoch ms; omitted or null when the user never wrote in it. */
+  readonly userAuthoredAt?: number | null;
   readonly opens?: ThreadOpenStats | null;
 }
 
@@ -1028,7 +1039,9 @@ const USE_BOOST_LIMIT = 2.5;
  */
 function threadUsageBoost(thread: ThreadSearchSubject, now: number): number {
   const recency = thread.activityAt === null ? 0 : decay(now - thread.activityAt);
-  const opens = thread.opens ? thread.opens.score * decay(now - thread.opens.openedAt) : 0;
+  const opens = thread.opens
+    ? thread.opens.score * decay(now - (thread.opens.scoredAt ?? thread.opens.openedAt))
+    : 0;
   return Math.min(USE_BOOST_LIMIT, 1 + recency + 0.5 * Math.log2(1 + opens));
 }
 
@@ -1298,8 +1311,34 @@ export function scoreThreadSearch(
 }
 
 /** When the user last used a thread: their last message or their last open. */
-export function threadRecentUse(thread: ThreadSearchSubject): number {
+function threadRecentUse(thread: ThreadSearchSubject): number {
   return Math.max(thread.activityAt ?? 0, thread.opens?.openedAt ?? 0);
+}
+
+/**
+ * When the user last accessed a thread (opened it or authored a message in it).
+ * Returns null for threads the user has never opened or written in.
+ */
+export function threadLastAccessedAt(thread: ThreadSearchSubject): number | null {
+  const openedAt = thread.opens?.openedAt ?? null;
+  const authoredAt = thread.userAuthoredAt ?? null;
+  if (openedAt === null && authoredAt === null) return null;
+  return Math.max(openedAt ?? 0, authoredAt ?? 0);
+}
+
+/** Descending by last user access; never-accessed threads fall below accessed ones by `threadRecentUse`. */
+export function compareThreadsByRecentAccess(
+  left: ThreadSearchSubject | undefined,
+  right: ThreadSearchSubject | undefined,
+): number {
+  const leftAccess = left ? threadLastAccessedAt(left) : null;
+  const rightAccess = right ? threadLastAccessedAt(right) : null;
+  if (leftAccess !== null || rightAccess !== null) {
+    if (leftAccess === null) return 1;
+    if (rightAccess === null) return -1;
+    if (rightAccess !== leftAccess) return rightAccess - leftAccess;
+  }
+  return (right ? threadRecentUse(right) : 0) - (left ? threadRecentUse(left) : 0);
 }
 
 /**

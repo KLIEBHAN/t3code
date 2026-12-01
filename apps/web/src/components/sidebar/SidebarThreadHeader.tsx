@@ -25,7 +25,10 @@ export interface SidebarThreadHeaderProps {
   searchQuery: string;
   onSearchQueryChange: (value: string) => void;
   onSearchKeyDown: (event: ReactKeyboardEvent<HTMLInputElement>) => void;
+  onSearchFocus?: () => void;
+  onSearchBlur?: () => void;
   isSearching: boolean;
+  hasSearchQuery?: boolean;
   searchResultCount: number;
   activeSearchResultIndex: number;
   onClearSearch: () => void;
@@ -43,12 +46,16 @@ export function SidebarThreadHeader({
   searchQuery,
   onSearchQueryChange,
   onSearchKeyDown,
+  onSearchFocus,
+  onSearchBlur,
   isSearching,
+  hasSearchQuery,
   searchResultCount,
   activeSearchResultIndex,
   onClearSearch,
 }: SidebarThreadHeaderProps) {
   const gt = useGT();
+  const showClearButton = hasSearchQuery ?? searchQuery.trim().length > 0;
   const resultsVisible = isSearching && searchResultCount > 0;
   // Shrinking results can remove the active option; never leave aria-activedescendant pointing at it.
   const activeResultExists = resultsVisible && activeSearchResultIndex < searchResultCount;
@@ -67,6 +74,8 @@ export function SidebarThreadHeader({
           value={searchQuery}
           onChange={(event) => onSearchQueryChange(event.currentTarget.value)}
           onKeyDown={onSearchKeyDown}
+          onFocus={onSearchFocus}
+          onBlur={onSearchBlur}
           placeholder={gt("Search", { $context: "search field placeholder" })}
           aria-label={gt("Search threads")}
           role="combobox"
@@ -80,7 +89,7 @@ export function SidebarThreadHeader({
           }
           className="min-w-0 flex-1"
         />
-        {isSearching ? (
+        {showClearButton ? (
           <Button
             type="button"
             size="icon-micro"

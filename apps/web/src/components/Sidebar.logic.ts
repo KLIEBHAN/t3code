@@ -21,7 +21,13 @@ import {
   threadSearchSubject,
   type ThreadSearchShell,
 } from "@t3tools/client-runtime/state/thread-search";
-import { foldSearchQuery, rankSearchItems, scoreThreadSearch } from "@t3tools/shared/paletteSearch";
+import {
+  compareThreadsByRecentAccess,
+  foldSearchQuery,
+  rankSearchItems,
+  RECENT_THREAD_LIMIT,
+  scoreThreadSearch,
+} from "@t3tools/shared/paletteSearch";
 import {
   type ContextMenuItem,
   type EnvironmentId,
@@ -1158,6 +1164,32 @@ export { pinOrderKeyBetween } from "@t3tools/client-runtime/state/thread-sort";
 export { sortPinnedThreadsByOrderKey as sortPinnedThreadsForSidebar } from "@t3tools/client-runtime/state/thread-sort";
 
 const EMPTY_CONTENT_MATCH_KEYS: ReadonlySet<string> = new Set<string>();
+
+export function getRecentSidebarThreads<
+  T extends ThreadSearchShell & {
+    readonly environmentId: EnvironmentId;
+    readonly id: ThreadId;
+  },
+>(
+  threads: readonly T[],
+  activeThreadKey: string | null,
+  limit = RECENT_THREAD_LIMIT,
+  _localOpensVersion = 0,
+): T[] {
+  return threads
+    .filter(
+      (thread) =>
+        activeThreadKey === null ||
+        scopedThreadKey(scopeThreadRef(thread.environmentId, thread.id)) !== activeThreadKey,
+    )
+    .toSorted((left, right) =>
+      compareThreadsByRecentAccess(
+        threadSearchSubject(left, null),
+        threadSearchSubject(right, null),
+      ),
+    )
+    .slice(0, limit);
+}
 
 /**
  * Sidebar search results: title, branch, and pull request matches ranked as

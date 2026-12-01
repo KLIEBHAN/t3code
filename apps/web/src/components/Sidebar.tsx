@@ -39,12 +39,18 @@ import {
 } from "@t3tools/client-runtime/state/thread-inbox";
 import { activeThreadSortKey, sortSettledThreads } from "@t3tools/client-runtime/state/thread-sort";
 import {
+  getLocalThreadOpensVersion,
   nextShownOrder,
+  subscribeLocalThreadOpens,
   threadSearchMatchKey,
   threadSearchSubject,
   type ShownOrder,
 } from "@t3tools/client-runtime/state/thread-search";
-import { foldSearchQuery, rankMessageMatches } from "@t3tools/shared/paletteSearch";
+import {
+  foldSearchQuery,
+  rankMessageMatches,
+  RECENT_THREAD_LIMIT,
+} from "@t3tools/shared/paletteSearch";
 import { findForMessageMatch, openThreadFindOnQuery } from "./chat/threadFindStore";
 import {
   threadRuntimeCanArchive,
@@ -197,6 +203,7 @@ import {
   ADD_PROJECT_SCOPE_ITEM_VALUE,
   filterSidebarProjectScopeItems,
   firstValidTimestampMs,
+  getRecentSidebarThreads,
   isSidebarNestedLinkClick,
   isTrailingDoubleClick,
   orderItemsByPreferredIds,
@@ -1068,7 +1075,12 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
   const [optimisticDrop, setOptimisticDrop] = useState<SidebarOptimisticDrop | null>(null);
   const threadSearchInputRef = useRef<HTMLInputElement>(null);
   const [threadSearchQuery, setThreadSearchQuery] = useState("");
+  const [isSearchFocused, setIsSearchFocused] = useState(false);
   const [searchHighlightKey, setSearchHighlightKey] = useState<string | null>(null);
+  const localThreadOpensVersion = useSyncExternalStore(
+    subscribeLocalThreadOpens,
+    getLocalThreadOpensVersion,
+  );
   const connectedEnvironmentIds = useConnectedEnvironmentIds();
   const queuePendingFileDrop = useSidebarPendingFileDropStore((s) => s.queuePendingFileDrop);
   const clearPendingFileDrop = useSidebarPendingFileDropStore((s) => s.clearPendingFileDrop);
@@ -1458,6 +1470,19 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
   const { titleMatches: threadTitleResults, contentMatches: threadContentResults } =
     searchSidebarThreads(searchableThreads, threadSearchQuery, new Set(messageOrder.keys));
   const threadSearchResults = [...threadTitleResults, ...threadContentResults];
+  const recentSidebarThreads =
+    !isSearchingThreads && isSearchFocused
+      ? getRecentSidebarThreads(
+          searchableThreads,
+          routeRowThreadKey,
+          RECENT_THREAD_LIMIT,
+          localThreadOpensVersion,
+        )
+      : [];
+  const isShowingRecentThreads =
+    !isSearchingThreads && isSearchFocused && recentSidebarThreads.length > 0;
+  const isShowingThreadSearch = isSearchingThreads || isShowingRecentThreads;
+  const displayedSearchThreads = isSearchingThreads ? threadSearchResults : recentSidebarThreads;
   // Only rows listed for their messages show one, and open find on it.
   const threadSearchMatchByKey = new Map(
     threadContentResults.flatMap((thread) => {
@@ -1469,7 +1494,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
       return match ? [[key, match] as const] : [];
     }),
   );
-  const threadSearchResultKeys = threadSearchResults.map((thread) =>
+  const threadSearchResultKeys = displayedSearchThreads.map((thread) =>
     scopedThreadKey(scopeThreadRef(thread.environmentId, thread.id)),
   );
 
@@ -1486,7 +1511,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
       ] ?? null,
     );
   const moveSearchHighlight = (step: 1 | -1) => {
-    const count = threadSearchResults.length;
+    const count = displayedSearchThreads.length;
     setActiveSearchResultIndex((activeSearchResultIndex + step + count) % count);
   };
 
@@ -1503,7 +1528,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
   );
   // Draft rows sit above the threads, so jumps and traversal reach them first.
   // Search hides them, so they drop out while it is open.
-  const listedDraftIds = isSearchingThreads ? EMPTY_DRAFT_IDS : draftIds;
+  const listedDraftIds = isShowingThreadSearch ? EMPTY_DRAFT_IDS : draftIds;
   const draftIdByRowKey = new Map<string, DraftId>(listedDraftIds.map((id) => [`draft:${id}`, id]));
   const orderedRowKeys = [...draftIdByRowKey.keys(), ...orderedThreadKeys];
   const routeDraftRowKey = `draft:${routeDraftIdForRows}`;
@@ -1574,18 +1599,33 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
       threadSearchMatchKey({ environmentId: thread.environmentId, threadId: thread.id }),
     );
     const query = threadSearch.query;
+    if (!isSearchingThreads) {
+      setIsSearchFocused(false);
+      setSearchHighlightKey(null);
+      threadSearchInputRef.current?.blur();
+    }
     navigateToThread(ref);
     if (match) openThreadFindOnQuery(scopedThreadKey(ref), findForMessageMatch(match, query));
   };
   const handleThreadSearchKeyDown = (event: ReactKeyboardEvent<HTMLInputElement>) => {
     if (event.nativeEvent.isComposing || event.keyCode === 229) return;
-    if (event.key === "Escape" && isSearchingThreads) {
-      event.preventDefault();
-      event.stopPropagation();
-      clearThreadSearch();
-      return;
+    if (event.key === "Escape") {
+      if (isSearchingThreads) {
+        event.preventDefault();
+        event.stopPropagation();
+        clearThreadSearch();
+        return;
+      }
+      if (isSearchFocused) {
+        event.preventDefault();
+        event.stopPropagation();
+        setIsSearchFocused(false);
+        setSearchHighlightKey(null);
+        threadSearchInputRef.current?.blur();
+        return;
+      }
     }
-    if (threadSearchResults.length === 0) return;
+    if (displayedSearchThreads.length === 0) return;
     if (event.key === "ArrowDown") {
       event.preventDefault();
       moveSearchHighlight(1);
@@ -1598,7 +1638,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     }
     if (event.key === "Enter") {
       event.preventDefault();
-      const result = threadSearchResults[activeSearchResultIndex];
+      const result = displayedSearchThreads[activeSearchResultIndex];
       if (result) selectThreadSearchResult(result);
     }
   };
@@ -3407,8 +3447,17 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                 setSearchHighlightKey(null);
               }}
               onSearchKeyDown={handleThreadSearchKeyDown}
-              isSearching={isSearchingThreads}
-              searchResultCount={threadSearchResults.length}
+              onSearchFocus={() => {
+                setIsSearchFocused(true);
+                setSearchHighlightKey(null);
+              }}
+              onSearchBlur={() => {
+                setIsSearchFocused(false);
+                setSearchHighlightKey(null);
+              }}
+              isSearching={isShowingThreadSearch}
+              hasSearchQuery={isSearchingThreads}
+              searchResultCount={displayedSearchThreads.length}
               activeSearchResultIndex={activeSearchResultIndex}
               onClearSearch={clearThreadSearch}
             />
@@ -3416,8 +3465,8 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
         }
       >
         <SidebarGroup className="flex-1" role="presentation">
-          {isSearchingThreads ? (
-            threadSearchResults.length > 0 ? (
+          {isShowingThreadSearch ? (
+            displayedSearchThreads.length > 0 ? (
               <DndContext
                 sensors={dndSensors}
                 autoScroll={false}
@@ -3425,14 +3474,24 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                   contextDragKeyRef.current = String(event.active.id);
                 }}
               >
+                {isShowingRecentThreads ? (
+                  <div className="px-2 pt-1 pb-1 text-2xs font-medium text-sidebar-muted-foreground">
+                    {gt("Recent Threads")}
+                  </div>
+                ) : null}
                 <ul
                   ref={searchResultsListRef}
                   id="sidebar-thread-search-results"
                   role="listbox"
-                  aria-label={gt("Thread search results")}
+                  aria-label={
+                    isShowingRecentThreads ? gt("Recent Threads") : gt("Thread search results")
+                  }
                   className="flex flex-col gap-px"
+                  onMouseDown={(event) => {
+                    if (event.button === 0) event.preventDefault();
+                  }}
                 >
-                  {threadSearchResults.map((thread, index) => {
+                  {displayedSearchThreads.map((thread, index) => {
                     const threadKey = scopedThreadKey(
                       scopeThreadRef(thread.environmentId, thread.id),
                     );
@@ -3461,12 +3520,14 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                         isRouteActive={routeRowThreadKey === threadKey}
                         resultId={threadSearchResultId(index)}
                         searchMatch={
-                          threadSearchMatchByKey.get(
-                            threadSearchMatchKey({
-                              environmentId: thread.environmentId,
-                              threadId: thread.id,
-                            }),
-                          ) ?? null
+                          isShowingRecentThreads
+                            ? null
+                            : (threadSearchMatchByKey.get(
+                                threadSearchMatchKey({
+                                  environmentId: thread.environmentId,
+                                  threadId: thread.id,
+                                }),
+                              ) ?? null)
                         }
                         searchQuery={threadSearchQuery}
                         searchMatchQuery={threadSearch.query}
@@ -3493,7 +3554,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
             )
           ) : null}
           {/* A scope can hide every active thread; say so even when its project still has settled ones. */}
-          {!isSearchingThreads &&
+          {!isShowingThreadSearch &&
           !hasProjectFolders &&
           visibleDraftSessionCount === 0 &&
           pinnedThreads.length +
@@ -3545,7 +3606,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
               )}
             </div>
           ) : null}
-          {!isSearchingThreads ? (
+          {!isShowingThreadSearch ? (
             <DndContext
               sensors={dndSensors}
               autoScroll={isContextDrag ? false : SIDEBAR_AUTO_SCROLL}

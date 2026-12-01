@@ -24,11 +24,13 @@ export function WorkspaceListHeader(props: WorkspaceListHeaderProps) {
   const connectionState = useWorkspaceConnectionState();
   const { search, sidebar } = props;
   const onSearchQueryChange = search.onChangeText;
+  const onSearchActiveChange = search.onActiveChange;
   const [searchOpen, setSearchOpen] = useState(false);
   const searching = searchOpen || search.value.length > 0;
   const openSearch = () => {
     sidebar?.onRequestVisibility();
     setSearchOpen(true);
+    onSearchActiveChange?.(true);
     return true;
   };
   useHardwareKeyboardCommand("focusSearch", openSearch);
@@ -36,6 +38,7 @@ export function WorkspaceListHeader(props: WorkspaceListHeaderProps) {
   const closeSearch = () => {
     onSearchQueryChange("");
     setSearchOpen(false);
+    onSearchActiveChange?.(false);
     Keyboard.dismiss();
   };
 

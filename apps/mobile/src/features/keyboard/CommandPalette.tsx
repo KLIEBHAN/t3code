@@ -4,7 +4,9 @@ import { uuidv4 } from "../../lib/uuid";
 import { useNavigation } from "@react-navigation/native";
 import {
   claimThreadOpen,
+  getLocalThreadOpensVersion,
   nextShownOrder,
+  subscribeLocalThreadOpens,
   threadSearchSubject,
   type EnvironmentThreadSearchMatch,
   type ShownOrder,
@@ -12,16 +14,16 @@ import {
 import { isShownUnderParent } from "@t3tools/client-runtime/state/threads";
 import { THREAD_JUMP_KEYBINDING_COMMANDS } from "@t3tools/contracts";
 import {
+  compareThreadsByRecentAccess,
   foldSearchQuery,
   PALETTE_MESSAGE_LIMIT,
   rankMessageMatches,
   splitSearchText,
   pickedQuery,
-  threadRecentUse,
 } from "@t3tools/shared/paletteSearch";
 import { searchMatchHintLabel } from "@t3tools/shared/paletteSearchCopy";
 import { T, useGT, useMessages } from "gt-react-native";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import {
   KeyboardAvoidingView,
   Modal,
@@ -239,6 +241,10 @@ export function CommandPalette(props: {
   const projects = useProjects();
   const sidebarOrderedProjects = useProjectsInSidebarOrder(projects);
   const threads = useVisibleThreadShells();
+  const localOpensVersion = useSyncExternalStore(
+    subscribeLocalThreadOpens,
+    getLocalThreadOpensVersion,
+  );
   const delegatedUnderParent = useDelegatedUnderParent();
   const activeThreadRef = parseActiveThreadPath(props.pathname);
   const activeThread = useThreadShell(activeThreadRef);
@@ -468,7 +474,7 @@ export function CommandPalette(props: {
             },
           }),
       }));
-    const threadItems: CommandPaletteItem[] = threads
+    const threadItems: CommandPaletteItem[] = (localOpensVersion >= 0 ? threads : threads)
       .filter(
         (thread) =>
           thread.archivedAt === null &&
@@ -504,11 +510,9 @@ export function CommandPalette(props: {
             }),
         };
       });
-    // Recent means used recently: written in or opened, whichever is later.
-    threadItems.sort(
-      (left, right) =>
-        (right.threadSearch ? threadRecentUse(right.threadSearch) : 0) -
-        (left.threadSearch ? threadRecentUse(left.threadSearch) : 0),
+    // Recent threads sort descending by last access.
+    threadItems.sort((left, right) =>
+      compareThreadsByRecentAccess(left.threadSearch, right.threadSearch),
     );
     return [...actions, ...projectItems, ...threadItems];
   }, [
@@ -529,6 +533,7 @@ export function CommandPalette(props: {
     threads,
     delegatedUnderParent,
     triageEnvironmentId,
+    localOpensVersion,
     gt,
   ]);
   const rankedMessageKeys = useMemo(() => {

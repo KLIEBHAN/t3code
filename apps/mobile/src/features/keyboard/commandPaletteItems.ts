@@ -4,6 +4,7 @@ import {
   PALETTE_SECONDARY_LIMIT,
   PALETTE_THREAD_LIMIT,
   rankSearchGroups,
+  RECENT_THREAD_LIMIT,
   scoreSearchTerms,
   scoreThreadSearch,
   type SearchMatchHint,
@@ -50,7 +51,14 @@ export function filterCommandPaletteItems(
   const actionsOnly = query.startsWith(">");
   const normalizedQuery = foldSearchQuery(actionsOnly ? query.slice(1) : query);
   const candidates = actionsOnly ? items.filter((item) => item.kind === "action") : items;
-  if (!normalizedQuery) return candidates.filter((item) => item.kind !== "project");
+  if (!normalizedQuery) {
+    if (actionsOnly) return [...candidates];
+    const recentThreads = candidates
+      .filter((item) => item.kind === "thread" && !item.secondary)
+      .slice(0, RECENT_THREAD_LIMIT);
+    const actions = candidates.filter((item) => item.kind === "action");
+    return [...recentThreads, ...actions];
+  }
 
   // On equal match classes, groups keep this order, as on web.
   const kinds = ["action", "thread", "project"] as const;
