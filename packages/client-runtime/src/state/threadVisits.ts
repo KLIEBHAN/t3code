@@ -107,6 +107,18 @@ export function createThreadVisitTracker(options: ThreadVisitTrackerOptions) {
         );
       };
 
+      // A lost-ack open followed by a mark-unread looks like another device's open of an
+      // older shell; only the server's rewind to 1ms before the latest completion tells them apart.
+      const markedUnread = (currentShell: VisitedShell | null) => {
+        const completedAt = currentShell?.latestRun?.completedAt;
+        const lastVisitedAt = currentShell?.lastVisitedAt;
+        return (
+          completedAt != null &&
+          lastVisitedAt != null &&
+          Date.parse(lastVisitedAt) === Date.parse(completedAt) - 1
+        );
+      };
+
       const openConfirmedByShell = (
         currentShell: VisitedShell | null,
         baseline: {
@@ -164,9 +176,8 @@ export function createThreadVisitTracker(options: ThreadVisitTrackerOptions) {
             lastAcceptedUpdatedAt !== null && Date.parse(lastAcceptedUpdatedAt) >= visitedAtMs;
           // Keep acceptance across a subsequent mark-unread, even if the ack was lost.
           if (openConfirmed && watermarkConfirmed) return;
-          // If openedAt already advanced on the server, the open visit landed even if
-          // a subsequent mark-unread rewound lastVisitedAt before this client observed it.
-          if (opened && openAdvanced(currentShell, openedAtBefore)) return;
+          if (opened && openAdvanced(currentShell, openedAtBefore) && markedUnread(currentShell))
+            return;
           if (lastDispatchedUpdatedAt !== visitedAt) return;
           if (opened && !openConfirmed) {
             openPending = true;
@@ -196,13 +207,13 @@ export function createThreadVisitTracker(options: ThreadVisitTrackerOptions) {
         if (
           openPending &&
           pendingOpenConfirmation !== null &&
-          lastDispatchedUpdatedAt !== null &&
           openAdvanced(shell, pendingOpenConfirmation.openedAtBefore)
         ) {
           openPending = false;
           pendingOpenConfirmation = null;
-          retryPending = false;
-        } else if (
+          if (markedUnread(shell)) retryPending = false;
+        }
+        if (
           retryPending &&
           lastAcceptedUpdatedAt !== null &&
           lastDispatchedUpdatedAt !== null &&
