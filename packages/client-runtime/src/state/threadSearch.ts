@@ -66,7 +66,7 @@ export function claimThreadOpen(environmentId: EnvironmentId, threadId: string, 
   return true;
 }
 
-/** Clears the active-thread dedupe lock when leaving a thread so returning to it persists a new open. */
+/** Clears the active-thread dedupe lock when leaving a thread so returning persists a new open. */
 export function releaseThreadOpen(environmentId: EnvironmentId, threadId: string) {
   if (lastOpenedThreadKey === `${environmentId}:${threadId}`) {
     lastOpenedThreadKey = null;
@@ -304,7 +304,15 @@ function buildThreadSearchSubject(
     // no record yet (an older server ignores opens).
     opens:
       localOpenedAt > (thread.opens?.openedAt ?? 0)
-        ? { score: 1, picks: [], ...thread.opens, openedAt: localOpenedAt }
+        ? {
+            score: 1,
+            picks: [],
+            ...thread.opens,
+            ...(thread.opens && thread.opens.scoredAt === undefined
+              ? { scoredAt: thread.opens.openedAt }
+              : {}),
+            openedAt: localOpenedAt,
+          }
         : (thread.opens ?? null),
   };
 }

@@ -704,7 +704,7 @@ describe("rankSearchGroups with keywords and picks", () => {
 });
 
 describe("recordThreadOpen", () => {
-  it("decays the open count, advances openedAt without inflating score on quick reopens, and keeps picked queries", () => {
+  it("advances openedAt on quick reopens while keeping the open score deduped and decayed from scoredAt", () => {
     const first = recordThreadOpen(null, NOW, "  Upl ");
     expect(first).toEqual({ openedAt: NOW, score: 1, picks: [{ query: "upl", at: NOW }] });
     const reopened = recordThreadOpen(first, NOW + 60_000, "uploadthing");
@@ -727,6 +727,14 @@ describe("recordThreadOpen", () => {
     expect(atTenMin.scoredAt).toBeUndefined();
     expect(atTenMin.score).toBeGreaterThan(1.9);
 
+    // Decay and frequency dedupe stay anchored to scoredAt, not the quick reopen's openedAt.
+    const uploadQuery = foldSearchQuery("upload");
+    expect(
+      scoreThreadSearch(uploadQuery, thread("Upload notes", { opens: reopened }), NOW + DAY)?.score,
+    ).toBeCloseTo(
+      scoreThreadSearch(uploadQuery, thread("Upload notes", { opens: first }), NOW + DAY)!.score,
+      9,
+    );
     const later = recordThreadOpen(reopened, NOW + SEARCH_RECENCY_HALF_LIFE_MS, "x".repeat(50));
     expect(later.score).toBe(1.5);
     expect(later.scoredAt).toBeUndefined();

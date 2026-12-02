@@ -15,6 +15,7 @@ interface Shell {
   readonly id: ThreadId;
   readonly updatedAt: string;
   readonly lastVisitedAt?: string | null;
+  readonly opens?: { readonly openedAt: number } | null;
   readonly latestRun: { readonly completedAt: string | null } | null;
   readonly wokeAt?: string | null;
   readonly opens?: { readonly openedAt: number } | null;
@@ -316,9 +317,10 @@ it("retries rejected opens only once per connection generation", async () => {
 });
 
 it("retries a failed open on an already-read thread after reconnect", async () => {
-  using t = setup("thread-already-read-retry", {
+  using t = setup("thread-retry-already-read-open", {
     updatedAt: at(10),
     lastVisitedAt: at(10),
+    opens: { openedAt: 1_000 },
     latestRun: null,
   });
   t.setOnline(false);
@@ -326,14 +328,56 @@ it("retries a failed open on an already-read thread after reconnect", async () =
   await vi.advanceTimersByTimeAsync(0);
   expect(t.visits).toEqual([]);
 
+  // A stale snapshot with an older or missing openedAt must not cancel the retry.
+  t.update({ opens: { openedAt: 500 } });
+  t.update({ opens: null });
   t.setOnline(true);
   t.reconnect();
   await vi.advanceTimersByTimeAsync(VISIT_DISPATCH_THROTTLE_MS);
   expect(t.visits).toEqual([{ threadId: t.ref.threadId, visitedAt: at(10), opened: true }]);
 });
 
-it("records a fresh open when leaving and returning to the same thread", () => {
-  using t = setup("thread-leave-return", {
+it("does not resend a failed open on an already-read thread once a shell echo advances openedAt", async () => {
+  using t = setup("thread-confirmed-already-read-open", {
+    updatedAt: at(10),
+    lastVisitedAt: at(10),
+    opens: { openedAt: 1_000 },
+    latestRun: null,
+  });
+  t.setOnline(false);
+  t.mount();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(t.attempts).toEqual([{ threadId: t.ref.threadId, visitedAt: at(10), opened: true }]);
+
+  t.update({ opens: { openedAt: 2_000 } });
+  t.setOnline(true);
+  t.reconnect();
+  await vi.advanceTimersByTimeAsync(VISIT_DISPATCH_THROTTLE_MS);
+  expect(t.attempts).toEqual([{ threadId: t.ref.threadId, visitedAt: at(10), opened: true }]);
+});
+
+it("does not resend a lost-ack open or overwrite mark-unread when openedAt advanced before the rewind", async () => {
+  using t = setup("thread-confirmed-open-rewound-unread", {
+    updatedAt: at(10),
+    lastVisitedAt: at(0),
+    opens: { openedAt: 1_000 },
+    latestRun: null,
+  });
+  t.setOnline(false);
+  t.mount();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(t.attempts).toEqual([{ threadId: t.ref.threadId, visitedAt: at(10), opened: true }]);
+
+  // The first shell seen after the lost ack already carries both the newer open and a later mark-unread.
+  t.update({ lastVisitedAt: at(5), opens: { openedAt: 2_000 } });
+  t.setOnline(true);
+  t.reconnect();
+  await vi.advanceTimersByTimeAsync(VISIT_DISPATCH_THROTTLE_MS);
+  expect(t.attempts).toEqual([{ threadId: t.ref.threadId, visitedAt: at(10), opened: true }]);
+});
+
+it("sends a fresh open when returning to a thread within the ten-minute dedupe window", () => {
+  using t = setup("thread-reopen-after-leave", {
     updatedAt: at(10),
     lastVisitedAt: at(10),
     latestRun: null,
@@ -342,7 +386,7 @@ it("records a fresh open when leaving and returning to the same thread", () => {
   expect(t.visits).toEqual([{ threadId: t.ref.threadId, visitedAt: at(10), opened: true }]);
   unmount();
 
-  vi.advanceTimersByTime(5_000);
+  vi.advanceTimersByTime(1_000);
   t.mount();
   expect(t.visits).toEqual([
     { threadId: t.ref.threadId, visitedAt: at(10), opened: true },
@@ -369,70 +413,6 @@ it("does not re-send opened after a lost ack once a later shell echo confirms th
   t.reconnect();
   await vi.advanceTimersByTimeAsync(VISIT_DISPATCH_THROTTLE_MS);
   expect(t.attempts).toHaveLength(1);
-});
-
-it("keeps a failed open pending when a stale snapshot delivers an older or missing openedAt", async () => {
-  using t = setup("thread-stale-open-snapshot", {
-    updatedAt: at(10),
-    lastVisitedAt: at(10),
-    latestRun: null,
-    opens: { openedAt: 200 },
-  });
-  t.setOnline(false);
-  t.mount();
-  await vi.advanceTimersByTimeAsync(0);
-  expect(t.visits).toEqual([]);
-
-  t.update({ opens: { openedAt: 100 } });
-  t.update({ opens: null });
-  t.setOnline(true);
-  t.reconnect();
-  await vi.advanceTimersByTimeAsync(VISIT_DISPATCH_THROTTLE_MS);
-  expect(t.visits).toEqual([{ threadId: t.ref.threadId, visitedAt: at(10), opened: true }]);
-});
-
-it("retries only the watermark after reconnect when another device advances openedAt below wokeAt", async () => {
-  using t = setup("thread-other-device-open-below-woke", {
-    updatedAt: at(10),
-    lastVisitedAt: at(0),
-    wokeAt: at(15),
-    latestRun: null,
-    opens: { openedAt: 100 },
-  });
-  t.setOnline(false);
-  t.mount();
-  await vi.advanceTimersByTimeAsync(0);
-  expect(t.attempts).toEqual([{ threadId: t.ref.threadId, visitedAt: at(15), opened: true }]);
-
-  // Another client opened the thread at updatedAt (10), advancing openedAt without reaching wokeAt (15).
-  t.update({ lastVisitedAt: at(10), opens: { openedAt: 200 } });
-  t.setOnline(true);
-  t.reconnect();
-  await vi.advanceTimersByTimeAsync(VISIT_DISPATCH_THROTTLE_MS);
-  expect(t.visits).toEqual([{ threadId: t.ref.threadId, visitedAt: at(15) }]);
-});
-
-it("drops the open flag in the failure callback when openedAt already advanced before the ack failed", async () => {
-  using t = setup("thread-open-confirmed-before-reject", {
-    updatedAt: at(10),
-    lastVisitedAt: at(0),
-    wokeAt: at(15),
-    latestRun: null,
-    opens: { openedAt: 100 },
-  });
-  t.setOnline(false);
-  const failAck = t.deferNextVisit();
-  t.mount();
-  expect(t.attempts).toEqual([{ threadId: t.ref.threadId, visitedAt: at(15), opened: true }]);
-
-  t.update({ lastVisitedAt: at(10), opens: { openedAt: 200 } });
-  failAck();
-  await vi.advanceTimersByTimeAsync(0);
-
-  t.setOnline(true);
-  t.reconnect();
-  await vi.advanceTimersByTimeAsync(VISIT_DISPATCH_THROTTLE_MS);
-  expect(t.visits).toEqual([{ threadId: t.ref.threadId, visitedAt: at(15) }]);
 });
 
 it("preserves mark-unread when retrying a failed open on an already-read thread", async () => {

@@ -959,8 +959,9 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 /** Both activity recency and open counts halve every two weeks. */
 export const SEARCH_RECENCY_HALF_LIFE_MS = 14 * DAY_MS;
 /**
- * Opens closer together than this count once, so flipping between threads is
- * not frequency. Clients skip sending them.
+ * Opens closer together than this count once toward `score`, so flipping
+ * between threads is not frequency. `openedAt` still advances so recency
+ * survives reloads and syncs across devices.
  */
 export const THREAD_OPEN_DEDUPE_MS = 10 * 60 * 1000;
 export const RECENT_THREAD_LIMIT = 12;

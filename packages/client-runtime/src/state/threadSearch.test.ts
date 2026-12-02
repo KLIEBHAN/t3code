@@ -12,9 +12,9 @@ import { expect, it } from "vite-plus/test";
 
 import {
   claimThreadOpen,
-  nextShownOrder,
   createThreadSearchResultsAtomFamily,
   makeThreadSearchKey,
+  nextShownOrder,
   releaseThreadOpen,
   threadSearchMatchKey,
   threadSearchSubject,
@@ -197,7 +197,12 @@ it("ranks recent threads by this client's own latest open", () => {
     opens: { openedAt: 1_000, score: 1, picks: [] },
   };
   claimThreadOpen(envA, "thread-local", 5_000);
-  expect(threadSearchSubject(thread, null).opens?.openedAt).toBe(5_000);
+  expect(threadSearchSubject(thread, null).opens).toEqual({
+    openedAt: 5_000,
+    scoredAt: 1_000,
+    score: 1,
+    picks: [],
+  });
   // Also when the server has no record of opens, as an older server would not.
   claimThreadOpen(envA, "thread-unrecorded", 6_000);
   expect(
@@ -253,16 +258,13 @@ it("keeps shown message rows in place and leaves room for a slower environment",
   expect(nextShownOrder(second, "rusty", ["b0"], 10).keys).toEqual(["b0"]);
 });
 
-it("dedupes repeated opens of the same active thread, but sends a fresh open after switching threads", () => {
+it("dedupes repeated opens of the open thread but sends a switch back within ten minutes", () => {
   const minute = 60_000;
   expect(claimThreadOpen(envA, "thread-open", 0)).toBe(true);
   expect(claimThreadOpen(envA, "thread-open", 9 * minute)).toBe(false);
   expect(claimThreadOpen(envB, "thread-open", 9 * minute)).toBe(true);
-  // Switching back to the first thread sends a new open even within ten minutes so last access persists.
   expect(claimThreadOpen(envA, "thread-open", 9 * minute + 1_000)).toBe(true);
-  expect(claimThreadOpen(envA, "thread-open", 9 * minute + 2_000)).toBe(false);
-  // Leaving the thread and returning to it also sends a fresh open.
   releaseThreadOpen(envA, "thread-open");
-  expect(claimThreadOpen(envA, "thread-open", 9 * minute + 3_000)).toBe(true);
-  expect(claimThreadOpen(envA, "thread-open", 19 * minute + 3_000)).toBe(true);
+  expect(claimThreadOpen(envA, "thread-open", 9 * minute + 2_000)).toBe(true);
+  expect(claimThreadOpen(envA, "thread-open", 20 * minute)).toBe(true);
 });

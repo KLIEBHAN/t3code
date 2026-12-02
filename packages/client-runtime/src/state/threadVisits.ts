@@ -164,6 +164,9 @@ export function createThreadVisitTracker(options: ThreadVisitTrackerOptions) {
             lastAcceptedUpdatedAt !== null && Date.parse(lastAcceptedUpdatedAt) >= visitedAtMs;
           // Keep acceptance across a subsequent mark-unread, even if the ack was lost.
           if (openConfirmed && watermarkConfirmed) return;
+          // If openedAt already advanced on the server, the open visit landed even if
+          // a subsequent mark-unread rewound lastVisitedAt before this client observed it.
+          if (opened && openAdvanced(currentShell, openedAtBefore)) return;
           if (lastDispatchedUpdatedAt !== visitedAt) return;
           if (opened && !openConfirmed) {
             openPending = true;
@@ -193,12 +196,13 @@ export function createThreadVisitTracker(options: ThreadVisitTrackerOptions) {
         if (
           openPending &&
           pendingOpenConfirmation !== null &&
+          lastDispatchedUpdatedAt !== null &&
           openAdvanced(shell, pendingOpenConfirmation.openedAtBefore)
         ) {
           openPending = false;
           pendingOpenConfirmation = null;
-        }
-        if (
+          retryPending = false;
+        } else if (
           retryPending &&
           lastAcceptedUpdatedAt !== null &&
           lastDispatchedUpdatedAt !== null &&
@@ -234,7 +238,7 @@ export function createThreadVisitTracker(options: ThreadVisitTrackerOptions) {
             lastAcceptedUpdatedAt !== null && Date.parse(lastAcceptedUpdatedAt) >= updatedAtMs
               ? lastAcceptedUpdatedAt
               : null;
-          // Retry an open without replaying an accepted watermark over a subsequent mark-unread.
+          // Fork: retry an open without replaying an accepted watermark over a subsequent mark-unread.
           dispatch(
             shell,
             acceptedWatermark ?? visitedAt,
