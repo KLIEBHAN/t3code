@@ -14,7 +14,9 @@ import {
 } from "@t3tools/contracts";
 import { describe, expect, it } from "@effect/vitest";
 import * as SecureRandom from "effect/crypto/SecureRandom";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Ref from "effect/Ref";
 
@@ -117,6 +119,13 @@ interface HarnessOptions {
   readonly readState?: PullRequestDetail["state"];
   readonly readChecks?: ReadonlyArray<PullRequestCheck>;
   readonly readActivity?: PullRequestActivity;
+  /** Holds only the first project lookup, so a later call can finish first. */
+  readonly holdProject?: {
+    readonly reached: Deferred.Deferred<void>;
+    readonly release: Deferred.Deferred<void>;
+  };
+  /** Holds every detail read until this many reads are in flight at once. */
+  readonly holdReadsUntil?: number;
 }
 
 const makeHarness = Effect.fn("makePullRequestWatchHarness")(function* (
@@ -126,6 +135,10 @@ const makeHarness = Effect.fn("makePullRequestWatchHarness")(function* (
   const invalidations = yield* Ref.make(0);
   const thread = options.thread === undefined ? makeThread([]) : options.thread;
   const project = options.project === undefined ? makeProject() : options.project;
+  let projectLookups = 0;
+  const { holdReadsUntil } = options;
+  let reads = 0;
+  const readsArrived = yield* Deferred.make<void>();
   const dependencies = Layer.mergeAll(
     Layer.mock(Orchestrator.OrchestratorV2)({
       getThreadShell: (id) =>
@@ -136,63 +149,80 @@ const makeHarness = Effect.fn("makePullRequestWatchHarness")(function* (
         ),
     }),
     Layer.mock(PullRequestService.PullRequestService)({
-      addressedProject: () => Effect.succeed(project ?? undefined),
+      addressedProject: () =>
+        (options.holdProject === undefined || projectLookups++ > 0
+          ? Effect.void
+          : Deferred.succeed(options.holdProject.reached, undefined).pipe(
+              Effect.andThen(Deferred.await(options.holdProject.release)),
+            )
+        ).pipe(Effect.as(project ?? undefined)),
       invalidate: () => Ref.update(invalidations, (count) => count + 1),
       detail: (input) =>
-        options.readFailure !== undefined
-          ? Effect.fail(options.readFailure)
-          : Effect.succeed({
-              provider: SourceControlProviderKind.make("github"),
-              capabilities: {
-                diff: true,
-                comment: true,
-                actions: ["merge", "close"],
-                mergeMethods: ["merge", "squash"],
-                search: false,
-                checksAlwaysReport: true,
-                review: {
-                  inlineComment: true,
-                  reply: true,
-                  resolve: true,
-                  verdicts: ["approve", "comment"],
-                },
-                reviewers: { request: true, listCandidates: false },
-              },
-              viewerPermissions: {
-                actions: ["merge", "close"],
-                comment: true,
-                resolve: true,
-                verdicts: ["approve", "comment"],
-                requestReviewers: true,
-              },
-              projectId: input.projectId,
-              projectTitle: "Project",
-              workspaceRoot: "/workspace/project",
-              repository: input.repository,
-              number: input.number,
-              title: "Pull request",
-              body: "",
-              url: `https://github.com/${input.repository}/pull/${input.number}`,
-              author: { login: "author", name: null, avatarUrl: null },
-              state: options.readState ?? "open",
-              isDraft: false,
-              mergeability: "mergeable",
-              additions: 1,
-              deletions: 0,
-              changedFiles: 1,
-              headBranch: "feature",
-              headSha: "abc1234def",
-              baseBranch: "main",
-              createdAt: "2026-08-20T00:00:00.000Z",
-              updatedAt: "2026-08-20T00:00:00.000Z",
-              mergedAt: null,
-              closedAt: null,
-              reviewers: [],
-              labels: [],
-              checks: options.readChecks ?? [],
-              mergeCapabilities: { merge: true, squash: true, rebase: true },
-              viewer: "author",
-            }),
+        (holdReadsUntil === undefined
+          ? Effect.void
+          : Effect.suspend(() =>
+              ++reads >= holdReadsUntil
+                ? Deferred.succeed(readsArrived, undefined)
+                : Deferred.await(readsArrived),
+            )
+        ).pipe(
+          Effect.andThen(() =>
+            options.readFailure !== undefined
+              ? Effect.fail(options.readFailure)
+              : Effect.succeed({
+                  provider: SourceControlProviderKind.make("github"),
+                  capabilities: {
+                    diff: true,
+                    comment: true,
+                    actions: ["merge", "close"],
+                    mergeMethods: ["merge", "squash"],
+                    search: false,
+                    checksAlwaysReport: true,
+                    review: {
+                      inlineComment: true,
+                      reply: true,
+                      resolve: true,
+                      verdicts: ["approve", "comment"],
+                    },
+                    reviewers: { request: true, listCandidates: false },
+                  },
+                  viewerPermissions: {
+                    actions: ["merge", "close"],
+                    comment: true,
+                    resolve: true,
+                    verdicts: ["approve", "comment"],
+                    requestReviewers: true,
+                  },
+                  projectId: input.projectId,
+                  projectTitle: "Project",
+                  workspaceRoot: "/workspace/project",
+                  repository: input.repository,
+                  number: input.number,
+                  title: "Pull request",
+                  body: "",
+                  url: `https://github.com/${input.repository}/pull/${input.number}`,
+                  author: { login: "author", name: null, avatarUrl: null },
+                  state: options.readState ?? "open",
+                  isDraft: false,
+                  mergeability: "mergeable",
+                  additions: 1,
+                  deletions: 0,
+                  changedFiles: 1,
+                  headBranch: "feature",
+                  headSha: "abc1234def",
+                  baseBranch: "main",
+                  createdAt: "2026-08-20T00:00:00.000Z",
+                  updatedAt: "2026-08-20T00:00:00.000Z",
+                  mergedAt: null,
+                  closedAt: null,
+                  reviewers: [],
+                  labels: [],
+                  checks: options.readChecks ?? [],
+                  mergeCapabilities: { merge: true, squash: true, rebase: true },
+                  viewer: "author",
+                }),
+          ),
+        ),
       activity: () =>
         options.activityFailure !== undefined
           ? Effect.fail(options.activityFailure)
@@ -399,6 +429,33 @@ describe("PullRequestWatchService", () => {
       yield* harness.setWatching(true, { repository: "t3tools/t3code", number: 1 });
       expect(yield* Ref.get(harness.commands)).toMatchObject([
         { type: "thread.pull-request.watch", number: 1, watching: true },
+      ]);
+    }),
+  );
+
+  it.effect("registers a start only when no later stop has run", () =>
+    Effect.gen(function* () {
+      const target = { url: "https://github.com/t3tools/t3code/pull/9" };
+      const holdProject = {
+        reached: yield* Deferred.make<void>(),
+        release: yield* Deferred.make<void>(),
+      };
+      const stopped = yield* makeHarness({ holdProject });
+      const starting = yield* stopped.setWatching(true, target).pipe(Effect.forkChild);
+      yield* Deferred.await(holdProject.reached);
+      yield* stopped.setWatching(false, target);
+      yield* Deferred.succeed(holdProject.release, undefined);
+      expect(yield* Fiber.join(starting)).toMatchObject({ watching: false });
+      expect(yield* Ref.get(stopped.commands)).toMatchObject([{ watching: false }]);
+
+      const overlapping = yield* makeHarness({ holdReadsUntil: 2 });
+      const first = yield* overlapping.setWatching(true, target).pipe(Effect.forkChild);
+      const second = yield* overlapping.setWatching(true, target).pipe(Effect.forkChild);
+      yield* Fiber.join(first);
+      yield* Fiber.join(second);
+      expect(yield* Ref.get(overlapping.commands)).toMatchObject([
+        { watching: true },
+        { watching: true },
       ]);
     }),
   );
