@@ -504,7 +504,7 @@ function SettledHistoryRetentionRow() {
       id="settled-history-retention"
       title="Trim tool output of settled threads"
       settingKeys={["settledHistoryRetentionDays"]}
-      description="Keeps the database small: a thread settled this long loses the images in its tool results and all but the end of long command and tool output, for good. Messages, reasoning, and diffs stay."
+      description="Keeps the database small: a thread settled and unchanged this long loses the images in its tool results and all but the end of long tool output, for good. Messages, reasoning, and diffs stay."
       control={
         <Select
           value={days === null ? KEEP_HISTORY : String(days)}

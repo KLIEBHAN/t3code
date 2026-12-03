@@ -33,20 +33,18 @@ const stores = Layer.mergeAll(
   EventStore.layer.pipe(Layer.provideMerge(database)),
   ProjectionStore.layer.pipe(Layer.provide(NodeCrypto.layerDigest), Layer.provideMerge(database)),
 );
-const layerTest = (settledHistoryRetentionDays: number | null | undefined) =>
-  Layer.mergeAll(
+const layerTest = (settledHistoryRetentionDays: number | null | undefined) => {
+  const settings = Settings.ServerSettingsService.layerTest(
+    settledHistoryRetentionDays === undefined ? {} : { settledHistoryRetentionDays },
+  );
+  return Layer.mergeAll(
     stores,
+    settings,
     OrchestrationEventStore.layer.pipe(Layer.provide(database)),
     EventSink.layer.pipe(Layer.provide(stores)),
-    HistoryRetention.layer.pipe(
-      Layer.provide(database),
-      Layer.provide(
-        Settings.ServerSettingsService.layerTest(
-          settledHistoryRetentionDays === undefined ? {} : { settledHistoryRetentionDays },
-        ),
-      ),
-    ),
+    HistoryRetention.layer.pipe(Layer.provide(database), Layer.provide(settings)),
   );
+};
 
 const NOW = DateTime.makeUnsafe("2026-12-03T12:00:00.000Z");
 const daysAgo = (days: number) => DateTime.subtract(NOW, { days });
@@ -54,7 +52,11 @@ const providerInstanceId = ProviderInstanceId.make("codex");
 const LONG_OUTPUT = Array.from({ length: 2000 }, (_, index) => `line ${index}`).join("\n");
 const IMAGE = "iVBORw0KGgo".repeat(2000);
 
-function thread(id: string, settledAt: DateTime.Utc | null): OrchestrationV2AppThread {
+function thread(
+  id: string,
+  settledAt: DateTime.Utc | null,
+  extra: Partial<OrchestrationV2AppThread> = {},
+): OrchestrationV2AppThread {
   const threadId = ThreadId.make(id);
   return {
     id: threadId,
@@ -78,6 +80,7 @@ function thread(id: string, settledAt: DateTime.Utc | null): OrchestrationV2AppT
     settledAt,
     lastVisitedAt: null,
     deletedAt: null,
+    ...extra,
   };
 }
 
@@ -125,6 +128,15 @@ function items(threadId: ThreadId): ReadonlyArray<OrchestrationV2TurnItem> {
       output: { content: [image] },
     },
     { ...base("reasoning", 40), type: "reasoning", text: LONG_OUTPUT, streaming: false },
+    // A run that died left this one unfinished; it is not known to be complete.
+    {
+      ...base("stale", 50),
+      status: "running",
+      completedAt: null,
+      type: "command_execution",
+      input: "make",
+      output: LONG_OUTPUT,
+    },
   ];
 }
 
@@ -145,21 +157,35 @@ const write = (events: ReadonlyArray<Omit<OrchestrationV2DomainEvent, "id">>) =>
     ),
   );
 
+// The thread's last activity, which every item event stamps on the thread row.
+const LAST_ACTIVITY = daysAgo(60);
 const writeThread = (value: OrchestrationV2AppThread) =>
   write([
     {
       type: "thread.created",
       threadId: value.id,
       providerInstanceId,
-      occurredAt: NOW,
+      occurredAt: LAST_ACTIVITY,
       payload: value,
     },
     ...items(value.id).map((payload) => ({
       type: "turn-item.updated" as const,
       threadId: value.id,
-      occurredAt: NOW,
+      occurredAt: LAST_ACTIVITY,
       payload,
     })),
+    // Thread events carry their own time; a thread settled today says so here.
+    ...(DateTime.toEpochMillis(value.updatedAt) > DateTime.toEpochMillis(LAST_ACTIVITY)
+      ? [
+          {
+            type: "thread.settled" as const,
+            threadId: value.id,
+            providerInstanceId,
+            occurredAt: value.updatedAt,
+            payload: value,
+          },
+        ]
+      : []),
   ]);
 
 const storedItems = (threadId: ThreadId) =>
@@ -183,10 +209,19 @@ it.effect("trims the tool output of threads settled past the retention, once per
     const retention = yield* HistoryRetention.HistoryRetention;
     const projections = yield* ProjectionStore.ProjectionStoreV2;
     const old = thread("thread:old", daysAgo(15));
-    const recent = thread("thread:recent", daysAgo(13));
-    const open = thread("thread:open", null);
     const running = thread("thread:running", daysAgo(15));
-    yield* Effect.forEach([old, recent, open, running], writeThread, { discard: true });
+    const kept = [
+      thread("thread:recent", daysAgo(13)),
+      thread("thread:open", null),
+      running,
+      // Auto-settle dated this settlement back to the thread's last activity.
+      thread("thread:settled-today", daysAgo(21), { updatedAt: NOW }),
+      thread("thread:pinned", daysAgo(15), { pinnedAt: daysAgo(15) }),
+      thread("thread:snoozed", daysAgo(15), { snoozedUntil: DateTime.add(NOW, { days: 7 }) }),
+      thread("thread:archived", daysAgo(15), { archivedAt: daysAgo(15) }),
+      thread("thread:standing", daysAgo(15), { title: "Dauerthread: Buchhaltung" }),
+    ];
+    yield* Effect.forEach([old, ...kept], writeThread, { discard: true });
     yield* Effect.flatMap(
       SqlClient.SqlClient,
       (sql) => sql`
@@ -197,9 +232,7 @@ it.effect("trims the tool output of threads settled past the retention, once per
     );
     const before = {
       old: yield* storedItems(old.id),
-      recent: yield* storedItems(recent.id),
-      open: yield* storedItems(open.id),
-      running: yield* storedItems(running.id),
+      kept: yield* Effect.forEach(kept, (entry) => storedItems(entry.id)),
     };
 
     const summary = yield* retention.run;
@@ -229,15 +262,16 @@ it.effect("trims the tool output of threads settled past the retention, once per
         { type: "text", text: "Read image file" },
       ],
     });
-    // What the chat shows inline and what is no tool output stay byte for byte, as do other threads.
+    // What the chat shows inline, what is no tool output, and an unfinished item stay byte for
+    // byte, as does every thread the plan keeps.
     assert.deepEqual(after.slice(2), before.old.slice(2));
-    assert.deepEqual(yield* storedItems(recent.id), before.recent);
-    assert.deepEqual(yield* storedItems(open.id), before.open);
-    assert.deepEqual(yield* storedItems(running.id), before.running);
+    assert.deepEqual(yield* Effect.forEach(kept, (entry) => storedItems(entry.id)), before.kept);
 
     // A finished thread is not read again, so output written under the same settlement stays.
-    const late = { ...items(old.id)[0]!, id: itemId(old.id, "late"), ordinal: 50 };
-    yield* write([{ type: "turn-item.updated", threadId: old.id, occurredAt: NOW, payload: late }]);
+    const late = { ...items(old.id)[0]!, id: itemId(old.id, "late"), ordinal: 60 };
+    yield* write([
+      { type: "turn-item.updated", threadId: old.id, occurredAt: daysAgo(20), payload: late },
+    ]);
     assert.deepInclude(yield* retention.run, { threads: 0, items: 0 });
 
     yield* write([
@@ -342,6 +376,64 @@ it.effect.each(changesDuringThePass)("$name", ({ threads, change }) =>
     assert.deepInclude(summary, { threads: 0, items: 0 });
     assert.deepEqual(yield* Effect.forEach(threads, (entry) => storedItems(entry.id)), before);
     assert.deepEqual(yield* sql`SELECT thread_id FROM fork_history_retention`, []);
+  }).pipe(Effect.provide(layerTest(14))),
+);
+
+it.effect("a thread that cannot be trimmed does not keep the others", () =>
+  Effect.gen(function* () {
+    yield* TestClock.setTime(DateTime.toEpochMillis(NOW));
+    const retention = yield* HistoryRetention.HistoryRetention;
+    const sql = yield* SqlClient.SqlClient;
+    const broken = thread("thread:broken", daysAgo(15));
+    const fine = thread("thread:fine", daysAgo(15));
+    yield* Effect.forEach([broken, fine], writeThread, { discard: true });
+    const before = yield* storedItems(broken.id);
+    const failItemScanOfBroken: Statement.Transformer = (statement) => {
+      const [query, parameters] = statement.compile();
+      return query.includes("octet_length(payload_json) AS bytes") && parameters.includes(broken.id)
+        ? Effect.die("unreadable page")
+        : Effect.succeed(statement);
+    };
+
+    const summary = yield* retention.run.pipe(
+      Effect.provideService(Statement.CurrentTransformer, failItemScanOfBroken),
+    );
+
+    assert.deepInclude(summary, { threads: 1, items: 2 });
+    assert.deepEqual(yield* storedItems(broken.id), before);
+    // Only the trimmed thread is noted as finished, so the next pass tries the other again.
+    assert.deepEqual(yield* sql`SELECT thread_id FROM fork_history_retention`, [
+      { thread_id: fine.id },
+    ]);
+  }).pipe(Effect.provide(layerTest(14))),
+);
+
+it.effect("turning the setting off stops a pass that is under way", () =>
+  Effect.gen(function* () {
+    yield* TestClock.setTime(DateTime.toEpochMillis(NOW));
+    const retention = yield* HistoryRetention.HistoryRetention;
+    const settings = yield* Settings.ServerSettingsService;
+    const threads = [thread("thread:first", daysAgo(15)), thread("thread:second", daysAgo(15))];
+    yield* Effect.forEach(threads, writeThread, { discard: true });
+    const before = yield* Effect.forEach(threads, (entry) => storedItems(entry.id));
+    let scans = 0;
+    const turnOffAtFirstItemScan: Statement.Transformer = (statement) => {
+      if (!statement.compile()[0].includes("octet_length(payload_json) AS bytes")) {
+        return Effect.succeed(statement);
+      }
+      scans += 1;
+      return settings
+        .updateSettings({ settledHistoryRetentionDays: null })
+        .pipe(Effect.orDie, Effect.as(statement));
+    };
+
+    const summary = yield* retention.run.pipe(
+      Effect.provideService(Statement.CurrentTransformer, turnOffAtFirstItemScan),
+    );
+
+    assert.equal(scans, 1);
+    assert.deepInclude(summary, { threads: 0, items: 0 });
+    assert.deepEqual(yield* Effect.forEach(threads, (entry) => storedItems(entry.id)), before);
   }).pipe(Effect.provide(layerTest(14))),
 );
 

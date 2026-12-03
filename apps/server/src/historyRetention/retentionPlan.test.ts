@@ -12,9 +12,11 @@ const thread = (threadId: string, extra: Partial<RetentionThread> = {}): Retenti
   deleted: false,
   archived: false,
   settledAt: daysAgo(30),
+  updatedAt: daysAgo(30),
   pinned: false,
   snoozed: false,
   running: false,
+  parentThreadId: null,
   rootThreadId: threadId,
   forkSourceThreadId: null,
   ...extra,
@@ -29,7 +31,9 @@ it("takes only threads settled before the cutoff that nothing protects", () => {
   assert.deepEqual(
     past([
       thread("old"),
-      thread("recent", { settledAt: daysAgo(13) }),
+      thread("recent", { settledAt: daysAgo(13), updatedAt: daysAgo(13) }),
+      // Auto-settle dated this one back to its last activity three weeks ago.
+      thread("settled-today", { settledAt: daysAgo(21), updatedAt: daysAgo(0) }),
       thread("open", { settledAt: null }),
       thread("pinned", { pinned: true }),
       thread("snoozed", { snoozed: true }),
@@ -57,6 +61,27 @@ it("a thread under a main thread waits for it, unless that one is deleted", () =
       thread("lost", { rootThreadId: "never-stored" }),
     ]),
     ["main", "child", "orphan", "lost"],
+  );
+});
+
+it("a thread under a fork waits for the fork as well as for the main thread", () => {
+  const under = (threadId: string, parentThreadId: string, extra: Partial<RetentionThread> = {}) =>
+    thread(threadId, { parentThreadId, rootThreadId: "main", ...extra });
+  assert.deepEqual(
+    past([
+      thread("main"),
+      under("open-fork", "main", { settledAt: null, forkSourceThreadId: "main" }),
+      under("subagent-of-open-fork", "open-fork"),
+      under("nested-below-open-fork", "subagent-of-open-fork"),
+      under("standing-fork", "main", { title: "Dauerthread: Wartung" }),
+      under("subagent-of-standing-fork", "standing-fork"),
+      under("old-side-chat", "main"),
+      under("subagent-of-old-side-chat", "old-side-chat"),
+      under("deleted-subagent", "main", { deleted: true }),
+      under("below-deleted-subagent", "deleted-subagent"),
+    ]),
+    // The open fork still shows the main thread, so that one stays whole too.
+    ["old-side-chat", "subagent-of-old-side-chat", "below-deleted-subagent"],
   );
 });
 

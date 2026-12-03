@@ -42,8 +42,9 @@ const PASS_INTERVAL = Duration.hours(6);
 const DAY_MS = 86_400_000;
 // A smaller row has at most a few kilobytes to give, less than rewriting it is worth.
 const MIN_PAYLOAD_BYTES = 8192;
-// Bounds how long one transaction holds the writer; a single row can be megabytes of image.
+// Both bound how long one transaction holds the writer; a single row can be megabytes of image.
 const BATCH_SIZE = 8;
+const BATCH_BYTES = 1024 * 1024;
 
 interface PlannedThread {
   readonly threadId: string;
@@ -63,9 +64,11 @@ const make = Effect.gen(function* () {
       readonly deleted: number;
       readonly archived: number;
       readonly settledAt: string | null;
+      readonly updatedAt: string;
       readonly pinned: number;
       readonly snoozed: number;
       readonly running: number;
+      readonly parentThreadId: string | null;
       readonly rootThreadId: string | null;
       readonly forkSourceThreadId: string | null;
     }>`
@@ -76,6 +79,7 @@ const make = Effect.gen(function* () {
         archived_at IS NOT NULL AS archived,
         CASE WHEN json_extract(payload_json, '$.settledOverride') = 'settled'
           THEN json_extract(payload_json, '$.settledAt') END AS "settledAt",
+        updated_at AS "updatedAt",
         json_extract(payload_json, '$.pinnedAt') IS NOT NULL AS pinned,
         json_extract(payload_json, '$.snoozedUntil') IS NOT NULL AS snoozed,
         -- A scheduled task can run in a thread that stays settled.
@@ -84,6 +88,7 @@ const make = Effect.gen(function* () {
           WHERE run.thread_id = thread.thread_id
             AND run.status IN ('queued', 'preparing', 'starting', 'running', 'waiting')
         ) AS running,
+        json_extract(payload_json, '$.lineage.parentThreadId') AS "parentThreadId",
         json_extract(payload_json, '$.lineage.rootThreadId') AS "rootThreadId",
         CASE WHEN json_extract(payload_json, '$.forkedFrom.type') = 'run'
           THEN json_extract(payload_json, '$.forkedFrom.threadId') END AS "forkSourceThreadId"
@@ -117,44 +122,72 @@ const make = Effect.gen(function* () {
   `;
 
   /**
+   * The time a thread must be settled before, or null while the setting is off. Read for every
+   * thread and batch, so turning the setting off or raising it stops a pass that is under way.
+   */
+  const settledBefore = (passStartedAt: number) =>
+    settings.getSettings.pipe(
+      Effect.map((current) => {
+        const days = settledHistoryRetentionDays(current);
+        return days === null ? null : passStartedAt - days * DAY_MS;
+      }),
+    );
+
+  /**
    * Plans the thread's family again: the pass rests between batches, and meanwhile a thread can
-   * be continued, its main thread pinned, or a fork of it opened. Run forks stay in the family.
+   * be continued, a thread above it pinned, or a fork of it opened. Run forks stay in the family.
    */
   const stillPast = Effect.fn("HistoryRetention.stillPast")(function* (
     thread: PlannedThread,
-    settledBefore: number,
+    passStartedAt: number,
   ) {
+    const before = yield* settledBefore(passStartedAt);
+    if (before === null) return false;
     const family = yield* readThreads(thread.rootThreadId ?? thread.threadId);
-    return threadsPastRetention(family, settledBefore).some(
+    return threadsPastRetention(family, before).some(
       (current) => current.threadId === thread.threadId && current.settledAt === thread.settledAt,
     );
   });
 
+  const trimmable = (threadId: string) => sql`
+    thread_id = ${threadId}
+    AND type IN ('command_execution', 'dynamic_tool')
+    AND status NOT IN ('pending', 'running', 'waiting')
+    -- What the chat shows inline (rendered pages, viewed images, sent messages) stays whole.
+    AND inline_work_output = 0
+    AND octet_length(payload_json) > ${MIN_PAYLOAD_BYTES}
+  `;
+
   /** Undefined when the thread changed during the pass; a later pass takes it again. */
   const trimThread = Effect.fn("HistoryRetention.trimThread")(function* (
     thread: PlannedThread,
-    settledBefore: number,
+    passStartedAt: number,
     rest: Effect.Effect<void>,
   ) {
-    const candidates = yield* sql<{ readonly rowid: number }>`
-      SELECT rowid FROM orchestration_v2_projection_turn_items
-      WHERE thread_id = ${thread.threadId}
-        AND type IN ('command_execution', 'dynamic_tool')
-        AND status NOT IN ('pending', 'running', 'waiting')
-        -- What the chat shows inline (rendered pages, viewed images, sent messages) stays whole.
-        AND inline_work_output = 0
-        AND octet_length(payload_json) > ${MIN_PAYLOAD_BYTES}
+    const candidates = yield* sql<{ readonly rowid: number; readonly bytes: number }>`
+      SELECT rowid, octet_length(payload_json) AS bytes
+      FROM orchestration_v2_projection_turn_items
+      WHERE ${trimmable(thread.threadId)}
     `.pipe(NodeSqliteClient.readOnly);
     let items = 0;
     let bytes = 0;
-    for (let offset = 0; offset < candidates.length; offset += BATCH_SIZE) {
-      const batch = candidates.slice(offset, offset + BATCH_SIZE).map((row) => row.rowid);
+    for (let next = 0; next < candidates.length;) {
+      const batch: Array<number> = [];
+      for (
+        let batchBytes = 0;
+        next < candidates.length && batch.length < BATCH_SIZE && batchBytes < BATCH_BYTES;
+        next += 1
+      ) {
+        batch.push(candidates[next]!.rowid);
+        batchBytes += candidates[next]!.bytes;
+      }
       const unchanged = yield* sql.withTransaction(
         Effect.gen(function* () {
-          if (!(yield* stillPast(thread, settledBefore))) return false;
+          if (!(yield* stillPast(thread, passStartedAt))) return false;
+          // The row ids come from an earlier read, so the row is matched again.
           const rows = yield* sql<{ readonly rowid: number; readonly payload_json: string }>`
             SELECT rowid, payload_json FROM orchestration_v2_projection_turn_items
-            WHERE rowid IN ${sql.in(batch)}
+            WHERE rowid IN ${sql.in(batch)} AND ${trimmable(thread.threadId)}
           `;
           for (const row of rows) {
             const trimmed = trimStoredToolOutput(row.payload_json);
@@ -186,13 +219,13 @@ const make = Effect.gen(function* () {
 
   const pass = Effect.fn("HistoryRetention.pass")(
     function* (rest: Effect.Effect<void>) {
-      const days = settledHistoryRetentionDays(yield* settings.getSettings);
+      const passStartedAt = yield* Clock.currentTimeMillis;
       const summary = { threads: 0, items: 0, bytes: 0 };
-      if (days === null) return summary;
-      const settledBefore = (yield* Clock.currentTimeMillis) - days * DAY_MS;
+      const before = yield* settledBefore(passStartedAt);
+      if (before === null) return summary;
       const past = threadsPastRetention(
         yield* readThreads().pipe(NodeSqliteClient.readOnly),
-        settledBefore,
+        before,
       );
       if (past.length === 0) return summary;
       yield* ensureDoneTable;
@@ -204,7 +237,16 @@ const make = Effect.gen(function* () {
       for (const thread of past) {
         // A thread settled again since has new output to trim.
         if (done.get(thread.threadId) === thread.settledAt) continue;
-        const trimmed = yield* trimThread(thread, settledBefore, rest);
+        if ((yield* settledBefore(passStartedAt)) === null) break;
+        const trimmed = yield* trimThread(thread, passStartedAt, rest).pipe(
+          // One thread that cannot be trimmed must not keep the ones after it, pass after pass.
+          Effect.catchCause((cause) =>
+            Effect.logWarning("Could not trim a settled thread", {
+              threadId: thread.threadId,
+              cause,
+            }).pipe(Effect.as(undefined)),
+          ),
+        );
         if (trimmed === undefined) continue;
         yield* sql`
           INSERT INTO fork_history_retention (thread_id, settled_at)
@@ -239,7 +281,10 @@ const make = Effect.gen(function* () {
     const summary = yield* pass(rest);
     if (summary.items > 0) yield* Effect.logInfo("Trimmed settled thread history", summary);
   }).pipe(
-    Effect.catch((cause) => Effect.logWarning("Settled thread history trim failed", { cause })),
+    // A defect must not end the schedule either.
+    Effect.catchCause((cause) =>
+      Effect.logWarning("Settled thread history trim failed", { cause }),
+    ),
   );
 
   yield* forkParked(
