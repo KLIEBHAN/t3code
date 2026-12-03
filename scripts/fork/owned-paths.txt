@@ -102,3 +102,6 @@ apps/mobile/src/features/threads/ThreadNavigationSidebar.tsx
 apps/mobile/src/features/threads/threadListV2.ts
 apps/mobile/src/features/threads/threadListV2.test.ts
 apps/mobile/src/features/threads/useThreadListV2.ts
+apps/server/src/historyRetention/
+apps/server/src/server.ts
+apps/server/src/serverSettings.ts
