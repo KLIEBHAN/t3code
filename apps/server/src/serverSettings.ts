@@ -594,6 +594,8 @@ function decodeSettingsFile(
           ...managed.defaults,
           continueThreadsAfterServerUpdate: false,
           usageHistoryRetentionDays: "unlimited",
+          // Fork: trimming is on by default, and the unreadable file may have turned it off.
+          settledHistoryRetentionDays: null,
           requireConnectDeviceApproval: true,
           enablePreviewTunnel: false,
           enableAgentBrowserAccess: false,

@@ -7,6 +7,7 @@ import {
   DEFAULT_WORKFLOW_SKIPPED_RUNS_KEPT,
   DraftCompletionThinking,
   MAX_WORKFLOW_SKIPPED_RUNS_KEPT,
+  settledHistoryRetentionDays,
 } from "@t3tools/contracts";
 import { T, useGT, useMessages } from "gt-react";
 
@@ -54,6 +55,8 @@ export function LabsSettingsPanel() {
         <DraftCompletionThinkingRow />
         {/* Fork: the composer keys for suggestions. */}
         <SuggestionKeysRow />
+        {/* Fork: when the tool output of settled threads is trimmed. */}
+        <SettledHistoryRetentionRow />
         <SimlockHostsRow />
         <FastWorktreeCheckoutRow />
         <AgentFeedbackRow />
@@ -481,6 +484,51 @@ function SuggestionKeysRow() {
             </div>
           ))}
         </dl>
+      }
+    />
+  );
+}
+
+// Fork: the Select value that stands for keeping all tool output.
+const KEEP_HISTORY = "keep";
+const HISTORY_RETENTION_DAYS = [7, 14, 30, 90];
+
+/** Fork: picks after how many settled days the server trims a thread's tool output. */
+function SettledHistoryRetentionRow() {
+  const days = settledHistoryRetentionDays(useScopedSettings());
+  const updateSettings = useUpdateScopedSettings();
+  const label = (value: number) => `After ${value} days`;
+  return (
+    <SettingsRow
+      serverScoped
+      id="settled-history-retention"
+      title="Trim tool output of settled threads"
+      settingKeys={["settledHistoryRetentionDays"]}
+      description="Keeps the database small: a thread settled and unchanged this long loses the images in its tool results and all but the end of long tool output, for good. Messages, reasoning, and diffs stay."
+      control={
+        <Select
+          value={days === null ? KEEP_HISTORY : String(days)}
+          onValueChange={(next) => {
+            if (next === null) return;
+            updateSettings({
+              settledHistoryRetentionDays: next === KEEP_HISTORY ? null : Number(next),
+            });
+          }}
+        >
+          <SelectTrigger size="sm" className="w-full sm:w-56" aria-label="Trim tool output">
+            <SelectValue>{days === null ? "Never" : label(days)}</SelectValue>
+          </SelectTrigger>
+          <SelectPopup align="end" alignItemWithTrigger={false}>
+            <SelectItem hideIndicator value={KEEP_HISTORY}>
+              Never
+            </SelectItem>
+            {HISTORY_RETENTION_DAYS.map((value) => (
+              <SelectItem hideIndicator key={value} value={String(value)}>
+                {label(value)}
+              </SelectItem>
+            ))}
+          </SelectPopup>
+        </Select>
       }
     />
   );
