@@ -50,6 +50,14 @@ const threadDeletion = Layer.unwrap(
         Effect.gen(function* () {
           if (command.type !== "thread.delete") return yield* Effect.die(command.type);
           const { thread } = yield* projections.getThreadProjection(command.threadId);
+          if (
+            command.onlyIfSettledAt === undefined ||
+            thread.settledAt === null ||
+            DateTime.toEpochMillis(command.onlyIfSettledAt) !==
+              DateTime.toEpochMillis(thread.settledAt)
+          ) {
+            return { sequence: 0, storedEvents: [] };
+          }
           const storedEvents = yield* sink.write({
             events: [
               {

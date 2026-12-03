@@ -3519,6 +3519,11 @@ export const OrchestrationV2Command = Schema.Union([
     threadId: ThreadId,
     /** Delete only a thread with no runs and no messages; otherwise succeed without a change. */
     onlyIfUnused: Schema.optional(Schema.Boolean),
+    /**
+     * Fork: delete only a thread still settled at this time, neither pinned, snoozed, nor archived,
+     * with no run in progress and no thread to take along; otherwise succeed without a change.
+     */
+    onlyIfSettledAt: Schema.optional(Schema.DateTimeUtc),
   }),
   Schema.Struct({
     type: Schema.Literal("thread.settle"),

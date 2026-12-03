@@ -2,9 +2,11 @@ import { CommandId, ThreadId, settledHistoryRetentionDays } from "@t3tools/contr
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
+import * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as Schedule from "effect/Schedule";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
@@ -210,17 +212,23 @@ const make = Effect.gen(function* () {
     thread: PlannedThread,
     settledBefore: number,
   ) {
-    // A delete takes the thread's subagent threads and side chats along; the plan lets a thread
-    // go only once none is left.
-    if (!(yield* stillPlanned("remove", thread, settledBefore).pipe(NodeSqliteClient.readOnly))) {
+    const settledAt = thread.settledAt === null ? undefined : DateTime.make(thread.settledAt);
+    if (
+      settledAt === undefined ||
+      Option.isNone(settledAt) ||
+      !(yield* stillPlanned("remove", thread, settledBefore).pipe(NodeSqliteClient.readOnly))
+    ) {
       return false;
     }
-    yield* threadManagement.dispatch({
+    // The orchestrator checks the thread itself once more under its locks; a retry after a
+    // refusal needs a command id of its own.
+    const { storedEvents } = yield* threadManagement.dispatch({
       type: "thread.delete",
-      commandId: CommandId.make(`history-retention:delete:${thread.threadId}`),
+      commandId: CommandId.make(`history-retention:delete:${thread.threadId}:${settledBefore}`),
       threadId: ThreadId.make(thread.threadId),
+      onlyIfSettledAt: settledAt.value,
     });
-    return true;
+    return storedEvents.length > 0;
   });
 
   const pass = Effect.fn("HistoryRetention.pass")(

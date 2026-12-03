@@ -3825,6 +3825,98 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
     }),
   );
 
+  // Fork: history retention deletes a subagent thread only as it planned it.
+  it.effect("a delete for a thread settled at a given time leaves one that changed since", () =>
+    Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const eventSink = yield* EventSink.EventSinkV2;
+      const now = yield* DateTime.now;
+      const settledAt = DateTime.subtract(now, { days: 15 });
+      const parentId = ThreadId.make("runtime-delete-settled-parent");
+      yield* orchestrator.dispatch({
+        type: "thread.create",
+        commandId: CommandId.make("runtime-delete-settled-create"),
+        createdBy: "user",
+        creationSource: "web",
+        threadId: parentId,
+        projectId: ProjectId.make("runtime-delete-settled-project"),
+        title: "Parent",
+        modelSelection,
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        branch: null,
+        worktreePath: null,
+      });
+      const parent = (yield* orchestrator.getThreadProjection(parentId)).thread;
+      const subagent = (name: string, extra: Partial<typeof parent> = {}) => {
+        const id = ThreadId.make(`runtime-delete-settled-${name}`);
+        return {
+          id: EventId.make(`runtime-delete-settled-${name}-created`),
+          type: "thread.created" as const,
+          threadId: id,
+          occurredAt: now,
+          payload: {
+            ...parent,
+            id,
+            creationSource: "provider" as const,
+            settledOverride: "settled" as const,
+            settledAt,
+            lineage: {
+              parentThreadId: parentId,
+              rootThreadId: parentId,
+              relationshipToParent: "subagent" as const,
+            },
+            ...extra,
+          },
+        };
+      };
+      const withChild = subagent("with-child");
+      yield* eventSink.write({
+        events: [
+          subagent("idle"),
+          subagent("resettled", { settledAt: DateTime.subtract(now, { days: 1 }) }),
+          subagent("continued", { settledOverride: "active", settledAt: null }),
+          subagent("pinned", { pinnedAt: now }),
+          withChild,
+          subagent("child", {
+            lineage: {
+              parentThreadId: withChild.threadId,
+              rootThreadId: parentId,
+              relationshipToParent: "subagent",
+            },
+          }),
+        ],
+      });
+
+      const deletedAfterDelete = Effect.fn("test.deletedAfterDelete")(function* (name: string) {
+        const threadId = ThreadId.make(`runtime-delete-settled-${name}`);
+        yield* orchestrator.dispatch({
+          type: "thread.delete",
+          commandId: CommandId.make(`runtime-delete-settled-delete-${name}`),
+          threadId,
+          onlyIfSettledAt: settledAt,
+        });
+        return (yield* orchestrator.getThreadProjection(threadId)).thread.deletedAt !== null;
+      });
+
+      assert.deepEqual(
+        yield* Effect.forEach(
+          ["idle", "resettled", "continued", "pinned", "with-child", "child"],
+          (name) => deletedAfterDelete(name).pipe(Effect.map((deleted) => [name, deleted])),
+        ),
+        [
+          ["idle", true],
+          ["resettled", false],
+          ["continued", false],
+          ["pinned", false],
+          // Deleting it would take its own subagent thread along.
+          ["with-child", false],
+          ["child", true],
+        ],
+      );
+    }),
+  );
+
   it.effect("applies lifecycle commands idempotently and emits archive/removal shell deltas", () =>
     Effect.gen(function* () {
       const orchestrator = yield* Orchestrator.OrchestratorV2;
