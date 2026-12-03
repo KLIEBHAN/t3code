@@ -9,6 +9,8 @@ export interface RetentionThread {
   readonly archived: boolean;
   /** When the thread was settled, as stored; null while it is not settled. */
   readonly settledAt: string | null;
+  /** When the thread row last changed. */
+  readonly updatedAt: string;
   readonly pinned: boolean;
   readonly snoozed: boolean;
   /** A run of the thread is queued or in progress. */
@@ -21,12 +23,13 @@ export interface RetentionThread {
 }
 
 /**
- * `trim`: threads settled before `settledBeforeMs` that nothing protects. `remove`: their subagent
- * threads, and settled ones of deleted threads, children before parents. FORK.md has the rules.
+ * `trim`: threads settled and unchanged since before `beforeMs` that nothing protects. `remove`:
+ * their subagent threads, and settled ones of deleted threads, children before parents. FORK.md
+ * has the rules.
  */
 export function planRetention<Thread extends RetentionThread>(
   threads: ReadonlyArray<Thread>,
-  settledBeforeMs: number,
+  beforeMs: number,
 ): { readonly trim: ReadonlyArray<Thread>; readonly remove: ReadonlyArray<Thread> } {
   const byId = new Map(threads.map((thread) => [thread.threadId, thread]));
   const known = (threadId: string | null) => (threadId === null ? undefined : byId.get(threadId));
@@ -39,20 +42,33 @@ export function planRetention<Thread extends RetentionThread>(
     !thread.title.startsWith(STANDING_THREAD_TITLE_PREFIX) &&
     thread.settledAt !== null;
   const settledLongAgo = (thread: RetentionThread) =>
-    settledIdle(thread) && Date.parse(thread.settledAt ?? "") < settledBeforeMs;
-  const mainThread = (thread: RetentionThread) =>
-    thread.rootThreadId === thread.threadId ? undefined : known(thread.rootThreadId);
+    settledIdle(thread) &&
+    Date.parse(thread.settledAt ?? "") < beforeMs &&
+    // Auto-settle dates a settlement back to the thread's last activity, so a thread settled
+    // today can carry a date from weeks ago. Settling changes the row.
+    Date.parse(thread.updatedAt) < beforeMs;
+  // The main thread and every parent on the way to it: a fork carries its source's main thread,
+  // so a thread under a fork has the fork above it too. A deleted thread protects nothing.
+  const waitsForOneAbove = (thread: RetentionThread) => {
+    const above = new Set<string>();
+    if (thread.rootThreadId !== null) above.add(thread.rootThreadId);
+    let parentThreadId = thread.parentThreadId;
+    for (let depth = 0; parentThreadId !== null && depth < MAX_NESTING; depth += 1) {
+      above.add(parentThreadId);
+      parentThreadId = byId.get(parentThreadId)?.parentThreadId ?? null;
+    }
+    above.delete(thread.threadId);
+    return [...above].some((threadId) => {
+      const ancestor = byId.get(threadId);
+      return ancestor !== undefined && !ancestor.deleted && !settledLongAgo(ancestor);
+    });
+  };
 
-  // A thread under a main thread waits until that one qualifies too.
   const past = new Set<string>();
   for (const thread of threads) {
-    if (!settledLongAgo(thread)) continue;
-    const main = mainThread(thread);
-    // A deleted main thread protects nothing.
-    if (main !== undefined && !main.deleted && !settledLongAgo(main)) continue;
-    past.add(thread.threadId);
+    if (settledLongAgo(thread) && !waitsForOneAbove(thread)) past.add(thread.threadId);
   }
-  // A source that a remaining run fork shows stays whole; each round moves one fork up a chain.
+  // Each round moves one step up a chain of forks.
   for (let changed = true; changed;) {
     changed = false;
     for (const thread of threads) {
@@ -66,7 +82,7 @@ export function planRetention<Thread extends RetentionThread>(
   const removable = new Set<string>();
   for (const thread of threads) {
     if (!thread.subagent || !settledIdle(thread)) continue;
-    const main = mainThread(thread);
+    const main = thread.rootThreadId === thread.threadId ? undefined : known(thread.rootThreadId);
     const orphaned = main?.deleted === true || known(thread.parentThreadId)?.deleted === true;
     // A main thread on another machine is unknown here; its subagent threads are only trimmed.
     const expired = past.has(thread.threadId) && main !== undefined && past.has(main.threadId);

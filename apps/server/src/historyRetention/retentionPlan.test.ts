@@ -12,6 +12,7 @@ const thread = (threadId: string, extra: Partial<RetentionThread> = {}): Retenti
   deleted: false,
   archived: false,
   settledAt: daysAgo(30),
+  updatedAt: daysAgo(30),
   pinned: false,
   snoozed: false,
   running: false,
@@ -21,8 +22,6 @@ const thread = (threadId: string, extra: Partial<RetentionThread> = {}): Retenti
   forkSourceThreadId: null,
   ...extra,
 });
-const subagent = (threadId: string, parentThreadId: string, extra: Partial<RetentionThread> = {}) =>
-  thread(threadId, { subagent: true, parentThreadId, rootThreadId: parentThreadId, ...extra });
 
 const plan = (threads: ReadonlyArray<RetentionThread>) => {
   const { trim, remove } = planRetention(
@@ -34,12 +33,16 @@ const plan = (threads: ReadonlyArray<RetentionThread>) => {
     remove: remove.map((entry) => entry.threadId),
   };
 };
+// Threads that are no subagent threads are never removed.
+const past = (threads: ReadonlyArray<RetentionThread>) => plan(threads).trim;
 
-it("trims only threads settled before the cutoff that nothing protects", () => {
+it("takes only threads settled before the cutoff that nothing protects", () => {
   assert.deepEqual(
-    plan([
+    past([
       thread("old"),
-      thread("recent", { settledAt: daysAgo(13) }),
+      thread("recent", { settledAt: daysAgo(13), updatedAt: daysAgo(13) }),
+      // Auto-settle dated this one back to its last activity three weeks ago.
+      thread("settled-today", { settledAt: daysAgo(21), updatedAt: daysAgo(0) }),
       thread("open", { settledAt: null }),
       thread("pinned", { pinned: true }),
       thread("snoozed", { snoozed: true }),
@@ -49,32 +52,52 @@ it("trims only threads settled before the cutoff that nothing protects", () => {
       thread("standing", { title: "Dauerthread: Buchhaltung" }),
       thread("unreadable", { settledAt: "not a date" }),
     ]),
-    { trim: ["old"], remove: [] },
+    ["old"],
   );
 });
 
-it("a thread under a main thread waits for it", () => {
+it("a thread under a main thread waits for it, unless that one is deleted", () => {
   assert.deepEqual(
-    plan([
+    past([
       thread("main"),
-      thread("side", { parentThreadId: "main", rootThreadId: "main" }),
+      thread("child", { rootThreadId: "main" }),
       thread("open-main", { settledAt: null }),
-      thread("side-of-open", { parentThreadId: "open-main", rootThreadId: "open-main" }),
-      subagent("subagent-of-open", "open-main"),
+      thread("child-of-open", { rootThreadId: "open-main" }),
       thread("pinned-main", { pinned: true }),
-      subagent("subagent-of-pinned", "pinned-main"),
-      subagent("remote", "never-stored"),
+      thread("child-of-pinned", { rootThreadId: "pinned-main" }),
+      thread("deleted-main", { deleted: true }),
+      thread("orphan", { rootThreadId: "deleted-main" }),
+      thread("lost", { rootThreadId: "never-stored" }),
     ]),
-    // A main thread on another machine protects nothing, but nothing is deleted for it either.
-    { trim: ["main", "side", "remote"], remove: [] },
+    ["main", "child", "orphan", "lost"],
+  );
+});
+
+it("a thread under a fork waits for the fork as well as for the main thread", () => {
+  const under = (threadId: string, parentThreadId: string, extra: Partial<RetentionThread> = {}) =>
+    thread(threadId, { parentThreadId, rootThreadId: "main", ...extra });
+  assert.deepEqual(
+    past([
+      thread("main"),
+      under("open-fork", "main", { settledAt: null, forkSourceThreadId: "main" }),
+      under("subagent-of-open-fork", "open-fork"),
+      under("nested-below-open-fork", "subagent-of-open-fork"),
+      under("standing-fork", "main", { title: "Dauerthread: Wartung" }),
+      under("subagent-of-standing-fork", "standing-fork"),
+      under("old-side-chat", "main"),
+      under("subagent-of-old-side-chat", "old-side-chat"),
+      under("deleted-subagent", "main", { deleted: true }),
+      under("below-deleted-subagent", "deleted-subagent"),
+    ]),
+    // The open fork still shows the main thread, so that one stays whole too.
+    ["old-side-chat", "subagent-of-old-side-chat", "below-deleted-subagent"],
   );
 });
 
 it("a source stays whole while a remaining run fork shows it, through a chain of forks", () => {
   assert.deepEqual(
-    plan([
+    past([
       thread("source"),
-      subagent("subagent-of-source", "source"),
       thread("fork", { forkSourceThreadId: "source" }),
       thread("open-fork", { settledAt: null, forkSourceThreadId: "fork" }),
       thread("other-source"),
@@ -82,33 +105,49 @@ it("a source stays whole while a remaining run fork shows it, through a chain of
       thread("freed-source"),
       thread("deleted-fork", { deleted: true, forkSourceThreadId: "freed-source" }),
     ]),
-    // The subagent of a source that stays whole is trimmed, not deleted.
-    { trim: ["subagent-of-source", "other-source", "old-fork", "freed-source"], remove: [] },
+    ["other-source", "old-fork", "freed-source"],
   );
 });
 
 it("removes the subagent threads of long-settled and of deleted main threads, children first", () => {
+  const subagent = (
+    threadId: string,
+    parentThreadId: string,
+    extra: Partial<RetentionThread> = {},
+  ) => thread(threadId, { subagent: true, parentThreadId, rootThreadId: "main", ...extra });
+  const recently = { settledAt: daysAgo(3), updatedAt: daysAgo(3) };
   assert.deepEqual(
     plan([
       thread("main"),
       subagent("child", "main"),
-      subagent("grandchild", "child", { rootThreadId: "main" }),
-      subagent("recent-child", "main", { settledAt: daysAgo(3) }),
+      subagent("grandchild", "child"),
+      subagent("recent-child", "main", recently),
       subagent("open-child", "main", { settledAt: null }),
       subagent("pinned-child", "main", { pinned: true }),
       // Deleting this one would take its side chat along.
       subagent("child-with-side-chat", "main"),
       thread("side-chat", { parentThreadId: "child-with-side-chat", rootThreadId: "main" }),
-      thread("recent-main", { settledAt: daysAgo(3) }),
-      subagent("child-of-recent", "recent-main"),
+      thread("recent-main", recently),
+      subagent("child-of-recent", "recent-main", { rootThreadId: "recent-main" }),
       thread("deleted-main", { deleted: true }),
-      subagent("orphan", "deleted-main", { settledAt: daysAgo(3) }),
-      subagent("open-orphan", "deleted-main", { settledAt: null }),
+      subagent("orphan", "deleted-main", { rootThreadId: "deleted-main", ...recently }),
+      subagent("open-orphan", "deleted-main", { rootThreadId: "deleted-main", settledAt: null }),
       subagent("deleted-child", "main", { deleted: true }),
-      subagent("orphan-of-child", "deleted-child", { rootThreadId: "main", settledAt: daysAgo(3) }),
+      subagent("orphan-of-child", "deleted-child", recently),
+      // A main thread on another machine protects nothing, but nothing is deleted for it either.
+      subagent("remote", "never-stored", { rootThreadId: "never-stored" }),
+      // The open fork shows its source, which stays whole, so the source's subagent stays too.
+      thread("source"),
+      subagent("subagent-of-source", "source", { rootThreadId: "source" }),
+      thread("open-fork", {
+        settledAt: null,
+        parentThreadId: "source",
+        rootThreadId: "source",
+        forkSourceThreadId: "source",
+      }),
     ]),
     {
-      trim: ["main", "child-with-side-chat", "side-chat"],
+      trim: ["main", "child-with-side-chat", "side-chat", "remote", "subagent-of-source"],
       remove: ["grandchild", "child", "orphan", "orphan-of-child"],
     },
   );

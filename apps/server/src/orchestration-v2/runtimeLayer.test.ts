@@ -3708,6 +3708,25 @@ const writeHtmlRenderRun = Effect.fn("test.writeHtmlRenderRun")(function* (input
   return { runId, pagePath };
 });
 
+// Fork: a watch start reads the host for its baseline. These tests have no host, so the read
+// fails the way an unreachable one does and the watch starts unseeded.
+const hostUnreachable = (operation: string) =>
+  new PullRequestOperationError({
+    operation,
+    detail: "host read failed",
+    cause: new PullRequestProviderError({
+      provider: SourceControlProviderKind.make("github"),
+      operation,
+      reason: "failed",
+      detail: "host read failed",
+    }),
+  });
+const unreadableHost = {
+  invalidate: () => Effect.void,
+  detail: () => Effect.fail(hostUnreachable("detail")),
+  activity: () => Effect.fail(hostUnreachable("activity")),
+};
+
 it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
   it.effect("deleting a thread deletes its subagent threads", () =>
     Effect.gen(function* () {
@@ -4755,6 +4774,7 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
             ),
             Layer.provide(
               Layer.mock(PullRequestService.PullRequestService)({
+                ...unreadableHost,
                 addressedProject: () => Effect.undefined,
                 summary: (ref) =>
                   Effect.succeed({
@@ -4809,6 +4829,7 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
             Layer.provide(NodeCrypto.layerSecureRandom),
             Layer.provide(
               Layer.mock(PullRequestService.PullRequestService)({
+                ...unreadableHost,
                 addressedProject: () =>
                   Effect.suspend(() => {
                     const hold = lookups[lookup++];
