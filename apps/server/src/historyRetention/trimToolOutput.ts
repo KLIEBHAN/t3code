@@ -36,7 +36,7 @@ function trimValue(value: unknown, depth = 0): unknown {
   if (typeof value === "string") {
     if (value.length <= TRIM_ABOVE_CHARACTERS) return value;
     // The end of encoded bytes tells a reader nothing.
-    return ENCODED_DATA.test(value.slice(0, 1024))
+    return ENCODED_DATA.test(value)
       ? `[${count(value.length)} characters of encoded data removed to save space]`
       : keepEnd(value);
   }
@@ -56,30 +56,26 @@ function trimValue(value: unknown, depth = 0): unknown {
     return { type: "text", text: `[${image.mimeType} image removed to save space]` };
   }
   let changed = false;
-  const next: Record<string, unknown> = {};
-  for (const [key, entry] of Object.entries(value)) {
+  const entries = Object.entries(value).map(([key, entry]): [string, unknown] => {
     const trimmed = trimValue(entry, depth + 1);
     changed ||= trimmed !== entry;
-    next[key] = trimmed;
-  }
-  return changed ? next : value;
+    return [key, trimmed];
+  });
+  // Assigning a parsed "__proto__" key would set the prototype and drop the field.
+  return changed ? Object.fromEntries(entries) : value;
 }
 
-/** Whether every field clients and attachment retention read from a tool's output survived. */
+/**
+ * Whether clients and attachment retention read the same from a tool's output as before. A cut
+ * can also bring a field into the reader's size budget, and a link that was never shown counts.
+ */
 function keepsToolMetadata(toolName: string | null, before: unknown, after: unknown): boolean {
-  const kept = compactDynamicToolOutput(before, toolName);
-  const left = compactDynamicToolOutput(after, toolName);
-  if (kept?.isError !== left?.isError) return false;
-  const leftFields = new Map(Object.entries(left ?? {}));
-  const sameFields = Object.entries(kept ?? {}).every(
-    ([key, field]) => JSON.stringify(field) === JSON.stringify(leftFields.get(key)),
-  );
-  const recording = previewRecordingIdFromToolItem({ toolName, output: before });
-  return (
-    sameFields &&
-    (recording === undefined ||
-      recording === previewRecordingIdFromToolItem({ toolName, output: after }))
-  );
+  const read = (output: unknown) =>
+    JSON.stringify([
+      compactDynamicToolOutput(output, toolName) ?? null,
+      previewRecordingIdFromToolItem({ toolName, output }) ?? null,
+    ]);
+  return read(before) === read(after);
 }
 
 export interface TrimmedToolOutput {
