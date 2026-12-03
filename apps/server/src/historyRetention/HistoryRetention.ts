@@ -1,4 +1,4 @@
-import { settledHistoryRetentionDays } from "@t3tools/contracts";
+import { CommandId, ThreadId, settledHistoryRetentionDays } from "@t3tools/contracts";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
@@ -9,9 +9,10 @@ import * as Schedule from "effect/Schedule";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
 
+import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
 import { forkParked } from "../serverActivation.ts";
 import * as Settings from "../serverSettings.ts";
-import { threadsPastRetention } from "./retentionPlan.ts";
+import { planRetention } from "./retentionPlan.ts";
 import { trimStoredToolOutput } from "./trimToolOutput.ts";
 
 export class HistoryRetentionError extends Schema.TaggedError<HistoryRetentionError>()(
@@ -28,10 +29,16 @@ export class HistoryRetention extends Context.Service<
   {
     /**
      * Trims the tool output of every thread settled for longer than the
-     * `settledHistoryRetentionDays` setting. The server also runs it on its own.
+     * `settledHistoryRetentionDays` setting and deletes the subagent threads of such threads and
+     * of deleted ones. The server also runs it on its own.
      */
     readonly run: Effect.Effect<
-      { readonly threads: number; readonly items: number; readonly bytes: number },
+      {
+        readonly threads: number;
+        readonly items: number;
+        readonly bytes: number;
+        readonly deletedThreads: number;
+      },
       HistoryRetentionError
     >;
   }
@@ -44,10 +51,15 @@ const DAY_MS = 86_400_000;
 const MIN_PAYLOAD_BYTES = 8192;
 // Bounds how long one transaction holds the writer; a single row can be megabytes of image.
 const BATCH_SIZE = 8;
+// Each deletion starts a purge the pass does not pace, so a backlog drains over several passes.
+const MAX_DELETIONS_PER_PASS = 100;
+const ACTIVE_RUN_STATUSES = "('queued', 'preparing', 'starting', 'running', 'waiting')";
 
 const make = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
   const settings = yield* Settings.ServerSettingsService;
+  const threadManagement = yield* ThreadManagementService.ThreadManagementService;
+  const activeRunStatuses = sql.literal(ACTIVE_RUN_STATUSES);
 
   const readThreads = sql<{
     readonly threadId: string;
@@ -57,6 +69,9 @@ const make = Effect.gen(function* () {
     readonly settledAt: string | null;
     readonly pinned: number;
     readonly snoozed: number;
+    readonly running: number;
+    readonly subagent: number;
+    readonly parentThreadId: string | null;
     readonly rootThreadId: string | null;
     readonly forkSourceThreadId: string | null;
   }>`
@@ -69,10 +84,17 @@ const make = Effect.gen(function* () {
         THEN json_extract(payload_json, '$.settledAt') END AS "settledAt",
       json_extract(payload_json, '$.pinnedAt') IS NOT NULL AS pinned,
       json_extract(payload_json, '$.snoozedUntil') IS NOT NULL AS snoozed,
+      EXISTS (
+        SELECT 1 FROM orchestration_v2_projection_runs AS run
+        WHERE run.thread_id = thread.thread_id AND run.status IN ${activeRunStatuses}
+      ) AS running,
+      COALESCE(json_extract(payload_json, '$.lineage.relationshipToParent') = 'subagent', 0)
+        AS subagent,
+      json_extract(payload_json, '$.lineage.parentThreadId') AS "parentThreadId",
       json_extract(payload_json, '$.lineage.rootThreadId') AS "rootThreadId",
       CASE WHEN json_extract(payload_json, '$.forkedFrom.type') = 'run'
         THEN json_extract(payload_json, '$.forkedFrom.threadId') END AS "forkSourceThreadId"
-    FROM orchestration_v2_projection_threads
+    FROM orchestration_v2_projection_threads AS thread
     WHERE json_valid(payload_json)
   `.pipe(
     NodeSqliteClient.readOnly,
@@ -83,6 +105,8 @@ const make = Effect.gen(function* () {
         archived: row.archived === 1,
         pinned: row.pinned === 1,
         snoozed: row.snoozed === 1,
+        running: row.running === 1,
+        subagent: row.subagent === 1,
       })),
     ),
   );
@@ -94,6 +118,25 @@ const make = Effect.gen(function* () {
       settled_at TEXT NOT NULL
     ) WITHOUT ROWID
   `;
+
+  // The plan is minutes old by the time the pass reaches a thread.
+  const stillAsPlanned = (thread: {
+    readonly threadId: string;
+    readonly settledAt: string | null;
+  }) =>
+    sql`EXISTS (
+      SELECT 1 FROM orchestration_v2_projection_threads
+      WHERE thread_id = ${thread.threadId}
+        AND deleted_at IS NULL AND archived_at IS NULL
+        AND json_extract(payload_json, '$.settledOverride') = 'settled'
+        AND json_extract(payload_json, '$.settledAt') = ${thread.settledAt}
+        AND json_extract(payload_json, '$.pinnedAt') IS NULL
+        AND json_extract(payload_json, '$.snoozedUntil') IS NULL
+    ) AND NOT EXISTS (
+      -- A scheduled task can run in a thread that stays settled.
+      SELECT 1 FROM orchestration_v2_projection_runs
+      WHERE thread_id = ${thread.threadId} AND status IN ${activeRunStatuses}
+    )`;
 
   /** Undefined when the thread changed during the pass; a later pass takes it again. */
   const trimThread = Effect.fn("HistoryRetention.trimThread")(function* (
@@ -115,21 +158,7 @@ const make = Effect.gen(function* () {
       const batch = candidates.slice(offset, offset + BATCH_SIZE).map((row) => row.rowid);
       const unchanged = yield* sql.withTransaction(
         Effect.gen(function* () {
-          const current = yield* sql`
-            SELECT 1 FROM orchestration_v2_projection_threads
-            WHERE thread_id = ${thread.threadId}
-              AND deleted_at IS NULL AND archived_at IS NULL
-              AND json_extract(payload_json, '$.settledOverride') = 'settled'
-              AND json_extract(payload_json, '$.settledAt') = ${thread.settledAt}
-              AND json_extract(payload_json, '$.pinnedAt') IS NULL
-              AND json_extract(payload_json, '$.snoozedUntil') IS NULL
-              -- A scheduled task can run in a thread that stays settled.
-              AND NOT EXISTS (
-                SELECT 1 FROM orchestration_v2_projection_runs
-                WHERE thread_id = ${thread.threadId}
-                  AND status IN ('queued', 'preparing', 'starting', 'running', 'waiting')
-              )
-          `;
+          const current = yield* sql`SELECT 1 WHERE ${stillAsPlanned(thread)}`;
           if (current.length === 0) return false;
           const rows = yield* sql<{ readonly rowid: number; readonly payload_json: string }>`
             SELECT rowid, payload_json FROM orchestration_v2_projection_turn_items
@@ -163,13 +192,55 @@ const make = Effect.gen(function* () {
     return { items, bytes };
   });
 
+  /**
+   * Deletes a subagent thread as the user would, so the delete's own purge frees its rows. The
+   * main thread keeps the task and its result. False when the thread changed since the plan.
+   */
+  const removeThread = Effect.fn("HistoryRetention.removeThread")(function* (thread: {
+    readonly threadId: string;
+    readonly settledAt: string | null;
+    readonly rootThreadId: string | null;
+  }) {
+    // A delete takes the thread's subagent threads and side chats along, and none was checked.
+    const current = yield* sql`
+      SELECT 1 WHERE ${stillAsPlanned(thread)} AND NOT EXISTS (
+        SELECT 1 FROM orchestration_v2_projection_threads
+        WHERE CASE WHEN json_valid(payload_json)
+            THEN json_extract(payload_json, '$.lineage.rootThreadId') END = ${thread.rootThreadId}
+          AND deleted_at IS NULL
+          AND json_extract(payload_json, '$.lineage.parentThreadId') = ${thread.threadId}
+      )
+    `.pipe(NodeSqliteClient.readOnly);
+    if (current.length === 0) return false;
+    yield* threadManagement.dispatch({
+      type: "thread.delete",
+      commandId: CommandId.make(`history-retention:delete:${thread.threadId}`),
+      threadId: ThreadId.make(thread.threadId),
+    });
+    return true;
+  });
+
   const pass = Effect.fn("HistoryRetention.pass")(
     function* (rest: Effect.Effect<void>) {
       const days = settledHistoryRetentionDays(yield* settings.getSettings);
-      const summary = { threads: 0, items: 0, bytes: 0 };
+      const summary = { threads: 0, items: 0, bytes: 0, deletedThreads: 0 };
       if (days === null) return summary;
       const settledBefore = (yield* Clock.currentTimeMillis) - days * DAY_MS;
-      const past = threadsPastRetention(yield* readThreads, settledBefore);
+      const { trim: past, remove } = planRetention(yield* readThreads, settledBefore);
+      for (const thread of remove) {
+        if (summary.deletedThreads === MAX_DELETIONS_PER_PASS) break;
+        const removed = yield* removeThread(thread).pipe(
+          // One thread that cannot be deleted must not keep the rest.
+          Effect.catch((cause) =>
+            Effect.logWarning("Could not delete a subagent thread past its retention", {
+              threadId: thread.threadId,
+              cause,
+            }).pipe(Effect.as(false)),
+          ),
+        );
+        if (removed) summary.deletedThreads += 1;
+        yield* rest;
+      }
       if (past.length === 0) return summary;
       yield* ensureDoneTable;
       const done = new Map(
@@ -213,7 +284,9 @@ const make = Effect.gen(function* () {
       sliceStarted = yield* Clock.monotonicTimeNanos;
     });
     const summary = yield* pass(rest);
-    if (summary.items > 0) yield* Effect.logInfo("Trimmed settled thread history", summary);
+    if (summary.items > 0 || summary.deletedThreads > 0) {
+      yield* Effect.logInfo("Trimmed settled thread history", summary);
+    }
   }).pipe(
     Effect.catch((cause) => Effect.logWarning("Settled thread history trim failed", { cause })),
   );

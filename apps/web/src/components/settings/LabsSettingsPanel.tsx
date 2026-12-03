@@ -55,7 +55,7 @@ export function LabsSettingsPanel() {
         <DraftCompletionThinkingRow />
         {/* Fork: the composer keys for suggestions. */}
         <SuggestionKeysRow />
-        {/* Fork: when the tool output of settled threads is trimmed. */}
+        {/* Fork: when the history of settled threads is trimmed. */}
         <SettledHistoryRetentionRow />
         <SimlockHostsRow />
         <FastWorktreeCheckoutRow />
@@ -489,11 +489,11 @@ function SuggestionKeysRow() {
   );
 }
 
-// Fork: the Select value that stands for keeping all tool output.
+// Fork: the Select value that stands for keeping all history.
 const KEEP_HISTORY = "keep";
 const HISTORY_RETENTION_DAYS = [7, 14, 30, 90];
 
-/** Fork: picks after how many settled days the server trims a thread's tool output. */
+/** Fork: picks after how many settled days the server trims a thread and deletes its subagent threads. */
 function SettledHistoryRetentionRow() {
   const days = settledHistoryRetentionDays(useScopedSettings());
   const updateSettings = useUpdateScopedSettings();
@@ -502,9 +502,9 @@ function SettledHistoryRetentionRow() {
     <SettingsRow
       serverScoped
       id="settled-history-retention"
-      title="Trim tool output of settled threads"
+      title="Trim history of settled threads"
       settingKeys={["settledHistoryRetentionDays"]}
-      description="Keeps the database small: a thread settled this long loses the images in its tool results and all but the end of long command and tool output, for good. Messages, reasoning, and diffs stay."
+      description="Keeps the database small: a thread settled this long loses its subagent threads, the images in its tool results, and all but the end of long output, for good. Messages, reasoning, and diffs stay."
       control={
         <Select
           value={days === null ? KEEP_HISTORY : String(days)}
@@ -515,7 +515,7 @@ function SettledHistoryRetentionRow() {
             });
           }}
         >
-          <SelectTrigger size="sm" className="w-full sm:w-56" aria-label="Trim tool output">
+          <SelectTrigger size="sm" className="w-full sm:w-56" aria-label="Trim history">
             <SelectValue>{days === null ? "Never" : label(days)}</SelectValue>
           </SelectTrigger>
           <SelectPopup align="end" alignItemWithTrigger={false}>

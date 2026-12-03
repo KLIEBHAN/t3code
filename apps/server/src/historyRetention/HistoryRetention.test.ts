@@ -2,10 +2,12 @@ import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import { assert, it } from "@effect/vitest";
 import {
   EventId,
+  NodeId,
   type OrchestrationV2AppThread,
   type OrchestrationV2DomainEvent,
   type OrchestrationV2TurnItem,
   ProjectId,
+  ProviderDriverKind,
   ProviderInstanceId,
   ThreadId,
   TurnItemId,
@@ -19,7 +21,9 @@ import * as TestClock from "effect/testing/TestClock";
 
 import * as EventSink from "../orchestration-v2/EventSink.ts";
 import * as EventStore from "../orchestration-v2/EventStore.ts";
+import * as ProjectionMaintenance from "../orchestration-v2/ProjectionMaintenance.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
+import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
 import * as OrchestrationEventStore from "../persistence/OrchestrationEventStore.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as Settings from "../serverSettings.ts";
@@ -32,13 +36,45 @@ const stores = Layer.mergeAll(
   EventStore.layer.pipe(Layer.provideMerge(database)),
   ProjectionStore.layer.pipe(Layer.provide(NodeCrypto.layerDigest), Layer.provideMerge(database)),
 );
+const eventSink = EventSink.layer.pipe(Layer.provide(stores));
+const maintenance = ProjectionMaintenance.layer.pipe(Layer.provide(stores));
+// What a delete does to the projections: the tombstone event, then the purge the delete queues.
+const threadDeletion = Layer.unwrap(
+  Effect.gen(function* () {
+    const sink = yield* EventSink.EventSinkV2;
+    const projections = yield* ProjectionStore.ProjectionStoreV2;
+    const { purgeDeletedThread } = yield* ProjectionMaintenance.ProjectionMaintenanceV2;
+    return Layer.mock(ThreadManagementService.ThreadManagementService)({
+      dispatch: (command) =>
+        Effect.gen(function* () {
+          if (command.type !== "thread.delete") return yield* Effect.die(command.type);
+          const { thread } = yield* projections.getThreadProjection(command.threadId);
+          const storedEvents = yield* sink.write({
+            events: [
+              {
+                id: EventId.make(`event:${command.commandId}`),
+                type: "thread.deleted",
+                threadId: thread.id,
+                providerInstanceId,
+                occurredAt: NOW,
+                payload: { ...thread, deletedAt: NOW, updatedAt: NOW },
+              },
+            ],
+          });
+          yield* purgeDeletedThread(thread.id);
+          return { sequence: storedEvents.at(-1)?.sequence ?? 0, storedEvents };
+        }).pipe(Effect.orDie),
+    });
+  }),
+).pipe(Layer.provide(Layer.mergeAll(stores, eventSink, maintenance)));
 const layerTest = (settledHistoryRetentionDays: number | null | undefined) =>
   Layer.mergeAll(
     stores,
     OrchestrationEventStore.layer.pipe(Layer.provide(database)),
-    EventSink.layer.pipe(Layer.provide(stores)),
+    eventSink,
     HistoryRetention.layer.pipe(
       Layer.provide(database),
+      Layer.provide(threadDeletion),
       Layer.provide(
         Settings.ServerSettingsService.layerTest(
           settledHistoryRetentionDays === undefined ? {} : { settledHistoryRetentionDays },
@@ -50,10 +86,15 @@ const layerTest = (settledHistoryRetentionDays: number | null | undefined) =>
 const NOW = DateTime.makeUnsafe("2026-12-03T12:00:00.000Z");
 const daysAgo = (days: number) => DateTime.subtract(NOW, { days });
 const providerInstanceId = ProviderInstanceId.make("codex");
+const providerDriver = ProviderDriverKind.make("codex");
 const LONG_OUTPUT = Array.from({ length: 2000 }, (_, index) => `line ${index}`).join("\n");
 const IMAGE = "iVBORw0KGgo".repeat(2000);
 
-function thread(id: string, settledAt: DateTime.Utc | null): OrchestrationV2AppThread {
+function thread(
+  id: string,
+  settledAt: DateTime.Utc | null,
+  subagentOf?: OrchestrationV2AppThread,
+): OrchestrationV2AppThread {
   const threadId = ThreadId.make(id);
   return {
     id: threadId,
@@ -66,7 +107,14 @@ function thread(id: string, settledAt: DateTime.Utc | null): OrchestrationV2AppT
     branch: null,
     worktreePath: null,
     activeProviderThreadId: null,
-    lineage: { rootThreadId: threadId, parentThreadId: null, relationshipToParent: null },
+    lineage:
+      subagentOf === undefined
+        ? { rootThreadId: threadId, parentThreadId: null, relationshipToParent: null }
+        : {
+            rootThreadId: subagentOf.lineage.rootThreadId,
+            parentThreadId: subagentOf.id,
+            relationshipToParent: "subagent",
+          },
     forkedFrom: null,
     createdBy: "user",
     creationSource: "web",
@@ -208,6 +256,7 @@ it.effect("trims the tool output of threads settled past the retention, once per
       threads: 1,
       items: 2,
       bytes: storedBytes(before.old) - storedBytes(after),
+      deletedThreads: 0,
     });
     assert.isAbove(summary.bytes, IMAGE.length);
     const command = yield* projections.getTurnItem({
@@ -304,4 +353,158 @@ it.effect("keeps everything while the setting is off", () =>
     assert.deepInclude(yield* retention.run, { threads: 0, items: 0 });
     assert.deepEqual(yield* storedItems(old.id), before);
   }).pipe(Effect.provide(layerTest(null))),
+);
+
+/** The task a main thread holds for a subagent thread, as a finished delegation leaves it. */
+function task(main: OrchestrationV2AppThread, child: OrchestrationV2AppThread) {
+  const id = NodeId.make(`subagent:${child.id}`);
+  const shared = {
+    origin: "provider_native" as const,
+    driver: providerDriver,
+    providerInstanceId,
+    childThreadId: child.id,
+    prompt: "Review the migration",
+    progress: "Done",
+    result: "No findings",
+    title: "Review",
+    startedAt: daysAgo(60),
+    completedAt: daysAgo(60),
+    updatedAt: daysAgo(60),
+  };
+  return [
+    {
+      type: "subagent.updated" as const,
+      threadId: main.id,
+      occurredAt: NOW,
+      payload: {
+        ...shared,
+        id,
+        threadId: main.id,
+        runId: null,
+        parentNodeId: NodeId.make(`node:${main.id}`),
+        createdBy: "agent" as const,
+        providerThreadId: null,
+        nativeTaskRef: { driver: providerDriver, nativeId: child.id, strength: "strong" as const },
+        model: null,
+        status: "completed" as const,
+      },
+    },
+    {
+      type: "turn-item.updated" as const,
+      threadId: main.id,
+      occurredAt: NOW,
+      payload: {
+        ...shared,
+        id: itemId(main.id, "task"),
+        threadId: main.id,
+        runId: null,
+        nodeId: null,
+        providerThreadId: null,
+        providerTurnId: null,
+        nativeItemRef: null,
+        parentItemId: null,
+        ordinal: 60,
+        status: "completed" as const,
+        type: "subagent" as const,
+        subagentId: id,
+      },
+    },
+  ];
+}
+
+const deletedThreadIds = Effect.flatMap(
+  SqlClient.SqlClient,
+  (sql) => sql<{ readonly thread_id: string }>`
+    SELECT thread_id FROM orchestration_v2_projection_threads
+    WHERE deleted_at IS NOT NULL ORDER BY thread_id
+  `,
+).pipe(Effect.map((rows) => rows.map((row) => row.thread_id)));
+
+it.effect("deletes the subagent threads of long-settled and of deleted main threads", () =>
+  Effect.gen(function* () {
+    yield* TestClock.setTime(DateTime.toEpochMillis(NOW));
+    const retention = yield* HistoryRetention.HistoryRetention;
+    const projections = yield* ProjectionStore.ProjectionStoreV2;
+    const main = thread("thread:main", daysAgo(15));
+    const child = thread("thread:child", daysAgo(15), main);
+    const grandchild = thread("thread:grandchild", daysAgo(15), child);
+    const recentMain = thread("thread:recent-main", daysAgo(3));
+    const recentChild = thread("thread:recent-child", daysAgo(3), recentMain);
+    const goneMain = thread("thread:gone-main", daysAgo(3));
+    const orphan = thread("thread:orphan", daysAgo(3), goneMain);
+    yield* Effect.forEach(
+      [main, child, grandchild, recentMain, recentChild, goneMain, orphan],
+      writeThread,
+      { discard: true },
+    );
+    yield* write([
+      ...task(main, child),
+      {
+        type: "thread.deleted",
+        threadId: goneMain.id,
+        providerInstanceId,
+        occurredAt: NOW,
+        payload: { ...goneMain, deletedAt: NOW },
+      },
+    ]);
+    const recentBefore = yield* storedItems(recentChild.id);
+
+    const summary = yield* retention.run;
+
+    assert.deepInclude(summary, { deletedThreads: 3, threads: 1, items: 2 });
+    assert.deepEqual(yield* deletedThreadIds, [child.id, goneMain.id, grandchild.id, orphan.id]);
+    assert.deepEqual(yield* storedItems(child.id), []);
+    assert.deepEqual(yield* storedItems(recentChild.id), recentBefore);
+    // The main thread still tells what the subagent was asked and what it answered.
+    const kept = yield* projections.getThreadProjection(main.id);
+    assert.deepInclude(kept.subagents[0], {
+      childThreadId: child.id,
+      prompt: "Review the migration",
+      result: "No findings",
+    });
+    assert.deepInclude(
+      kept.turnItems.find((item) => item.type === "subagent"),
+      { childThreadId: child.id, prompt: "Review the migration", result: "No findings" },
+    );
+    assert.deepInclude(yield* retention.run, { deletedThreads: 0, threads: 0 });
+  }).pipe(Effect.provide(layerTest(14))),
+);
+
+it.effect("a subagent thread continued since the plan is not deleted", () =>
+  Effect.gen(function* () {
+    yield* TestClock.setTime(DateTime.toEpochMillis(NOW));
+    const retention = yield* HistoryRetention.HistoryRetention;
+    const sink = yield* EventSink.EventSinkV2;
+    const main = thread("thread:busy-main", daysAgo(15));
+    const child = thread("thread:continued-child", daysAgo(15), main);
+    yield* Effect.forEach([main, child], writeThread, { discard: true });
+    let unsettled = false;
+    const unsettleBeforeDeletion: Statement.Transformer = (statement) => {
+      if (unsettled || !statement.compile()[0].includes("lineage.parentThreadId') = ")) {
+        return Effect.succeed(statement);
+      }
+      unsettled = true;
+      return write([
+        {
+          type: "thread.unsettled",
+          threadId: child.id,
+          providerInstanceId,
+          occurredAt: NOW,
+          payload: { ...child, settledOverride: "active", settledAt: null },
+        },
+      ]).pipe(
+        Effect.provideService(EventSink.EventSinkV2, sink),
+        Effect.orDie,
+        Effect.as(statement),
+      );
+    };
+
+    const summary = yield* retention.run.pipe(
+      Effect.provideService(Statement.CurrentTransformer, unsettleBeforeDeletion),
+    );
+
+    assert.isTrue(unsettled);
+    assert.equal(summary.deletedThreads, 0);
+    assert.deepEqual(yield* deletedThreadIds, []);
+  }).pipe(Effect.provide(layerTest(14))),
 );
