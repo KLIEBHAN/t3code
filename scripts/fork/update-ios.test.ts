@@ -1,3 +1,4 @@
+// @effect-diagnostics nodeBuiltinImport:off - Runs the fork's shell scripts as child processes against temporary directories.
 // Fork: behavioral tests for iOS update scheduling, renewal, branch guards, locking, and warnings.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";

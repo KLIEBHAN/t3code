@@ -18,7 +18,6 @@ interface Shell {
   readonly opens?: { readonly openedAt: number } | null;
   readonly latestRun: { readonly completedAt: string | null } | null;
   readonly wokeAt?: string | null;
-  readonly opens?: { readonly openedAt: number } | null;
 }
 
 function at(seconds: number) {
