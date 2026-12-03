@@ -10,6 +10,8 @@ export interface RetentionThread {
   readonly settledAt: string | null;
   readonly pinned: boolean;
   readonly snoozed: boolean;
+  /** A run of the thread is queued or in progress. */
+  readonly running: boolean;
   readonly rootThreadId: string | null;
   /** The thread whose history this run fork shows without copying it. */
   readonly forkSourceThreadId: string | null;
@@ -17,7 +19,7 @@ export interface RetentionThread {
 
 /**
  * The threads whose history may shrink: settled before `settledBeforeMs` and neither archived,
- * pinned, snoozed, nor a standing thread. A thread under a main thread waits until that one
+ * pinned, snoozed, running, nor a standing thread. A thread under a main thread waits until that one
  * qualifies too, and a thread a remaining run fork still shows stays whole.
  */
 export function threadsPastRetention<Thread extends RetentionThread>(
@@ -30,6 +32,7 @@ export function threadsPastRetention<Thread extends RetentionThread>(
     !thread.archived &&
     !thread.pinned &&
     !thread.snoozed &&
+    !thread.running &&
     !thread.title.startsWith(STANDING_THREAD_TITLE_PREFIX) &&
     thread.settledAt !== null &&
     Date.parse(thread.settledAt) < settledBeforeMs;
