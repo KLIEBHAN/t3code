@@ -9,6 +9,7 @@ import {
   ProjectId,
   ProviderDriverKind,
   ProviderInstanceId,
+  RunId,
   ThreadId,
   TurnItemId,
 } from "@t3tools/contracts";
@@ -301,30 +302,81 @@ it.effect("trims the tool output of threads settled past the retention, once per
   }).pipe(Effect.provide(layerTest(undefined))),
 );
 
-it.effect("a thread unsettled during the pass keeps its output", () =>
+const continued = thread("thread:continued", daysAgo(15));
+const forked = thread("thread:forked", daysAgo(15));
+const mainThread = thread("thread:pinned-main", daysAgo(15));
+const sideThread: OrchestrationV2AppThread = {
+  ...thread("thread:under-pinned-main", daysAgo(15)),
+  lineage: {
+    rootThreadId: mainThread.id,
+    parentThreadId: mainThread.id,
+    relationshipToParent: null,
+  },
+};
+// The pass rests between batches, so each of these can happen after it planned a thread.
+const changesDuringThePass: ReadonlyArray<{
+  readonly name: string;
+  readonly threads: ReadonlyArray<OrchestrationV2AppThread>;
+  readonly change: Omit<OrchestrationV2DomainEvent, "id">;
+}> = [
+  {
+    name: "a thread unsettled during the pass keeps its output",
+    threads: [continued],
+    change: {
+      type: "thread.unsettled",
+      threadId: continued.id,
+      providerInstanceId,
+      occurredAt: NOW,
+      payload: { ...continued, settledOverride: "active", settledAt: null },
+    },
+  },
+  {
+    name: "a thread whose main thread is pinned during the pass keeps its output",
+    threads: [sideThread, mainThread],
+    change: {
+      type: "thread.pinned",
+      threadId: mainThread.id,
+      providerInstanceId,
+      occurredAt: NOW,
+      payload: { ...mainThread, pinnedAt: NOW },
+    },
+  },
+  {
+    name: "a thread forked during the pass keeps the output its fork shows",
+    threads: [forked],
+    change: {
+      type: "thread.created",
+      threadId: ThreadId.make("thread:open-fork"),
+      providerInstanceId,
+      occurredAt: NOW,
+      payload: {
+        ...thread("thread:open-fork", null),
+        lineage: {
+          rootThreadId: forked.id,
+          parentThreadId: forked.id,
+          relationshipToParent: "fork",
+        },
+        forkedFrom: { type: "run", threadId: forked.id, runId: RunId.make("run:forked") },
+      },
+    },
+  },
+];
+
+it.effect.each(changesDuringThePass)("$name", ({ threads, change }) =>
   Effect.gen(function* () {
     yield* TestClock.setTime(DateTime.toEpochMillis(NOW));
     const retention = yield* HistoryRetention.HistoryRetention;
     const sql = yield* SqlClient.SqlClient;
     const sink = yield* EventSink.EventSinkV2;
-    const old = thread("thread:continued", daysAgo(15));
-    yield* writeThread(old);
-    const before = yield* storedItems(old.id);
-    let unsettled = false;
-    const unsettleBeforeItemScan: Statement.Transformer = (statement) => {
-      if (unsettled || !statement.compile()[0].includes("octet_length(payload_json) >")) {
+    yield* Effect.forEach(threads, writeThread, { discard: true });
+    const before = yield* Effect.forEach(threads, (entry) => storedItems(entry.id));
+    let changed = false;
+    const changeBeforeItemScan: Statement.Transformer = (statement) => {
+      if (changed || !statement.compile()[0].includes("octet_length(payload_json) >")) {
         return Effect.succeed(statement);
       }
-      unsettled = true;
-      return write([
-        {
-          type: "thread.unsettled",
-          threadId: old.id,
-          providerInstanceId,
-          occurredAt: NOW,
-          payload: { ...old, settledOverride: "active", settledAt: null },
-        },
-      ]).pipe(
+      changed = true;
+      return write([change]).pipe(
         Effect.provideService(EventSink.EventSinkV2, sink),
         Effect.orDie,
         Effect.as(statement),
@@ -332,12 +384,12 @@ it.effect("a thread unsettled during the pass keeps its output", () =>
     };
 
     const summary = yield* retention.run.pipe(
-      Effect.provideService(Statement.CurrentTransformer, unsettleBeforeItemScan),
+      Effect.provideService(Statement.CurrentTransformer, changeBeforeItemScan),
     );
 
-    assert.isTrue(unsettled);
+    assert.isTrue(changed);
     assert.deepInclude(summary, { threads: 0, items: 0 });
-    assert.deepEqual(yield* storedItems(old.id), before);
+    assert.deepEqual(yield* Effect.forEach(threads, (entry) => storedItems(entry.id)), before);
     assert.deepEqual(yield* sql`SELECT thread_id FROM fork_history_retention`, []);
   }).pipe(Effect.provide(layerTest(14))),
 );
@@ -480,7 +532,7 @@ it.effect("a subagent thread continued since the plan is not deleted", () =>
     yield* Effect.forEach([main, child], writeThread, { discard: true });
     let unsettled = false;
     const unsettleBeforeDeletion: Statement.Transformer = (statement) => {
-      if (unsettled || !statement.compile()[0].includes("lineage.parentThreadId') = ")) {
+      if (unsettled || !statement.compile()[0].includes("lineage.rootThreadId') END = ")) {
         return Effect.succeed(statement);
       }
       unsettled = true;

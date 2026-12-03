@@ -91,6 +91,9 @@ it("drops encoded data whole and trims a plain string output", () => {
   assert.deepEqual(trimToolOutput(tool({ blob: "QUJD".repeat(5000) })), {
     output: { blob: "[20,000 characters of encoded data removed to save space]" },
   });
+  // Only a string that is encoded data throughout goes whole.
+  const log = `${"QUJD".repeat(500)}\n${lines("t", LONG)}`;
+  assert.isTrue(String(trimToolOutput(tool(log))?.output).endsWith(log.slice(-100)));
   const text = lines("t", LONG);
   assert.equal(
     trimToolOutput(tool(text))?.output,
@@ -115,4 +118,25 @@ it("leaves a tool output whole when the cut would lose what clients read from it
     "content",
     "structuredContent",
   ]);
+
+  // A cut must not bring a link into the reader's size budget that was never shown.
+  const hidden = tool(
+    {
+      content: [
+        { type: "text", text: lines("n", LONG) },
+        { type: "text", text: '{"threadId":"thread-1"}' },
+      ],
+    },
+    "mcp__t3-code__t3_thread_send",
+  );
+  assert.isUndefined(trimToolOutput(hidden));
+});
+
+it("keeps a field named __proto__ that JSON carried", () => {
+  const output: unknown = JSON.parse(
+    `{"__proto__":{"kept":true},"text":${JSON.stringify(lines("t", LONG))}}`,
+  );
+  const trimmed = JSON.stringify(trimToolOutput(tool(output))?.output);
+  assert.include(trimmed, '"__proto__":{"kept":true}');
+  assert.include(trimmed, "earlier characters removed to save space");
 });
