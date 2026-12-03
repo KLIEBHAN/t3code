@@ -126,3 +126,22 @@ export function trimToolOutput(item: {
   }
   return undefined;
 }
+
+/** `trimToolOutput` for an item as stored: the JSON that replaces its `output`, if any. */
+export function trimStoredToolOutput(
+  payloadJson: string,
+): { readonly outputJson: string; readonly outputIndicatesFailure: boolean } | undefined {
+  let item: unknown;
+  try {
+    item = JSON.parse(payloadJson);
+  } catch {
+    return undefined;
+  }
+  const trimmed = Predicate.isObject(item) ? trimToolOutput(item) : undefined;
+  return trimmed === undefined
+    ? undefined
+    : {
+        outputJson: JSON.stringify(trimmed.output),
+        outputIndicatesFailure: trimmed.outputIndicatesFailure === true,
+      };
+}

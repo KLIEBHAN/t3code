@@ -1571,6 +1571,8 @@ export const ServerSettings = Schema.Struct({
   draftCompletionInstanceId: Schema.optionalKey(Schema.String),
   /** Fork: thinking for those completions; absent leaves it to Pi's launch arguments, off by default. */
   draftCompletionThinking: Schema.optionalKey(DraftCompletionThinking),
+  /** Fork: see settledHistoryRetentionDays below; absent is the default, null keeps everything. */
+  settledHistoryRetentionDays: Schema.optionalKey(StorageRetentionDays),
   sidebarAutoSettleKeepPullRequests: Schema.Boolean.pipe(
     Schema.withDecodingDefault(Effect.succeed(false)),
   ),
@@ -1696,6 +1698,15 @@ export const ServerSettings = Schema.Struct({
   disabledSkills: DisabledSkills.pipe(Schema.withDecodingDefault(Effect.succeed([]))),
 });
 export type ServerSettings = typeof ServerSettings.Type;
+
+const DEFAULT_SETTLED_HISTORY_RETENTION_DAYS = 14;
+/** Fork: days a thread stays settled before its history is trimmed, or null when it never is. */
+export const settledHistoryRetentionDays = (
+  settings: Pick<ServerSettings, "settledHistoryRetentionDays">,
+): number | null =>
+  settings.settledHistoryRetentionDays === undefined
+    ? DEFAULT_SETTLED_HISTORY_RETENTION_DAYS
+    : settings.settledHistoryRetentionDays;
 
 export const DEFAULT_SERVER_SETTINGS: ServerSettings = Schema.decodeSync(ServerSettings)({});
 
@@ -2019,6 +2030,7 @@ export const ServerSettingsPatch = Schema.Struct({
   draftCompletionModel: Schema.optionalKey(Schema.String),
   draftCompletionInstanceId: Schema.optionalKey(Schema.String),
   draftCompletionThinking: Schema.optionalKey(DraftCompletionThinking),
+  settledHistoryRetentionDays: Schema.optionalKey(StorageRetentionDays),
   backgroundActivity: Schema.optionalKey(
     Schema.Struct({
       schemaVersion: Schema.optionalKey(Schema.Literal(1)),
