@@ -12,6 +12,7 @@ const BUILD_IOS_SH = NodePath.join(REPO_ROOT, "scripts/fork/build-ios.sh");
 const UPDATE_IOS_SH = NodePath.join(REPO_ROOT, "scripts/fork/update-ios.sh");
 const UPDATE_SH = NodePath.join(REPO_ROOT, "scripts/fork/update.sh");
 const MANUAL_UPDATE_SH = NodePath.join(REPO_ROOT, "scripts/fork/manual-update.sh");
+const FETCH_APP_SH = NodePath.join(REPO_ROOT, "scripts/fork/fetch-app.sh");
 const SYNC_UPSTREAM_SH = NodePath.join(REPO_ROOT, "scripts/fork/sync-upstream.sh");
 const FIXED_NOW = 1_800_000_000;
 
@@ -2021,5 +2022,89 @@ exec /bin/ps "$@"
         // already exited on SIGTERM
       }
     }
+  });
+
+  it("resolves build-host staged app against remote $HOME when client and build Mac usernames differ", () => {
+    const fixture = createFixture({ realUpdateScript: true });
+    writeExecutable(
+      NodePath.join(fixture.repo, "scripts/fork/fetch-app.sh"),
+      NodeFS.readFileSync(FETCH_APP_SH, "utf8"),
+    );
+
+    const localHome = NodePath.join(fixture.root, "Users/schwieche");
+    const remoteHome = NodePath.join(fixture.root, "Users/fabi");
+    const localStateDir = NodePath.join(localHome, "workspace/t3code-fork-build");
+    const remoteStagedApp = NodePath.join(
+      remoteHome,
+      "workspace/t3code-fork-build/staged/T3 Code (Fork).app",
+    );
+    const stagedCommit = "1111111111111111111111111111111111111111";
+    const installedCommit = "2222222222222222222222222222222222222222";
+    const sharedAppsDir = NodePath.join(fixture.root, "Applications");
+    const sharedAppPath = NodePath.join(sharedAppsDir, "T3 Code (Fork).app");
+    const rsyncLog = NodePath.join(fixture.root, "rsync.log");
+
+    NodeFS.mkdirSync(localHome, { recursive: true });
+    writeFakeMacAppBundle(remoteStagedApp, stagedCommit, "0.1.14-nightly.20261204.5695");
+    writeFakeMacAppBundle(sharedAppPath, installedCommit, "0.1.14-nightly.20261204.5690");
+
+    // Stub ssh so the remote probe runs with HOME=remoteHome (simulating fabi@mac-mini).
+    writeExecutable(
+      NodePath.join(fixture.binDir, "ssh"),
+      `#!/usr/bin/env bash
+set -euo pipefail
+while [ $# -gt 0 ]; do
+  case "$1" in
+    -o) shift 2 ;;
+    *) break ;;
+  esac
+done
+host="$1"
+shift
+[ "$host" = "mac-mini" ] || exit 255
+HOME="${remoteHome}" /bin/sh -c "$1"
+`,
+    );
+    writeExecutable(
+      NodePath.join(fixture.binDir, "rsync"),
+      `#!/usr/bin/env bash
+set -euo pipefail
+echo "$*" >> "${rsyncLog}"
+src=""
+dst=""
+for arg in "$@"; do
+  src="$dst"
+  dst="$arg"
+done
+# Strip "mac-mini:" prefix and unescape shell-quoted remote path.
+remote_quoted="\${src#mac-mini:}"
+eval "remote_path=$remote_quoted"
+cp -R "\${remote_path%/}/." "\${dst%/}/"
+`,
+    );
+    writeExecutable(NodePath.join(fixture.binDir, "codesign"), "#!/usr/bin/env bash\nexit 0\n");
+
+    const env = {
+      HOME: localHome,
+      FORK_STATE_DIR: localStateDir,
+      FORK_APP_PATH: sharedAppPath,
+      FORK_BUILD_HOST: "mac-mini",
+    };
+
+    // 1. --commit finds the build host's staged app under remoteHome (not the older installed app).
+    const commitRun = runForkScript(fixture, "scripts/fork/fetch-app.sh", ["--commit"], env);
+    expect(commitRun.exitCode).toBe(0);
+    expect(commitRun.output.trim()).toBe(stagedCommit);
+
+    // 2. Full fetch copies the remote staged app into localStateDir/staged/.
+    const fetchRun = runForkScript(fixture, "scripts/fork/fetch-app.sh", [], env);
+    expect(fetchRun.exitCode).toBe(0);
+    const localStagedInfo = NodePath.join(
+      localStateDir,
+      "staged/T3 Code (Fork).app/Contents/Info.plist",
+    );
+    expect(NodeFS.existsSync(localStagedInfo)).toBe(true);
+    expect(NodeFS.readFileSync(localStagedInfo, "utf8")).toContain(stagedCommit);
+    expect(readLines(rsyncLog)[0]).toContain("Users/fabi/workspace/t3code-fork-build/staged");
   });
 });
