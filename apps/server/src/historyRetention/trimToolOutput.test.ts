@@ -166,4 +166,5 @@ it("an inline item loses only the stored copy of an image the agent viewed", () 
     trimToolOutput(tool({ content: [image] }, "mcp__t3-code__delegate_task"), true),
   );
   assert.isUndefined(trimToolOutput(command(text), true));
+  assert.isUndefined(trimToolOutput({ ...viewed, status: "failed" }, true));
 });

@@ -93,6 +93,8 @@ function isViewedImage(item: { readonly [key: string]: unknown }, toolName: stri
   const read = compactDynamicToolOutput(item.output, toolName);
   return (
     typeof item.viewedImagePath === "string" &&
+    // The chat requests no file for a read that failed.
+    item.status !== "failed" &&
     Object.keys(read ?? {}).every((field) => field === "isError")
   );
 }
