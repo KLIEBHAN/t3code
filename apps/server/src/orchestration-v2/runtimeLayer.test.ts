@@ -3851,23 +3851,25 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
       const eventSink = yield* EventSink.EventSinkV2;
       const now = yield* DateTime.now;
       const settledAt = DateTime.subtract(now, { days: 15 });
-      const parentId = ThreadId.make("runtime-delete-settled-parent");
+      const mainId = ThreadId.make("runtime-delete-settled-main");
       yield* orchestrator.dispatch({
         type: "thread.create",
         commandId: CommandId.make("runtime-delete-settled-create"),
         createdBy: "user",
         creationSource: "web",
-        threadId: parentId,
+        threadId: mainId,
         projectId: ProjectId.make("runtime-delete-settled-project"),
-        title: "Parent",
+        title: "Main",
         modelSelection,
         runtimeMode: "full-access",
         interactionMode: "default",
         branch: null,
         worktreePath: null,
       });
-      const parent = (yield* orchestrator.getThreadProjection(parentId)).thread;
-      const subagent = (name: string, extra: Partial<typeof parent> = {}) => {
+      const created = (yield* orchestrator.getThreadProjection(mainId)).thread;
+      type Thread = typeof created;
+      const settled = { settledOverride: "settled" as const, settledAt };
+      const threadCreated = (name: string, extra: Partial<Thread>) => {
         const id = ThreadId.make(`runtime-delete-settled-${name}`);
         return {
           id: EventId.make(`runtime-delete-settled-${name}-created`),
@@ -3875,35 +3877,51 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
           threadId: id,
           occurredAt: now,
           payload: {
-            ...parent,
+            ...created,
             id,
-            creationSource: "provider" as const,
-            settledOverride: "settled" as const,
-            settledAt,
-            lineage: {
-              parentThreadId: parentId,
-              rootThreadId: parentId,
-              relationshipToParent: "subagent" as const,
-            },
+            ...settled,
+            lineage: { parentThreadId: null, rootThreadId: id, relationshipToParent: null },
             ...extra,
           },
         };
       };
-      const withChild = subagent("with-child");
+      const under = (parent: string, main = parent) => ({
+        creationSource: "provider" as const,
+        lineage: {
+          parentThreadId: ThreadId.make(`runtime-delete-settled-${parent}`),
+          rootThreadId: ThreadId.make(`runtime-delete-settled-${main}`),
+          relationshipToParent: "subagent" as const,
+        },
+      });
       yield* eventSink.write({
         events: [
-          subagent("idle"),
-          subagent("resettled", { settledAt: DateTime.subtract(now, { days: 1 }) }),
-          subagent("continued", { settledOverride: "active", settledAt: null }),
-          subagent("pinned", { pinnedAt: now }),
-          withChild,
-          subagent("child", {
-            lineage: {
-              parentThreadId: withChild.threadId,
-              rootThreadId: parentId,
-              relationshipToParent: "subagent",
-            },
+          {
+            id: EventId.make("runtime-delete-settled-main-settled"),
+            type: "thread.settled",
+            threadId: mainId,
+            occurredAt: now,
+            payload: { ...created, ...settled },
+          },
+          threadCreated("idle", under("main")),
+          threadCreated("resettled", {
+            ...under("main"),
+            settledAt: DateTime.subtract(now, { days: 1 }),
           }),
+          threadCreated("continued", {
+            ...under("main"),
+            settledOverride: "active",
+            settledAt: null,
+          }),
+          threadCreated("pinned", { ...under("main"), pinnedAt: now }),
+          threadCreated("renamed", { ...under("main"), title: "Dauerthread: Wartung" }),
+          threadCreated("with-child", under("main")),
+          threadCreated("child", under("with-child", "main")),
+          threadCreated("pinned-main", { pinnedAt: now }),
+          threadCreated("under-pinned-main", under("pinned-main")),
+          threadCreated("open-main", { settledOverride: "active", settledAt: null }),
+          threadCreated("under-open-main", under("open-main")),
+          threadCreated("deleted-main", { deletedAt: now }),
+          threadCreated("orphan", under("deleted-main")),
         ],
       });
 
@@ -3920,7 +3938,18 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
 
       assert.deepEqual(
         yield* Effect.forEach(
-          ["idle", "resettled", "continued", "pinned", "with-child", "child"],
+          [
+            "idle",
+            "resettled",
+            "continued",
+            "pinned",
+            "renamed",
+            "with-child",
+            "child",
+            "under-pinned-main",
+            "under-open-main",
+            "orphan",
+          ],
           (name) => deletedAfterDelete(name).pipe(Effect.map((deleted) => [name, deleted])),
         ),
         [
@@ -3928,9 +3957,16 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
           ["resettled", false],
           ["continued", false],
           ["pinned", false],
+          // A standing thread keeps its history whatever it hangs under.
+          ["renamed", false],
           // Deleting it would take its own subagent thread along.
           ["with-child", false],
           ["child", true],
+          // The thread above it no longer qualifies, however the thread itself looks.
+          ["under-pinned-main", false],
+          ["under-open-main", false],
+          // A deleted thread above it protects nothing.
+          ["orphan", true],
         ],
       );
     }),

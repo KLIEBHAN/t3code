@@ -234,6 +234,8 @@ import {
   ThreadForkServiceV2,
 } from "./ThreadForkService.ts";
 import { planThreadDeletion } from "./ThreadDeletion.ts";
+// Fork: the check behind thread.delete's onlyIfSettledAt.
+import { subagentDeleteStillPlanned } from "../historyRetention/deleteGuard.ts";
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import * as ServerSettings from "../serverSettings.ts";
 
@@ -16931,29 +16933,23 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           }
         }
         // Fork: history retention deletes a subagent thread it planned moments ago. Checked under
-        // the thread locks: a thread continued, pinned, or given a child since then stays.
+        // the thread locks: a thread continued, pinned, renamed, or given a child since then stays.
         if (command.onlyIfSettledAt !== undefined) {
-          const thread = yield* findThread(command.threadId);
-          const { runs } = yield* projectionStore
-            .getThreadRecords(command.threadId, ["runs"])
-            .pipe(
-              Effect.mapError(
-                (cause) => new OrchestratorProjectionError({ threadId: command.threadId, cause }),
+          const asPlanned = yield* subagentDeleteStillPlanned({
+            threadId: command.threadId,
+            settledAt: command.onlyIfSettledAt,
+            cascades: cascadeIds.length > 0,
+            findThread,
+            hasActiveRun: (threadId) =>
+              projectionStore.getThreadRecords(threadId, ["runs"]).pipe(
+                Effect.map(({ runs }) =>
+                  runs.some((run) =>
+                    ["preparing", "queued", "starting", "running", "waiting"].includes(run.status),
+                  ),
+                ),
+                Effect.mapError((cause) => new OrchestratorProjectionError({ threadId, cause })),
               ),
-            );
-          const asPlanned =
-            thread !== null &&
-            thread.settledOverride === "settled" &&
-            thread.settledAt !== null &&
-            DateTime.toEpochMillis(thread.settledAt) ===
-              DateTime.toEpochMillis(command.onlyIfSettledAt) &&
-            thread.archivedAt === null &&
-            thread.pinnedAt == null &&
-            thread.snoozedUntil == null &&
-            cascadeIds.length === 0 &&
-            !runs.some((run) =>
-              ["preparing", "queued", "starting", "running", "waiting"].includes(run.status),
-            );
+          });
           if (!asPlanned) return { events: [], effects: [] };
         }
         // The dispatch wrapper holds each cascaded thread's lock, so none can commit after this plan.

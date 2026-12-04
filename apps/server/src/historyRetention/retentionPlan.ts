@@ -23,6 +23,24 @@ export interface RetentionThread {
 }
 
 /**
+ * Settled, and in no state that keeps a thread's history whole however long ago that was. The
+ * plan and the check before a delete (`deleteGuard.ts`) share it.
+ */
+export const isSettledIdle = (
+  thread: Pick<
+    RetentionThread,
+    "title" | "deleted" | "archived" | "pinned" | "snoozed" | "running" | "settledAt"
+  >,
+) =>
+  !thread.deleted &&
+  !thread.archived &&
+  !thread.pinned &&
+  !thread.snoozed &&
+  !thread.running &&
+  !thread.title.startsWith(STANDING_THREAD_TITLE_PREFIX) &&
+  thread.settledAt !== null;
+
+/**
  * `trim`: threads settled and unchanged since before `beforeMs` that nothing protects. `remove`:
  * their subagent threads, and settled ones of deleted threads, children before parents. FORK.md
  * has the rules.
@@ -33,16 +51,8 @@ export function planRetention<Thread extends RetentionThread>(
 ): { readonly trim: ReadonlyArray<Thread>; readonly remove: ReadonlyArray<Thread> } {
   const byId = new Map(threads.map((thread) => [thread.threadId, thread]));
   const known = (threadId: string | null) => (threadId === null ? undefined : byId.get(threadId));
-  const settledIdle = (thread: RetentionThread) =>
-    !thread.deleted &&
-    !thread.archived &&
-    !thread.pinned &&
-    !thread.snoozed &&
-    !thread.running &&
-    !thread.title.startsWith(STANDING_THREAD_TITLE_PREFIX) &&
-    thread.settledAt !== null;
   const settledLongAgo = (thread: RetentionThread) =>
-    settledIdle(thread) &&
+    isSettledIdle(thread) &&
     Date.parse(thread.settledAt ?? "") < beforeMs &&
     // Auto-settle dates a settlement back to the thread's last activity, so a thread settled
     // today can carry a date from weeks ago. Settling changes the row.
@@ -81,7 +91,7 @@ export function planRetention<Thread extends RetentionThread>(
 
   const removable = new Set<string>();
   for (const thread of threads) {
-    if (!thread.subagent || !settledIdle(thread)) continue;
+    if (!thread.subagent || !isSettledIdle(thread)) continue;
     const main = thread.rootThreadId === thread.threadId ? undefined : known(thread.rootThreadId);
     const orphaned = main?.deleted === true || known(thread.parentThreadId)?.deleted === true;
     // A main thread on another machine is unknown here; its subagent threads are only trimmed.
