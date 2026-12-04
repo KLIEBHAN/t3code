@@ -1,4 +1,5 @@
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
+import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
 import {
   EventId,
@@ -13,16 +14,21 @@ import {
 } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
+import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
+import * as Path from "effect/Path";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as Statement from "effect/sql/Statement";
 import * as TestClock from "effect/testing/TestClock";
 
+import * as ServerConfig from "../config.ts";
 import * as EventSink from "../orchestration-v2/EventSink.ts";
 import * as EventStore from "../orchestration-v2/EventStore.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import * as OrchestrationEventStore from "../persistence/OrchestrationEventStore.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
+import { ServerActivation } from "../serverActivation.ts";
 import * as Settings from "../serverSettings.ts";
 import * as HistoryRetention from "./HistoryRetention.ts";
 import { KEPT_OUTPUT_CHARACTERS } from "./trimToolOutput.ts";
@@ -37,12 +43,22 @@ const layerTest = (settledHistoryRetentionDays: number | null | undefined) => {
   const settings = Settings.ServerSettingsService.layerTest(
     settledHistoryRetentionDays === undefined ? {} : { settledHistoryRetentionDays },
   );
+  const config = ServerConfig.layerTest(process.cwd(), { prefix: "history-retention-" }).pipe(
+    Layer.provideMerge(NodeServices.layer),
+  );
   return Layer.mergeAll(
     stores,
     settings,
+    config,
     OrchestrationEventStore.layer.pipe(Layer.provide(database)),
     EventSink.layer.pipe(Layer.provide(stores)),
-    HistoryRetention.layer.pipe(Layer.provide(database), Layer.provide(settings)),
+    HistoryRetention.layer.pipe(
+      Layer.provide(database),
+      Layer.provide(settings),
+      Layer.provide(config),
+      // The schedule stays parked: setting the test clock would start a pass beside the test's own.
+      Layer.provide(Layer.succeed(ServerActivation, Effect.never)),
+    ),
   );
 };
 
@@ -200,6 +216,18 @@ const storedItems = (threadId: ThreadId) =>
 const storedBytes = (rows: ReadonlyArray<{ readonly payload_json: string }>) =>
   rows.reduce((bytes, row) => bytes + Buffer.byteLength(row.payload_json, "utf8"), 0);
 
+/** What the passes of this test left in the T3 home's logs, one entry per pass. */
+const passLog = Effect.gen(function* () {
+  const fs = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const { logsDir } = yield* ServerConfig.ServerConfig;
+  const lines = yield* fs.readFileString(path.join(logsDir, "history-retention.ndjson"));
+  return lines
+    .trimEnd()
+    .split("\n")
+    .map((line): unknown => JSON.parse(line));
+});
+
 const trimmedEnd = (text: string) =>
   `[${(text.length - KEPT_OUTPUT_CHARACTERS).toLocaleString("en-US")} earlier characters removed to save space]\n${text.slice(-KEPT_OUTPUT_CHARACTERS)}`;
 
@@ -242,6 +270,7 @@ it.effect("trims the tool output of threads settled past the retention, once per
       threads: 1,
       items: 2,
       bytes: storedBytes(before.old) - storedBytes(after),
+      failedThreads: 0,
     });
     assert.isAbove(summary.bytes, IMAGE.length);
     const command = yield* projections.getTurnItem({
@@ -284,6 +313,17 @@ it.effect("trims the tool output of threads settled past the retention, once per
       },
     ]);
     assert.deepInclude(yield* retention.run, { threads: 1, items: 1 });
+
+    // Every pass leaves a line, also one with nothing to do.
+    const at = DateTime.formatIso(NOW);
+    assert.deepEqual(
+      (yield* passLog).map((entry) => ({ ...Object(entry), bytes: undefined })),
+      [
+        { at, durationMs: 0, threads: 1, items: 2, bytes: undefined, failedThreads: 0 },
+        { at, durationMs: 0, threads: 0, items: 0, bytes: undefined, failedThreads: 0 },
+        { at, durationMs: 0, threads: 1, items: 1, bytes: undefined, failedThreads: 0 },
+      ],
+    );
   }).pipe(Effect.provide(layerTest(undefined))),
 );
 
@@ -399,12 +439,36 @@ it.effect("a thread that cannot be trimmed does not keep the others", () =>
       Effect.provideService(Statement.CurrentTransformer, failItemScanOfBroken),
     );
 
-    assert.deepInclude(summary, { threads: 1, items: 2 });
+    assert.deepInclude(summary, { threads: 1, items: 2, failedThreads: 1 });
+    assert.deepInclude((yield* passLog)[0], { threads: 1, failedThreads: 1 });
     assert.deepEqual(yield* storedItems(broken.id), before);
     // Only the trimmed thread is noted as finished, so the next pass tries the other again.
     assert.deepEqual(yield* sql`SELECT thread_id FROM fork_history_retention`, [
       { thread_id: fine.id },
     ]);
+  }).pipe(Effect.provide(layerTest(14))),
+);
+
+it.effect("a pass that fails as a whole leaves a line saying why", () =>
+  Effect.gen(function* () {
+    yield* TestClock.setTime(DateTime.toEpochMillis(NOW));
+    const retention = yield* HistoryRetention.HistoryRetention;
+    yield* writeThread(thread("thread:unread", daysAgo(15)));
+    const failThreadRead: Statement.Transformer = (statement) =>
+      statement.compile()[0].includes("FROM orchestration_v2_projection_threads AS thread")
+        ? Effect.die("disk I/O error")
+        : Effect.succeed(statement);
+
+    const exit = yield* retention.run.pipe(
+      Effect.provideService(Statement.CurrentTransformer, failThreadRead),
+      Effect.exit,
+    );
+
+    assert.isTrue(Exit.isFailure(exit));
+    const [entry, ...rest] = yield* passLog;
+    assert.deepEqual(rest, []);
+    assert.deepInclude(entry, { at: DateTime.formatIso(NOW), durationMs: 0 });
+    assert.include(JSON.stringify(entry), "disk I/O error");
   }).pipe(Effect.provide(layerTest(14))),
 );
 

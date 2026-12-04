@@ -1,14 +1,20 @@
 import { settledHistoryRetentionDays } from "@t3tools/contracts";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
+import * as Cause from "effect/Cause";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
+import * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
+import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
+import * as Path from "effect/Path";
 import * as Schedule from "effect/Schedule";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
 
+import * as ServerConfig from "../config.ts";
 import { forkParked } from "../serverActivation.ts";
 import * as Settings from "../serverSettings.ts";
 import { threadsPastRetention } from "./retentionPlan.ts";
@@ -30,12 +36,26 @@ export class HistoryRetention extends Context.Service<
      * Trims the tool output of every thread settled for longer than the
      * `settledHistoryRetentionDays` setting. The server also runs it on its own.
      */
-    readonly run: Effect.Effect<
-      { readonly threads: number; readonly items: number; readonly bytes: number },
-      HistoryRetentionError
-    >;
+    readonly run: Effect.Effect<PassSummary, HistoryRetentionError>;
   }
 >()("t3/historyRetention/HistoryRetention") {}
+
+interface PassSummary {
+  readonly threads: number;
+  readonly items: number;
+  readonly bytes: number;
+  /** Threads the pass logged and skipped; the next pass tries them again. */
+  readonly failedThreads: number;
+}
+
+// The server's traces rotate away within the hour, and its log lines are not kept at all.
+const PASS_LOG_FILE = "history-retention.ndjson";
+const passLogLine = (
+  entry: { readonly at: string; readonly durationMs: number } & (
+    | PassSummary
+    | { readonly error: string }
+  ),
+) => `${JSON.stringify(entry)}\n`;
 
 const FIRST_PASS_DELAY = Duration.minutes(5);
 const PASS_INTERVAL = Duration.hours(6);
@@ -55,6 +75,9 @@ interface PlannedThread {
 const make = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
   const settings = yield* Settings.ServerSettingsService;
+  const fs = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const { logsDir } = yield* ServerConfig.ServerConfig;
 
   /** Every thread, or with `mainThreadId` only that main thread and the threads under it. */
   const readThreads = (mainThreadId?: string) =>
@@ -220,7 +243,7 @@ const make = Effect.gen(function* () {
   const pass = Effect.fn("HistoryRetention.pass")(
     function* (rest: Effect.Effect<void>) {
       const passStartedAt = yield* Clock.currentTimeMillis;
-      const summary = { threads: 0, items: 0, bytes: 0 };
+      const summary = { threads: 0, items: 0, bytes: 0, failedThreads: 0 };
       const before = yield* settledBefore(passStartedAt);
       if (before === null) return summary;
       const past = threadsPastRetention(
@@ -244,10 +267,11 @@ const make = Effect.gen(function* () {
             Effect.logWarning("Could not trim a settled thread", {
               threadId: thread.threadId,
               cause,
-            }).pipe(Effect.as(undefined)),
+            }).pipe(Effect.as("failed" as const)),
           ),
         );
-        if (trimmed === undefined) continue;
+        if (trimmed === "failed") summary.failedThreads += 1;
+        if (trimmed === undefined || trimmed === "failed") continue;
         yield* sql`
           INSERT INTO fork_history_retention (thread_id, settled_at)
           VALUES (${thread.threadId}, ${thread.settledAt})
@@ -269,6 +293,35 @@ const make = Effect.gen(function* () {
     Effect.mapError((cause) => new HistoryRetentionError({ cause })),
   );
 
+  /** A pass that leaves one line in the T3 home's logs, whatever became of it. */
+  const recordedPass = Effect.fn("HistoryRetention.recordedPass")(function* (
+    rest: Effect.Effect<void>,
+  ) {
+    const startedAt = yield* DateTime.now;
+    const exit = yield* Effect.exit(pass(rest));
+    const entry = {
+      at: DateTime.formatIso(startedAt),
+      durationMs: (yield* Clock.currentTimeMillis) - DateTime.toEpochMillis(startedAt),
+    };
+    yield* fs.makeDirectory(logsDir, { recursive: true }).pipe(
+      Effect.andThen(
+        fs.writeFileString(
+          path.join(logsDir, PASS_LOG_FILE),
+          passLogLine(
+            Exit.isSuccess(exit)
+              ? { ...entry, ...exit.value }
+              : { ...entry, error: Cause.pretty(exit.cause).slice(0, 600) },
+          ),
+          { flag: "a" },
+        ),
+      ),
+      Effect.catch((cause) =>
+        Effect.logWarning("Could not record the history retention pass", { cause }),
+      ),
+    );
+    return yield* exit;
+  });
+
   const scheduledPass = Effect.gen(function* () {
     let sliceStarted = yield* Clock.monotonicTimeNanos;
     // Background maintenance stays at 10% duty, as DatabaseStorage's compaction does.
@@ -278,7 +331,7 @@ const make = Effect.gen(function* () {
       yield* Effect.sleep((Number(elapsed) / 1_000_000) * 9);
       sliceStarted = yield* Clock.monotonicTimeNanos;
     });
-    const summary = yield* pass(rest);
+    const summary = yield* recordedPass(rest);
     if (summary.items > 0) yield* Effect.logInfo("Trimmed settled thread history", summary);
   }).pipe(
     // A defect must not end the schedule either.
@@ -293,7 +346,7 @@ const make = Effect.gen(function* () {
     ),
   );
 
-  return HistoryRetention.of({ run: pass(Effect.void) });
+  return HistoryRetention.of({ run: recordedPass(Effect.void) });
 });
 
 export const layer = Layer.effect(HistoryRetention, make);
