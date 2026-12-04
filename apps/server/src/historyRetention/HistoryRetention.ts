@@ -10,6 +10,7 @@ import * as Exit from "effect/Exit";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
+import * as Predicate from "effect/Predicate";
 import * as Schedule from "effect/Schedule";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
@@ -56,6 +57,26 @@ const passLogLine = (
     | { readonly error: string }
   ),
 ) => `${JSON.stringify(entry)}\n`;
+
+/**
+ * What failed, down its chain of causes and without stacks: the outermost error only says that
+ * the pass failed, and its stack alone would fill the line.
+ */
+function failureMessages(cause: Cause.Cause<unknown>): string {
+  const messages: Array<string> = [];
+  let failure: unknown = Cause.squash(cause);
+  for (let depth = 0; failure !== undefined && failure !== null && depth < 8; depth += 1) {
+    const name =
+      Predicate.hasProperty(failure, "_tag") && typeof failure._tag === "string"
+        ? failure._tag
+        : failure instanceof Error
+          ? failure.name
+          : typeof failure;
+    messages.push(`${name}: ${failure instanceof Error ? failure.message : String(failure)}`);
+    failure = Predicate.hasProperty(failure, "cause") ? failure.cause : undefined;
+  }
+  return messages.join(" <- ").slice(0, 600);
+}
 
 const FIRST_PASS_DELAY = Duration.minutes(5);
 const PASS_INTERVAL = Duration.hours(6);
@@ -293,7 +314,7 @@ const make = Effect.gen(function* () {
     Effect.mapError((cause) => new HistoryRetentionError({ cause })),
   );
 
-  /** A pass that leaves one line in the T3 home's logs, whatever became of it. */
+  /** A pass that leaves one line in the T3 home's logs when it ends; a shutdown leaves none. */
   const recordedPass = Effect.fn("HistoryRetention.recordedPass")(function* (
     rest: Effect.Effect<void>,
   ) {
@@ -310,7 +331,7 @@ const make = Effect.gen(function* () {
           passLogLine(
             Exit.isSuccess(exit)
               ? { ...entry, ...exit.value }
-              : { ...entry, error: Cause.pretty(exit.cause).slice(0, 600) },
+              : { ...entry, error: failureMessages(exit.cause) },
           ),
           { flag: "a" },
         ),
