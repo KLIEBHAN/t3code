@@ -270,6 +270,7 @@ function runForkScript(
         FORK_BUILD_HOST: "",
         FORK_IOS_DEVICE: "",
         FORK_IOS_AUTO_UPDATE: "1",
+        FORK_PI_NPM_DIR: NodePath.join(fixture.root, "pi-npm"),
         ...extraEnv,
       },
       encoding: "utf8",
@@ -2106,5 +2107,111 @@ cp -R "\${remote_path%/}/." "\${dst%/}/"
     expect(NodeFS.existsSync(localStagedInfo)).toBe(true);
     expect(NodeFS.readFileSync(localStagedInfo, "utf8")).toContain(stagedCommit);
     expect(readLines(rsyncLog)[0]).toContain("Users/fabi/workspace/t3code-fork-build/staged");
+  });
+
+  it("updates @kliebhan/pi-prompt-autocomplete when a newer version is published without downgrading or blocking install-only runs", () => {
+    const fixture = createFixture({ realUpdateScript: true });
+    const piNpmDir = NodePath.join(fixture.root, "pi-npm");
+    const pkgDir = NodePath.join(piNpmDir, "node_modules/@kliebhan/pi-prompt-autocomplete");
+    const pkgJson = NodePath.join(pkgDir, "package.json");
+    const curlLog = NodePath.join(fixture.root, "curl.log");
+    const npmLog = NodePath.join(fixture.root, "npm.log");
+    const registryVersionFile = NodePath.join(fixture.root, "registry-version");
+
+    NodeFS.mkdirSync(pkgDir, { recursive: true });
+    const writeInstalledVersion = (version: string) => {
+      NodeFS.writeFileSync(
+        pkgJson,
+        JSON.stringify({ name: "@kliebhan/pi-prompt-autocomplete", version }),
+      );
+    };
+    writeInstalledVersion("0.8.0");
+    NodeFS.writeFileSync(registryVersionFile, "0.9.0\n");
+
+    writeExecutable(
+      NodePath.join(fixture.binDir, "curl"),
+      `#!/usr/bin/env bash
+set -euo pipefail
+echo "$*" >> "${curlLog}"
+version="$(cat "${registryVersionFile}")"
+if [ "$version" = "OFFLINE" ]; then
+  exit 28
+fi
+printf '{"name":"@kliebhan/pi-prompt-autocomplete","version":"%s"}\\n' "$version"
+`,
+    );
+    writeExecutable(
+      NodePath.join(fixture.binDir, "npm"),
+      `#!/usr/bin/env bash
+set -euo pipefail
+echo "$*" >> "${npmLog}"
+if [ "\${TEST_NPM_FAIL:-0}" = "1" ]; then
+  exit 1
+fi
+latest="$(cat "${registryVersionFile}")"
+printf '{"name":"@kliebhan/pi-prompt-autocomplete","version":"%s"}\\n' "$latest" > "${pkgJson}"
+`,
+    );
+
+    // 1. Outdated installed version upgrades to the newer registry version.
+    const upgradeRun = runForkScript(fixture, "scripts/fork/update.sh", ["--scheduled"], {
+      TEST_NOW_HOUR: "14",
+      FORK_PI_NPM_DIR: piNpmDir,
+    });
+    expect(upgradeRun.exitCode).toBe(0);
+    expect(upgradeRun.output).toContain(
+      "update: updated @kliebhan/pi-prompt-autocomplete 0.8.0 -> 0.9.0",
+    );
+    expect(readLines(npmLog)).toHaveLength(1);
+    expect(readLines(npmLog)[0]).toContain("@kliebhan/pi-prompt-autocomplete@0.9.0");
+
+    // 2. Already current -> curl checks once, npm is NOT spawned.
+    const currentRun = runForkScript(fixture, "scripts/fork/update.sh", ["--scheduled"], {
+      TEST_NOW_HOUR: "14",
+      FORK_PI_NPM_DIR: piNpmDir,
+    });
+    expect(currentRun.exitCode).toBe(0);
+    expect(readLines(npmLog)).toHaveLength(1);
+
+    // 3. Newer local prerelease (0.10.0-beta.1 vs registry 0.9.0) -> never downgrades.
+    writeInstalledVersion("0.10.0-beta.1");
+    const noDowngradeRun = runForkScript(fixture, "scripts/fork/update.sh", ["--scheduled"], {
+      TEST_NOW_HOUR: "14",
+      FORK_PI_NPM_DIR: piNpmDir,
+    });
+    expect(noDowngradeRun.exitCode).toBe(0);
+    expect(readLines(npmLog)).toHaveLength(1);
+
+    // 4. Offline registry or failed npm install never fails update.sh.
+    writeInstalledVersion("0.8.0");
+    NodeFS.writeFileSync(registryVersionFile, "OFFLINE\n");
+    const offlineRun = runForkScript(fixture, "scripts/fork/update.sh", ["--scheduled"], {
+      TEST_NOW_HOUR: "14",
+      FORK_PI_NPM_DIR: piNpmDir,
+    });
+    expect(offlineRun.exitCode).toBe(0);
+    expect(readLines(npmLog)).toHaveLength(1);
+
+    NodeFS.writeFileSync(registryVersionFile, "0.9.0\n");
+    const npmFailRun = runForkScript(fixture, "scripts/fork/update.sh", ["--scheduled"], {
+      TEST_NOW_HOUR: "14",
+      FORK_PI_NPM_DIR: piNpmDir,
+      TEST_NPM_FAIL: "1",
+    });
+    expect(npmFailRun.exitCode).toBe(0);
+    expect(npmFailRun.output).toContain(
+      "update: could not update @kliebhan/pi-prompt-autocomplete from 0.8.0 to 0.9.0",
+    );
+
+    // 5. --install-only skips curl and npm completely.
+    const curlCountBefore = readLines(curlLog).length;
+    const npmCountBefore = readLines(npmLog).length;
+    const installOnlyRun = runForkScript(fixture, "scripts/fork/update.sh", ["--install-only"], {
+      TEST_NOW_HOUR: "14",
+      FORK_PI_NPM_DIR: piNpmDir,
+    });
+    expect(installOnlyRun.exitCode).toBe(0);
+    expect(readLines(curlLog)).toHaveLength(curlCountBefore);
+    expect(readLines(npmLog)).toHaveLength(npmCountBefore);
   });
 });
