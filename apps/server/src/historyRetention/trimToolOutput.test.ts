@@ -140,3 +140,30 @@ it("keeps a field named __proto__ that JSON carried", () => {
   assert.include(trimmed, '"__proto__":{"kept":true}');
   assert.include(trimmed, "earlier characters removed to save space");
 });
+
+it("an inline item loses only the stored copy of an image the agent viewed", () => {
+  const image = { type: "image", mimeType: "image/png", data: "iVBORw0KGgo".repeat(2000) };
+  const text = lines("t", LONG);
+  const viewed = {
+    ...tool({ content: [image, { type: "text", text }] }),
+    viewedImagePath: "/tmp/a.png",
+  };
+
+  // The chat draws it from the file; the long text beside it is left whole.
+  assert.deepEqual(trimToolOutput(viewed, true), {
+    output: {
+      content: [
+        { type: "text", text: "[image/png image removed to save space]" },
+        { type: "text", text },
+      ],
+    },
+  });
+  // Anything else inline is what the chat shows: a sent message, a delegated task, a command.
+  const sent = { content: [{ type: "text", text: '{"sentMessage":"Here it is"}' }, image] };
+  assert.isUndefined(trimToolOutput(tool(sent, "mcp__t3-code__send_to_user"), true));
+  assert.isUndefined(trimToolOutput({ ...tool(sent), viewedImagePath: "/tmp/a.png" }, true));
+  assert.isUndefined(
+    trimToolOutput(tool({ content: [image] }, "mcp__t3-code__delegate_task"), true),
+  );
+  assert.isUndefined(trimToolOutput(command(text), true));
+});
