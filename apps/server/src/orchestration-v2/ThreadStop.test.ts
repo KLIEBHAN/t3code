@@ -2098,7 +2098,17 @@ it.effect(
       });
       const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
       yield* worker.drain();
-      assert.deepEqual(yield* statuses, {
+      // Fork: the row settles in the orchestrator's reaction to the child's subagent events,
+      // which the worker does not drain and which can trail it under load.
+      const settled = Effect.gen(function* () {
+        for (let attempt = 0; attempt < 500; attempt++) {
+          const current = yield* statuses;
+          if (current.row !== "running") return current;
+          yield* TestClock.withLive(Effect.sleep("10 millis"));
+        }
+        return yield* statuses;
+      });
+      assert.deepEqual(yield* settled, {
         row: "completed",
         native: "interrupted",
         nativeRoot: "interrupted",
