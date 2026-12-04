@@ -31,10 +31,10 @@ function keepStart(text: string): string {
   return `${text.slice(0, end)}\n[${count(text.length - end)} later characters removed to save space]`;
 }
 
-/** Returns the same value when nothing in it is long enough to cut. */
-function trimValue(value: unknown, depth = 0): unknown {
+/** Returns the same value when nothing in it is cut. `imagesOnly` leaves every string whole. */
+function trimValue(value: unknown, imagesOnly: boolean, depth = 0): unknown {
   if (typeof value === "string") {
-    if (value.length <= TRIM_ABOVE_CHARACTERS) return value;
+    if (imagesOnly || value.length <= TRIM_ABOVE_CHARACTERS) return value;
     // The end of encoded bytes tells a reader nothing.
     return ENCODED_DATA.test(value)
       ? `[${count(value.length)} characters of encoded data removed to save space]`
@@ -44,7 +44,7 @@ function trimValue(value: unknown, depth = 0): unknown {
   if (Array.isArray(value)) {
     let changed = false;
     const next = value.map((entry: unknown) => {
-      const trimmed = trimValue(entry, depth + 1);
+      const trimmed = trimValue(entry, imagesOnly, depth + 1);
       changed ||= trimmed !== entry;
       return trimmed;
     });
@@ -57,7 +57,7 @@ function trimValue(value: unknown, depth = 0): unknown {
   }
   let changed = false;
   const entries = Object.entries(value).map(([key, entry]): [string, unknown] => {
-    const trimmed = trimValue(entry, depth + 1);
+    const trimmed = trimValue(entry, imagesOnly, depth + 1);
     changed ||= trimmed !== entry;
     return [key, trimmed];
   });
@@ -85,21 +85,39 @@ export interface TrimmedToolOutput {
 }
 
 /**
- * The smaller output a stored `command_execution` or `dynamic_tool` item keeps once its thread
- * has been settled for the retention period, or undefined when the item stays as it is. Long
- * strings keep their end, images go, and whatever a client reads from the output stays the same.
+ * The chat shows an inline item's output itself: a rendered page, an MCP app, a sent message. The
+ * one exception is an image the agent viewed, which the chat draws from the file at
+ * `viewedImagePath`; the copy in the output only backs the item's detail view.
  */
-export function trimToolOutput(item: {
-  readonly [key: string]: unknown;
-}): TrimmedToolOutput | undefined {
+function isViewedImage(item: { readonly [key: string]: unknown }, toolName: string | null) {
+  const read = compactDynamicToolOutput(item.output, toolName);
+  return (
+    typeof item.viewedImagePath === "string" &&
+    // The chat requests no file for a read that failed.
+    item.status !== "failed" &&
+    Object.keys(read ?? {}).every((field) => field === "isError")
+  );
+}
+
+/**
+ * The smaller output a stored tool item keeps once its thread is past retention, or undefined
+ * when it stays as it is. Long strings keep their end, images go, and what a client reads from
+ * the output stays the same. An `inline` row loses only the stored copy of a viewed image.
+ */
+export function trimToolOutput(
+  item: { readonly [key: string]: unknown },
+  inline = false,
+): TrimmedToolOutput | undefined {
   if (item.type === "dynamic_tool") {
-    const trimmed = trimValue(item.output);
-    if (trimmed === item.output) return undefined;
     const toolName = typeof item.toolName === "string" ? item.toolName : null;
+    if (inline && !isViewedImage(item, toolName)) return undefined;
+    const trimmed = trimValue(item.output, inline);
+    if (trimmed === item.output) return undefined;
     return keepsToolMetadata(toolName, item.output, trimmed) ? { output: trimmed } : undefined;
   }
   const output = item.output;
   if (
+    inline ||
     item.type !== "command_execution" ||
     typeof output !== "string" ||
     output.length <= TRIM_ABOVE_CHARACTERS ||
@@ -126,6 +144,7 @@ export function trimToolOutput(item: {
 /** `trimToolOutput` for an item as stored: the JSON that replaces its `output`, if any. */
 export function trimStoredToolOutput(
   payloadJson: string,
+  inline: boolean,
 ): { readonly outputJson: string; readonly outputIndicatesFailure: boolean } | undefined {
   let item: unknown;
   try {
@@ -133,7 +152,7 @@ export function trimStoredToolOutput(
   } catch {
     return undefined;
   }
-  const trimmed = Predicate.isObject(item) ? trimToolOutput(item) : undefined;
+  const trimmed = Predicate.isObject(item) ? trimToolOutput(item, inline) : undefined;
   return trimmed === undefined
     ? undefined
     : {

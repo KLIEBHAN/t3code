@@ -1,16 +1,22 @@
 import { CommandId, ThreadId, settledHistoryRetentionDays } from "@t3tools/contracts";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
+import * as Cause from "effect/Cause";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
+import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import * as Path from "effect/Path";
+import * as Predicate from "effect/Predicate";
 import * as Schedule from "effect/Schedule";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
 
+import * as ServerConfig from "../config.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
 import { forkParked } from "../serverActivation.ts";
 import * as Settings from "../serverSettings.ts";
@@ -34,17 +40,47 @@ export class HistoryRetention extends Context.Service<
      * `settledHistoryRetentionDays` setting and deletes the subagent threads of such threads and
      * of deleted ones. The server also runs it on its own.
      */
-    readonly run: Effect.Effect<
-      {
-        readonly threads: number;
-        readonly items: number;
-        readonly bytes: number;
-        readonly deletedThreads: number;
-      },
-      HistoryRetentionError
-    >;
+    readonly run: Effect.Effect<PassSummary, HistoryRetentionError>;
   }
 >()("t3/historyRetention/HistoryRetention") {}
+
+interface PassSummary {
+  readonly threads: number;
+  readonly items: number;
+  readonly bytes: number;
+  /** Threads the pass logged and skipped; the next pass tries them again. */
+  readonly failedThreads: number;
+  readonly deletedThreads: number;
+}
+
+// The server's traces rotate away within the hour, and its log lines are not kept at all.
+const PASS_LOG_FILE = "history-retention.ndjson";
+const passLogLine = (
+  entry: { readonly at: string; readonly durationMs: number } & (
+    | PassSummary
+    | { readonly error: string }
+  ),
+) => `${JSON.stringify(entry)}\n`;
+
+/**
+ * What failed, down its chain of causes and without stacks: the outermost error only says that
+ * the pass failed, and its stack alone would fill the line.
+ */
+function failureMessages(cause: Cause.Cause<unknown>): string {
+  const messages: Array<string> = [];
+  let failure: unknown = Cause.squash(cause);
+  for (let depth = 0; failure !== undefined && failure !== null && depth < 8; depth += 1) {
+    const name =
+      Predicate.hasProperty(failure, "_tag") && typeof failure._tag === "string"
+        ? failure._tag
+        : failure instanceof Error
+          ? failure.name
+          : typeof failure;
+    messages.push(`${name}: ${failure instanceof Error ? failure.message : String(failure)}`);
+    failure = Predicate.hasProperty(failure, "cause") ? failure.cause : undefined;
+  }
+  return messages.join(" <- ").slice(0, 600);
+}
 
 const FIRST_PASS_DELAY = Duration.minutes(5);
 const PASS_INTERVAL = Duration.hours(6);
@@ -56,6 +92,9 @@ const BATCH_SIZE = 8;
 const BATCH_BYTES = 1024 * 1024;
 // Each deletion starts a purge the pass does not pace, so a backlog drains over several passes.
 const MAX_DELETIONS_PER_PASS = 100;
+// Raised whenever trimToolOutput takes more than before, so finished threads are read once more.
+// 2: the stored copy of a viewed image.
+const TRIM_RULES = 2;
 
 interface PlannedThread {
   readonly threadId: string;
@@ -67,6 +106,9 @@ const make = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
   const settings = yield* Settings.ServerSettingsService;
   const threadManagement = yield* ThreadManagementService.ThreadManagementService;
+  const fs = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const { logsDir } = yield* ServerConfig.ServerConfig;
 
   /** Every thread, or with `mainThreadId` only that main thread and the threads under it. */
   const readThreads = (mainThreadId?: string) =>
@@ -130,12 +172,22 @@ const make = Effect.gen(function* () {
     );
 
   // Not a migration: upstream numbers those, and a fork migration would take a number it uses next.
-  const ensureDoneTable = sql`
-    CREATE TABLE IF NOT EXISTS fork_history_retention (
-      thread_id TEXT PRIMARY KEY,
-      settled_at TEXT NOT NULL
-    ) WITHOUT ROWID
-  `;
+  const ensureDoneTable = Effect.gen(function* () {
+    yield* sql`
+      CREATE TABLE IF NOT EXISTS fork_history_retention (
+        thread_id TEXT PRIMARY KEY,
+        settled_at TEXT NOT NULL,
+        rules INTEGER NOT NULL DEFAULT 1
+      ) WITHOUT ROWID
+    `;
+    // The table's first version had no column for the rules a thread was trimmed by.
+    const rules = yield* sql`
+      SELECT 1 FROM pragma_table_info('fork_history_retention') WHERE name = 'rules'
+    `;
+    if (rules.length === 0) {
+      yield* sql`ALTER TABLE fork_history_retention ADD COLUMN rules INTEGER NOT NULL DEFAULT 1`;
+    }
+  });
 
   /**
    * The time a thread must be settled before, or null while the setting is off. Read for every
@@ -167,12 +219,11 @@ const make = Effect.gen(function* () {
     );
   });
 
+  // Inline items are read too: trimToolOutput takes the stored copy of a viewed image from them.
   const trimmable = (threadId: string) => sql`
     thread_id = ${threadId}
     AND type IN ('command_execution', 'dynamic_tool')
     AND status NOT IN ('pending', 'running', 'waiting')
-    -- What the chat shows inline (rendered pages, viewed images, sent messages) stays whole.
-    AND inline_work_output = 0
     AND octet_length(payload_json) > ${MIN_PAYLOAD_BYTES}
   `;
 
@@ -203,12 +254,17 @@ const make = Effect.gen(function* () {
         Effect.gen(function* () {
           if (!(yield* stillPlanned("trim", thread, passStartedAt))) return false;
           // The row ids come from an earlier read, so the row is matched again.
-          const rows = yield* sql<{ readonly rowid: number; readonly payload_json: string }>`
-            SELECT rowid, payload_json FROM orchestration_v2_projection_turn_items
+          const rows = yield* sql<{
+            readonly rowid: number;
+            readonly payload_json: string;
+            readonly inline: number;
+          }>`
+            SELECT rowid, payload_json, inline_work_output AS inline
+            FROM orchestration_v2_projection_turn_items
             WHERE rowid IN ${sql.in(batch)} AND ${trimmable(thread.threadId)}
           `;
           for (const row of rows) {
-            const trimmed = trimStoredToolOutput(row.payload_json);
+            const trimmed = trimStoredToolOutput(row.payload_json, row.inline === 1);
             if (trimmed === undefined) continue;
             // json_set leaves every other field of the stored item byte for byte.
             const [written] = yield* sql<{ readonly bytes: number }>`
@@ -265,7 +321,7 @@ const make = Effect.gen(function* () {
   const pass = Effect.fn("HistoryRetention.pass")(
     function* (rest: Effect.Effect<void>) {
       const passStartedAt = yield* Clock.currentTimeMillis;
-      const summary = { threads: 0, items: 0, bytes: 0, deletedThreads: 0 };
+      const summary = { threads: 0, items: 0, bytes: 0, failedThreads: 0, deletedThreads: 0 };
       const before = yield* settledBefore(passStartedAt);
       if (before === null) return summary;
       const { trim: past, remove } = planRetention(
@@ -280,21 +336,22 @@ const make = Effect.gen(function* () {
             Effect.logWarning("Could not delete a subagent thread past its retention", {
               threadId: thread.threadId,
               cause,
-            }).pipe(Effect.as(false)),
+            }).pipe(Effect.as("failed" as const)),
           ),
         );
-        if (removed) summary.deletedThreads += 1;
+        if (removed === "failed") summary.failedThreads += 1;
+        else if (removed) summary.deletedThreads += 1;
         yield* rest;
       }
       if (past.length === 0) return summary;
       yield* ensureDoneTable;
       const done = new Map(
         (yield* sql<{ readonly thread_id: string; readonly settled_at: string }>`
-          SELECT thread_id, settled_at FROM fork_history_retention
+          SELECT thread_id, settled_at FROM fork_history_retention WHERE rules >= ${TRIM_RULES}
         `).map((row) => [row.thread_id, row.settled_at]),
       );
       for (const thread of past) {
-        // A thread settled again since has new output to trim.
+        // A thread settled again since has new output to trim, as has one trimmed by older rules.
         if (done.get(thread.threadId) === thread.settledAt) continue;
         if ((yield* settledBefore(passStartedAt)) === null) break;
         const trimmed = yield* trimThread(thread, passStartedAt, rest).pipe(
@@ -303,16 +360,18 @@ const make = Effect.gen(function* () {
             Effect.logWarning("Could not trim a settled thread", {
               threadId: thread.threadId,
               cause,
-            }).pipe(Effect.as(undefined)),
+            }).pipe(Effect.as("failed" as const)),
           ),
         );
         // Also after a thread that failed, so a pass in which every thread fails is paced too.
         yield* rest;
-        if (trimmed === undefined) continue;
+        if (trimmed === "failed") summary.failedThreads += 1;
+        if (trimmed === undefined || trimmed === "failed") continue;
         yield* sql`
-          INSERT INTO fork_history_retention (thread_id, settled_at)
-          VALUES (${thread.threadId}, ${thread.settledAt})
-          ON CONFLICT(thread_id) DO UPDATE SET settled_at = excluded.settled_at
+          INSERT INTO fork_history_retention (thread_id, settled_at, rules)
+          VALUES (${thread.threadId}, ${thread.settledAt}, ${TRIM_RULES})
+          ON CONFLICT(thread_id) DO UPDATE SET
+            settled_at = excluded.settled_at, rules = excluded.rules
         `;
         if (trimmed.items === 0) continue;
         summary.threads += 1;
@@ -330,6 +389,35 @@ const make = Effect.gen(function* () {
     Effect.mapError((cause) => new HistoryRetentionError({ cause })),
   );
 
+  /** A pass that leaves one line in the T3 home's logs when it ends; a shutdown leaves none. */
+  const recordedPass = Effect.fn("HistoryRetention.recordedPass")(function* (
+    rest: Effect.Effect<void>,
+  ) {
+    const startedAt = yield* DateTime.now;
+    const exit = yield* Effect.exit(pass(rest));
+    const entry = {
+      at: DateTime.formatIso(startedAt),
+      durationMs: (yield* Clock.currentTimeMillis) - DateTime.toEpochMillis(startedAt),
+    };
+    yield* fs.makeDirectory(logsDir, { recursive: true }).pipe(
+      Effect.andThen(
+        fs.writeFileString(
+          path.join(logsDir, PASS_LOG_FILE),
+          passLogLine(
+            Exit.isSuccess(exit)
+              ? { ...entry, ...exit.value }
+              : { ...entry, error: failureMessages(exit.cause) },
+          ),
+          { flag: "a" },
+        ),
+      ),
+      Effect.catch((cause) =>
+        Effect.logWarning("Could not record the history retention pass", { cause }),
+      ),
+    );
+    return yield* exit;
+  });
+
   const scheduledPass = Effect.gen(function* () {
     let sliceStarted = yield* Clock.monotonicTimeNanos;
     // Background maintenance stays at 10% duty, as DatabaseStorage's compaction does.
@@ -339,7 +427,7 @@ const make = Effect.gen(function* () {
       yield* Effect.sleep((Number(elapsed) / 1_000_000) * 9);
       sliceStarted = yield* Clock.monotonicTimeNanos;
     });
-    const summary = yield* pass(rest);
+    const summary = yield* recordedPass(rest);
     if (summary.items > 0 || summary.deletedThreads > 0) {
       yield* Effect.logInfo("Trimmed settled thread history", summary);
     }
@@ -356,7 +444,7 @@ const make = Effect.gen(function* () {
     ),
   );
 
-  return HistoryRetention.of({ run: pass(Effect.void) });
+  return HistoryRetention.of({ run: recordedPass(Effect.void) });
 });
 
 export const layer = Layer.effect(HistoryRetention, make);

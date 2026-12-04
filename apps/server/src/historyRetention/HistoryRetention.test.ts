@@ -1,4 +1,5 @@
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
+import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
 import {
   EventId,
@@ -15,11 +16,15 @@ import {
 } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
+import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
+import * as Path from "effect/Path";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as Statement from "effect/sql/Statement";
 import * as TestClock from "effect/testing/TestClock";
 
+import * as ServerConfig from "../config.ts";
 import * as EventSink from "../orchestration-v2/EventSink.ts";
 import * as EventStore from "../orchestration-v2/EventStore.ts";
 import * as ProjectionMaintenance from "../orchestration-v2/ProjectionMaintenance.ts";
@@ -27,6 +32,7 @@ import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
 import * as OrchestrationEventStore from "../persistence/OrchestrationEventStore.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
+import { ServerActivation } from "../serverActivation.ts";
 import * as Settings from "../serverSettings.ts";
 import * as HistoryRetention from "./HistoryRetention.ts";
 import { KEPT_OUTPUT_CHARACTERS } from "./trimToolOutput.ts";
@@ -81,15 +87,22 @@ const layerTest = (settledHistoryRetentionDays: number | null | undefined) => {
   const settings = Settings.ServerSettingsService.layerTest(
     settledHistoryRetentionDays === undefined ? {} : { settledHistoryRetentionDays },
   );
+  const config = ServerConfig.layerTest(process.cwd(), { prefix: "history-retention-" }).pipe(
+    Layer.provideMerge(NodeServices.layer),
+  );
   return Layer.mergeAll(
     stores,
     settings,
+    config,
     OrchestrationEventStore.layer.pipe(Layer.provide(database)),
     eventSink,
     HistoryRetention.layer.pipe(
       Layer.provide(database),
       Layer.provide(threadDeletion),
       Layer.provide(settings),
+      Layer.provide(config),
+      // The schedule stays parked: setting the test clock would start a pass beside the test's own.
+      Layer.provide(Layer.succeed(ServerActivation, Effect.never)),
     ),
   );
 };
@@ -176,6 +189,14 @@ function items(threadId: ThreadId): ReadonlyArray<OrchestrationV2TurnItem> {
       input: { path: "/tmp/shown.png" },
       output: { content: [image] },
     },
+    // The chat shows this output itself, so it stays as it is, image and all.
+    {
+      ...base("sent", 35),
+      type: "dynamic_tool",
+      toolName: "mcp__t3-code__send_to_user",
+      input: { message: "Here it is" },
+      output: { content: [{ type: "text", text: '{"sentMessage":"Here it is"}' }, image] },
+    },
     { ...base("reasoning", 40), type: "reasoning", text: LONG_OUTPUT, streaming: false },
     // A run that died left this one unfinished; it is not known to be complete.
     {
@@ -249,6 +270,18 @@ const storedItems = (threadId: ThreadId) =>
 const storedBytes = (rows: ReadonlyArray<{ readonly payload_json: string }>) =>
   rows.reduce((bytes, row) => bytes + Buffer.byteLength(row.payload_json, "utf8"), 0);
 
+/** What the passes of this test left in the T3 home's logs, one entry per pass. */
+const passLog = Effect.gen(function* () {
+  const fs = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const { logsDir } = yield* ServerConfig.ServerConfig;
+  const lines = yield* fs.readFileString(path.join(logsDir, "history-retention.ndjson"));
+  return lines
+    .trimEnd()
+    .split("\n")
+    .map((line): unknown => JSON.parse(line));
+});
+
 const trimmedEnd = (text: string) =>
   `[${(text.length - KEPT_OUTPUT_CHARACTERS).toLocaleString("en-US")} earlier characters removed to save space]\n${text.slice(-KEPT_OUTPUT_CHARACTERS)}`;
 
@@ -289,8 +322,9 @@ it.effect("trims the tool output of threads settled past the retention, once per
     const after = yield* storedItems(old.id);
     assert.deepEqual(summary, {
       threads: 1,
-      items: 2,
+      items: 3,
       bytes: storedBytes(before.old) - storedBytes(after),
+      failedThreads: 0,
       deletedThreads: 0,
     });
     assert.isAbove(summary.bytes, IMAGE.length);
@@ -312,9 +346,18 @@ it.effect("trims the tool output of threads settled past the retention, once per
         { type: "text", text: "Read image file" },
       ],
     });
-    // What the chat shows inline, what is no tool output, and an unfinished item stay byte for
+    // The chat draws a viewed image from its file; only the stored copy goes.
+    const viewed = yield* projections.getTurnItem({
+      threadId: old.id,
+      itemId: itemId(old.id, "viewed"),
+    });
+    assert.deepInclude(viewed, {
+      viewedImagePath: "/tmp/shown.png",
+      output: { content: [{ type: "text", text: "[image/png image removed to save space]" }] },
+    });
+    // What the chat shows itself, what is no tool output, and an unfinished item stay byte for
     // byte, as does every thread the plan keeps.
-    assert.deepEqual(after.slice(2), before.old.slice(2));
+    assert.deepEqual(after.slice(3), before.old.slice(3));
     assert.deepEqual(yield* Effect.forEach(kept, (entry) => storedItems(entry.id)), before.kept);
 
     // A finished thread is not read again, so output written under the same settlement stays.
@@ -334,6 +377,41 @@ it.effect("trims the tool output of threads settled past the retention, once per
       },
     ]);
     assert.deepInclude(yield* retention.run, { threads: 1, items: 1 });
+
+    // Every pass leaves a line, also one with nothing to do.
+    const at = DateTime.formatIso(NOW);
+    assert.deepEqual(
+      (yield* passLog).map((entry) => ({ ...Object(entry), bytes: undefined })),
+      [
+        {
+          at,
+          durationMs: 0,
+          threads: 1,
+          items: 3,
+          bytes: undefined,
+          failedThreads: 0,
+          deletedThreads: 0,
+        },
+        {
+          at,
+          durationMs: 0,
+          threads: 0,
+          items: 0,
+          bytes: undefined,
+          failedThreads: 0,
+          deletedThreads: 0,
+        },
+        {
+          at,
+          durationMs: 0,
+          threads: 1,
+          items: 1,
+          bytes: undefined,
+          failedThreads: 0,
+          deletedThreads: 0,
+        },
+      ],
+    );
   }).pipe(Effect.provide(layerTest(undefined))),
 );
 
@@ -449,12 +527,61 @@ it.effect("a thread that cannot be trimmed does not keep the others", () =>
       Effect.provideService(Statement.CurrentTransformer, failItemScanOfBroken),
     );
 
-    assert.deepInclude(summary, { threads: 1, items: 2 });
+    assert.deepInclude(summary, { threads: 1, items: 3, failedThreads: 1 });
+    assert.deepInclude((yield* passLog)[0], { threads: 1, failedThreads: 1 });
     assert.deepEqual(yield* storedItems(broken.id), before);
     // Only the trimmed thread is noted as finished, so the next pass tries the other again.
     assert.deepEqual(yield* sql`SELECT thread_id FROM fork_history_retention`, [
       { thread_id: fine.id },
     ]);
+  }).pipe(Effect.provide(layerTest(14))),
+);
+
+it.effect("reads a thread again that was trimmed by older rules", () =>
+  Effect.gen(function* () {
+    yield* TestClock.setTime(DateTime.toEpochMillis(NOW));
+    const retention = yield* HistoryRetention.HistoryRetention;
+    const sql = yield* SqlClient.SqlClient;
+    const old = thread("thread:trimmed-before", daysAgo(15));
+    yield* writeThread(old);
+    // What the first version of the pass left: a table without rules, and the thread noted in it.
+    yield* sql`
+      CREATE TABLE fork_history_retention (
+        thread_id TEXT PRIMARY KEY, settled_at TEXT NOT NULL
+      ) WITHOUT ROWID
+    `;
+    yield* sql`
+      INSERT INTO fork_history_retention VALUES (${old.id}, ${DateTime.formatIso(daysAgo(15))})
+    `;
+
+    assert.deepInclude(yield* retention.run, { threads: 1, items: 3 });
+    assert.deepEqual(yield* sql`SELECT thread_id, rules FROM fork_history_retention`, [
+      { thread_id: old.id, rules: 2 },
+    ]);
+    assert.deepInclude(yield* retention.run, { threads: 0, items: 0 });
+  }).pipe(Effect.provide(layerTest(14))),
+);
+
+it.effect("a pass that fails as a whole leaves a line saying why", () =>
+  Effect.gen(function* () {
+    yield* TestClock.setTime(DateTime.toEpochMillis(NOW));
+    const retention = yield* HistoryRetention.HistoryRetention;
+    const sql = yield* SqlClient.SqlClient;
+    yield* writeThread(thread("thread:unread", daysAgo(15)));
+    // The pass reads every thread's runs, so this fails it with a real SQL error.
+    yield* sql`DROP TABLE orchestration_v2_projection_runs`;
+
+    const exit = yield* retention.run.pipe(Effect.exit);
+
+    assert.isTrue(Exit.isFailure(exit));
+    const [entry, ...rest] = yield* passLog;
+    assert.deepEqual(rest, []);
+    assert.deepInclude(entry, { at: DateTime.formatIso(NOW), durationMs: 0 });
+    // The cause, not only the wrapper that says the pass failed.
+    const { error } = Object(entry);
+    assert.include(error, "HistoryRetentionError: Could not trim the history of settled threads.");
+    assert.include(error, "no such table: orchestration_v2_projection_runs");
+    assert.notInclude(error, "    at ");
   }).pipe(Effect.provide(layerTest(14))),
 );
 
@@ -604,7 +731,7 @@ it.effect("deletes the subagent threads of long-settled and of deleted main thre
 
     const summary = yield* retention.run;
 
-    assert.deepInclude(summary, { deletedThreads: 3, threads: 1, items: 2 });
+    assert.deepInclude(summary, { deletedThreads: 3, threads: 1, items: 3, failedThreads: 0 });
     assert.deepEqual(yield* deletedThreadIds, [child.id, goneMain.id, grandchild.id, orphan.id]);
     assert.deepEqual(yield* storedItems(child.id), []);
     assert.deepEqual(yield* storedItems(recentChild.id), recentBefore);
@@ -663,6 +790,43 @@ it.effect("a subagent thread continued since the plan is not deleted", () =>
   }).pipe(Effect.provide(layerTest(14))),
 );
 
+it.effect("a subagent thread that cannot be deleted is counted and does not keep the others", () =>
+  Effect.gen(function* () {
+    yield* TestClock.setTime(DateTime.toEpochMillis(NOW));
+    const retention = yield* HistoryRetention.HistoryRetention;
+    const brokenMain = thread("thread:broken-main", daysAgo(15));
+    const brokenChild = thread("thread:broken-child", daysAgo(15), subagentOf(brokenMain));
+    const fineMain = thread("thread:fine-main", daysAgo(15));
+    const fineChild = thread("thread:fine-child", daysAgo(15), subagentOf(fineMain));
+    yield* Effect.forEach([brokenMain, brokenChild, fineMain, fineChild], writeThread, {
+      discard: true,
+    });
+    let failed = false;
+    // The first read of the broken family is the one that precedes the child's delete.
+    const failFamilyReadOnce: Statement.Transformer = (statement) => {
+      const [query, parameters] = statement.compile();
+      if (
+        failed ||
+        !query.includes("lineage.rootThreadId') END = ") ||
+        !parameters.includes(brokenMain.id)
+      ) {
+        return Effect.succeed(statement);
+      }
+      failed = true;
+      return Effect.die("unreadable page");
+    };
+
+    const summary = yield* retention.run.pipe(
+      Effect.provideService(Statement.CurrentTransformer, failFamilyReadOnce),
+    );
+
+    assert.isTrue(failed);
+    assert.deepInclude(summary, { deletedThreads: 1, failedThreads: 1 });
+    assert.deepInclude((yield* passLog)[0], { deletedThreads: 1, failedThreads: 1 });
+    assert.deepEqual(yield* deletedThreadIds, [fineChild.id]);
+  }).pipe(Effect.provide(layerTest(14))),
+);
+
 const longThread = (id: string) => {
   const value = thread(id, daysAgo(15));
   const command = items(value.id)[0]!;
@@ -706,8 +870,8 @@ it.effect("trims a thread with many long items batch by batch", () =>
       ...long.events,
     ]);
 
-    assert.deepInclude(yield* retention.run, { threads: 1, items: 23 });
-    assert.equal(yield* trimmedItemCount(long.value.id), 23);
+    assert.deepInclude(yield* retention.run, { threads: 1, items: 24 });
+    assert.equal(yield* trimmedItemCount(long.value.id), 24);
   }).pipe(Effect.provide(layerTest(14))),
 );
 
