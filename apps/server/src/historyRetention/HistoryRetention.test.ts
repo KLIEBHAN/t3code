@@ -495,22 +495,22 @@ it.effect("a pass that fails as a whole leaves a line saying why", () =>
   Effect.gen(function* () {
     yield* TestClock.setTime(DateTime.toEpochMillis(NOW));
     const retention = yield* HistoryRetention.HistoryRetention;
+    const sql = yield* SqlClient.SqlClient;
     yield* writeThread(thread("thread:unread", daysAgo(15)));
-    const failThreadRead: Statement.Transformer = (statement) =>
-      statement.compile()[0].includes("FROM orchestration_v2_projection_threads AS thread")
-        ? Effect.die("disk I/O error")
-        : Effect.succeed(statement);
+    // The pass reads every thread's runs, so this fails it with a real SQL error.
+    yield* sql`DROP TABLE orchestration_v2_projection_runs`;
 
-    const exit = yield* retention.run.pipe(
-      Effect.provideService(Statement.CurrentTransformer, failThreadRead),
-      Effect.exit,
-    );
+    const exit = yield* retention.run.pipe(Effect.exit);
 
     assert.isTrue(Exit.isFailure(exit));
     const [entry, ...rest] = yield* passLog;
     assert.deepEqual(rest, []);
     assert.deepInclude(entry, { at: DateTime.formatIso(NOW), durationMs: 0 });
-    assert.include(JSON.stringify(entry), "disk I/O error");
+    // The cause, not only the wrapper that says the pass failed.
+    const { error } = Object(entry);
+    assert.include(error, "HistoryRetentionError: Could not trim the history of settled threads.");
+    assert.include(error, "no such table: orchestration_v2_projection_runs");
+    assert.notInclude(error, "    at ");
   }).pipe(Effect.provide(layerTest(14))),
 );
 
