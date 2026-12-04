@@ -86,6 +86,9 @@ const MIN_PAYLOAD_BYTES = 8192;
 // Both bound how long one transaction holds the writer; a single row can be megabytes of image.
 const BATCH_SIZE = 8;
 const BATCH_BYTES = 1024 * 1024;
+// Raised whenever trimToolOutput takes more than before, so finished threads are read once more.
+// 2: the stored copy of a viewed image.
+const TRIM_RULES = 2;
 
 interface PlannedThread {
   readonly threadId: string;
@@ -158,12 +161,22 @@ const make = Effect.gen(function* () {
     );
 
   // Not a migration: upstream numbers those, and a fork migration would take a number it uses next.
-  const ensureDoneTable = sql`
-    CREATE TABLE IF NOT EXISTS fork_history_retention (
-      thread_id TEXT PRIMARY KEY,
-      settled_at TEXT NOT NULL
-    ) WITHOUT ROWID
-  `;
+  const ensureDoneTable = Effect.gen(function* () {
+    yield* sql`
+      CREATE TABLE IF NOT EXISTS fork_history_retention (
+        thread_id TEXT PRIMARY KEY,
+        settled_at TEXT NOT NULL,
+        rules INTEGER NOT NULL DEFAULT 1
+      ) WITHOUT ROWID
+    `;
+    // The table's first version had no column for the rules a thread was trimmed by.
+    const rules = yield* sql`
+      SELECT 1 FROM pragma_table_info('fork_history_retention') WHERE name = 'rules'
+    `;
+    if (rules.length === 0) {
+      yield* sql`ALTER TABLE fork_history_retention ADD COLUMN rules INTEGER NOT NULL DEFAULT 1`;
+    }
+  });
 
   /**
    * The time a thread must be settled before, or null while the setting is off. Read for every
@@ -193,12 +206,11 @@ const make = Effect.gen(function* () {
     );
   });
 
+  // Inline items are read too: trimToolOutput takes the stored copy of a viewed image from them.
   const trimmable = (threadId: string) => sql`
     thread_id = ${threadId}
     AND type IN ('command_execution', 'dynamic_tool')
     AND status NOT IN ('pending', 'running', 'waiting')
-    -- What the chat shows inline (rendered pages, viewed images, sent messages) stays whole.
-    AND inline_work_output = 0
     AND octet_length(payload_json) > ${MIN_PAYLOAD_BYTES}
   `;
 
@@ -229,12 +241,17 @@ const make = Effect.gen(function* () {
         Effect.gen(function* () {
           if (!(yield* stillPast(thread, passStartedAt))) return false;
           // The row ids come from an earlier read, so the row is matched again.
-          const rows = yield* sql<{ readonly rowid: number; readonly payload_json: string }>`
-            SELECT rowid, payload_json FROM orchestration_v2_projection_turn_items
+          const rows = yield* sql<{
+            readonly rowid: number;
+            readonly payload_json: string;
+            readonly inline: number;
+          }>`
+            SELECT rowid, payload_json, inline_work_output AS inline
+            FROM orchestration_v2_projection_turn_items
             WHERE rowid IN ${sql.in(batch)} AND ${trimmable(thread.threadId)}
           `;
           for (const row of rows) {
-            const trimmed = trimStoredToolOutput(row.payload_json);
+            const trimmed = trimStoredToolOutput(row.payload_json, row.inline === 1);
             if (trimmed === undefined) continue;
             // json_set leaves every other field of the stored item byte for byte.
             const [written] = yield* sql<{ readonly bytes: number }>`
@@ -275,11 +292,11 @@ const make = Effect.gen(function* () {
       yield* ensureDoneTable;
       const done = new Map(
         (yield* sql<{ readonly thread_id: string; readonly settled_at: string }>`
-          SELECT thread_id, settled_at FROM fork_history_retention
+          SELECT thread_id, settled_at FROM fork_history_retention WHERE rules >= ${TRIM_RULES}
         `).map((row) => [row.thread_id, row.settled_at]),
       );
       for (const thread of past) {
-        // A thread settled again since has new output to trim.
+        // A thread settled again since has new output to trim, as has one trimmed by older rules.
         if (done.get(thread.threadId) === thread.settledAt) continue;
         if ((yield* settledBefore(passStartedAt)) === null) break;
         const trimmed = yield* trimThread(thread, passStartedAt, rest).pipe(
@@ -294,9 +311,10 @@ const make = Effect.gen(function* () {
         if (trimmed === "failed") summary.failedThreads += 1;
         if (trimmed === undefined || trimmed === "failed") continue;
         yield* sql`
-          INSERT INTO fork_history_retention (thread_id, settled_at)
-          VALUES (${thread.threadId}, ${thread.settledAt})
-          ON CONFLICT(thread_id) DO UPDATE SET settled_at = excluded.settled_at
+          INSERT INTO fork_history_retention (thread_id, settled_at, rules)
+          VALUES (${thread.threadId}, ${thread.settledAt}, ${TRIM_RULES})
+          ON CONFLICT(thread_id) DO UPDATE SET
+            settled_at = excluded.settled_at, rules = excluded.rules
         `;
         if (trimmed.items === 0) continue;
         summary.threads += 1;

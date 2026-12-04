@@ -143,6 +143,14 @@ function items(threadId: ThreadId): ReadonlyArray<OrchestrationV2TurnItem> {
       input: { path: "/tmp/shown.png" },
       output: { content: [image] },
     },
+    // The chat shows this output itself, so it stays as it is, image and all.
+    {
+      ...base("sent", 35),
+      type: "dynamic_tool",
+      toolName: "mcp__t3-code__send_to_user",
+      input: { message: "Here it is" },
+      output: { content: [{ type: "text", text: '{"sentMessage":"Here it is"}' }, image] },
+    },
     { ...base("reasoning", 40), type: "reasoning", text: LONG_OUTPUT, streaming: false },
     // A run that died left this one unfinished; it is not known to be complete.
     {
@@ -268,7 +276,7 @@ it.effect("trims the tool output of threads settled past the retention, once per
     const after = yield* storedItems(old.id);
     assert.deepEqual(summary, {
       threads: 1,
-      items: 2,
+      items: 3,
       bytes: storedBytes(before.old) - storedBytes(after),
       failedThreads: 0,
     });
@@ -291,9 +299,18 @@ it.effect("trims the tool output of threads settled past the retention, once per
         { type: "text", text: "Read image file" },
       ],
     });
-    // What the chat shows inline, what is no tool output, and an unfinished item stay byte for
+    // The chat draws a viewed image from its file; only the stored copy goes.
+    const viewed = yield* projections.getTurnItem({
+      threadId: old.id,
+      itemId: itemId(old.id, "viewed"),
+    });
+    assert.deepInclude(viewed, {
+      viewedImagePath: "/tmp/shown.png",
+      output: { content: [{ type: "text", text: "[image/png image removed to save space]" }] },
+    });
+    // What the chat shows itself, what is no tool output, and an unfinished item stay byte for
     // byte, as does every thread the plan keeps.
-    assert.deepEqual(after.slice(2), before.old.slice(2));
+    assert.deepEqual(after.slice(3), before.old.slice(3));
     assert.deepEqual(yield* Effect.forEach(kept, (entry) => storedItems(entry.id)), before.kept);
 
     // A finished thread is not read again, so output written under the same settlement stays.
@@ -319,7 +336,7 @@ it.effect("trims the tool output of threads settled past the retention, once per
     assert.deepEqual(
       (yield* passLog).map((entry) => ({ ...Object(entry), bytes: undefined })),
       [
-        { at, durationMs: 0, threads: 1, items: 2, bytes: undefined, failedThreads: 0 },
+        { at, durationMs: 0, threads: 1, items: 3, bytes: undefined, failedThreads: 0 },
         { at, durationMs: 0, threads: 0, items: 0, bytes: undefined, failedThreads: 0 },
         { at, durationMs: 0, threads: 1, items: 1, bytes: undefined, failedThreads: 0 },
       ],
@@ -439,13 +456,38 @@ it.effect("a thread that cannot be trimmed does not keep the others", () =>
       Effect.provideService(Statement.CurrentTransformer, failItemScanOfBroken),
     );
 
-    assert.deepInclude(summary, { threads: 1, items: 2, failedThreads: 1 });
+    assert.deepInclude(summary, { threads: 1, items: 3, failedThreads: 1 });
     assert.deepInclude((yield* passLog)[0], { threads: 1, failedThreads: 1 });
     assert.deepEqual(yield* storedItems(broken.id), before);
     // Only the trimmed thread is noted as finished, so the next pass tries the other again.
     assert.deepEqual(yield* sql`SELECT thread_id FROM fork_history_retention`, [
       { thread_id: fine.id },
     ]);
+  }).pipe(Effect.provide(layerTest(14))),
+);
+
+it.effect("reads a thread again that was trimmed by older rules", () =>
+  Effect.gen(function* () {
+    yield* TestClock.setTime(DateTime.toEpochMillis(NOW));
+    const retention = yield* HistoryRetention.HistoryRetention;
+    const sql = yield* SqlClient.SqlClient;
+    const old = thread("thread:trimmed-before", daysAgo(15));
+    yield* writeThread(old);
+    // What the first version of the pass left: a table without rules, and the thread noted in it.
+    yield* sql`
+      CREATE TABLE fork_history_retention (
+        thread_id TEXT PRIMARY KEY, settled_at TEXT NOT NULL
+      ) WITHOUT ROWID
+    `;
+    yield* sql`
+      INSERT INTO fork_history_retention VALUES (${old.id}, ${DateTime.formatIso(daysAgo(15))})
+    `;
+
+    assert.deepInclude(yield* retention.run, { threads: 1, items: 3 });
+    assert.deepEqual(yield* sql`SELECT thread_id, rules FROM fork_history_retention`, [
+      { thread_id: old.id, rules: 2 },
+    ]);
+    assert.deepInclude(yield* retention.run, { threads: 0, items: 0 });
   }).pipe(Effect.provide(layerTest(14))),
 );
 
