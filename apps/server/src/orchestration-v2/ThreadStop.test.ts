@@ -27,6 +27,7 @@ import * as Queue from "effect/Queue";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as Stream from "effect/Stream";
+import * as EventSink from "./EventSink.ts";
 import * as EventStore from "./EventStore.ts";
 import * as TestClock from "effect/testing/TestClock";
 
@@ -2083,6 +2084,23 @@ it.effect(
         };
       });
 
+      // The row settles in an event reaction that the worker's drain does not cover.
+      const eventSink = yield* EventSink.EventSinkV2;
+      const afterSequence = yield* eventSink.latestSequence();
+      const rowSettled = yield* eventSink.stream({ afterSequence }).pipe(
+        Stream.map((stored) => stored.event),
+        Stream.filter(
+          (event) =>
+            event.type === "subagent.updated" &&
+            event.threadId === parentThreadId &&
+            event.payload.id === task.id &&
+            event.payload.status === "completed",
+        ),
+        Stream.take(1),
+        Stream.runDrain,
+        Effect.forkScoped,
+      );
+
       // The row's Stop: the parent's task, then the child thread.
       yield* orchestrator.dispatch({
         type: "subagent.stop",
@@ -2098,17 +2116,8 @@ it.effect(
       });
       const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
       yield* worker.drain();
-      // Fork: the row settles in the orchestrator's reaction to the child's subagent events,
-      // which the worker does not drain and which can trail it under load.
-      const settled = Effect.gen(function* () {
-        for (let attempt = 0; attempt < 500; attempt++) {
-          const current = yield* statuses;
-          if (current.row !== "running") return current;
-          yield* TestClock.withLive(Effect.sleep("10 millis"));
-        }
-        return yield* statuses;
-      });
-      assert.deepEqual(yield* settled, {
+      yield* Fiber.join(rowSettled);
+      assert.deepEqual(yield* statuses, {
         row: "completed",
         native: "interrupted",
         nativeRoot: "interrupted",
