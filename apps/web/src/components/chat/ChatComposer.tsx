@@ -332,17 +332,10 @@ import { HELD_COMPOSER_SEND_BANNER_ID } from "./ComposerHeldSendBanner";
 import { ComposerControlsBar } from "./ComposerControlsBar";
 import { composerCommandKeyHandler } from "./composerCommandKey";
 import { promptSuggestionToAccept, usePromptSuggestion } from "./usePromptSuggestion";
-// Fork: completion of the draft as the user types.
 import {
-  draftCompletionContext,
-  latestExchange,
-  readThreadMessages,
-  useDraftCompletion,
-} from "./useDraftCompletion";
-import { announcedRun } from "@t3tools/client-runtime/state/thread-activity-announcement";
-import { useSuggestionAlternatives } from "./useSuggestionAlternatives";
-import { ComposerQuickReplyBanner } from "./QuickReplySuggestionsCard";
-import { useServerConfigs } from "../../state/entities";
+  type ForkChatComposerCallbacks,
+  useForkChatComposerSuggestions,
+} from "./useForkChatComposerSuggestions";
 import { useFreshSessionArmed } from "./freshSessionArms";
 
 function consumePasteAsTextShortcut(deadline: { current: number }): boolean {
@@ -835,13 +828,8 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
   const uploadsByImageId = useAttachmentUploadStore((state) => state.uploadsByImageId);
   const openPrLink = useOpenPrLink(routeThreadRef);
   const [previewFileId, setPreviewFileId] = useState<string | null>(null);
-  // Fork: tracks a quick-reply suggestion inserted into the composer so the banner stays open
-  // for switching options or double-click send until the user edits the draft.
-  const [quickReplyDraft, setQuickReplyDraft] = useState<{
-    readonly targetKey: string;
-    readonly text: string;
-  } | null>(null);
-  const dismissQuickReplyBannerRef = useRef<(() => void) | null>(null);
+  // Fork: populated by useForkChatComposerSuggestions below for earlier prompt/send handlers.
+  const forkSuggestionsRef = useRef<ForkChatComposerCallbacks | null>(null);
   const previewFile = composerFiles.find((file) => file.id === previewFileId);
   const composerContextActions = {
     environmentId,
@@ -1841,9 +1829,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     if (promptHistoryPositionRef.current?.position.recalled !== nextPrompt) {
       promptHistoryPositionRef.current = null;
     }
-    if (quickReplyDraft !== null && quickReplyDraft.text !== nextPrompt) {
-      setQuickReplyDraft(null);
-    }
+    forkSuggestionsRef.current?.onPromptChanged(nextPrompt);
     const referenced = new Set(contextIds);
     const retained = retainedContextPayloads;
 
@@ -2415,8 +2401,6 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       options?: { readonly afterDictation?: boolean },
     ) => void
   >(() => {});
-  // Fork: set once useSuggestionAlternatives below has run.
-  const clearSuggestionAlternativesRef = useRef<() => void>(() => undefined);
   const submitComposer = (
     event?: { preventDefault: () => void },
     dispatchMode?: ComposerDispatchMode,
@@ -2541,8 +2525,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       event,
       onSend: (sendEvent) => {
         providerInputRejectedRef.current = false;
-        // Fork: a sent prompt ends its alternatives; an empty draft would match them again.
-        clearSuggestionAlternativesRef.current();
+        forkSuggestionsRef.current?.onSend();
         onSend(
           sendEvent,
           dispatchMode ??
@@ -2708,129 +2691,42 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     !activePendingProgress &&
     !projectSelectionRequired &&
     !showProviderUnavailable;
-  const composerOffersSuggestions = phase !== "running" && composerAllowsSuggestions;
-  const offeredPromptSuggestion = composerOffersSuggestions ? promptSuggestion : null;
-  // Fork: while the draft does not start the next-prompt suggestion, the ghost
-  // text and its keys complete the draft instead.
-  const serverSettings = useServerConfigs().get(environmentId)?.settings;
-  const promptSuggestionsEnabled = serverSettings?.promptSuggestionsEnabled === true;
-  // The Labs setting, else the chat's model when it is a Pi model, else the server's default.
-  const configuredDraftModel = serverSettings?.draftCompletionModel?.trim() ?? "";
-  const configuredDraftInstance = serverSettings?.draftCompletionInstanceId?.trim() ?? "";
-  const draftCompletionModel =
-    configuredDraftModel !== "" && configuredDraftInstance !== ""
-      ? { instanceId: configuredDraftInstance, model: configuredDraftModel }
-      : String(selectedProvider) === "pi" && selectedModel.includes("/")
-        ? { instanceId: String(selectedInstanceId), model: selectedModel }
-        : undefined;
-  const readDraftCompletionContext = () => {
-    // Cut as the extension keeps it; the start of a message often names the result.
-    return draftCompletionContext(latestExchange(readThreadMessages(routeThreadRef)));
-  };
-  const isPromptFilledByQuickReply =
-    quickReplyDraft !== null &&
-    quickReplyDraft.targetKey === composerDraftTargetKey &&
-    prompt === quickReplyDraft.text;
-  const nextPromptGhost =
-    offeredPromptSuggestion !== null && offeredPromptSuggestion.startsWith(prompt)
-      ? offeredPromptSuggestion
-      : null;
-  const draftCompletion = useDraftCompletion({
+  const forkSuggestions = useForkChatComposerSuggestions({
     environmentId,
-    targetKey: composerDraftTargetKey,
-    draft: prompt,
-    enabled:
-      promptSuggestionsEnabled &&
-      composerOffersSuggestions &&
-      nextPromptGhost === null &&
-      !isPromptFilledByQuickReply,
-    model: draftCompletionModel,
-    readContext: readDraftCompletionContext,
-  });
-  // Fork: Ctrl+. and Ctrl+, replace the suggestion with one of its alternatives.
-  const suggestionAlternatives = useSuggestionAlternatives({
-    environmentId,
-    targetKey: composerDraftTargetKey,
-    draft: prompt,
-    enabled: promptSuggestionsEnabled && composerAllowsSuggestions,
-    model: draftCompletionModel,
-    readContext: readDraftCompletionContext,
-  });
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- hands the latest clear to submitComposer, declared above the hook
-  useEffect(() => {
-    clearSuggestionAlternativesRef.current = suggestionAlternatives.clear;
-  });
-  // While fresh suggestions load, the stale one stays hidden.
-  const composerSuggestion = suggestionAlternatives.refreshing
-    ? null
-    : (suggestionAlternatives.suggestion ??
-      nextPromptGhost ??
-      (composerOffersSuggestions ? draftCompletion.suggestion : null));
-  const dismissComposerSuggestion = () => {
-    suggestionAlternatives.clear();
-    if (nextPromptGhost !== null) dismissPromptSuggestion();
-    else draftCompletion.dismiss();
-  };
-  const regenerateComposerSuggestion = () => {
-    if (!promptSuggestionsEnabled || !composerAllowsSuggestions) return false;
-    suggestionAlternatives.refresh(composerSuggestion ?? offeredPromptSuggestion);
-    return true;
-  };
-  const cycleComposerSuggestion = (direction: 1 | -1) => {
-    if (!promptSuggestionsEnabled || !composerAllowsSuggestions) return false;
-    suggestionAlternatives.cycle(direction, composerSuggestion);
-    return true;
-  };
-  // An empty composer shows its suggestion as the placeholder.
-  const placeholderSuggestion = suggestionAlternatives.refreshing
-    ? null
-    : ((prompt.length === 0 ? composerSuggestion : null) ?? offeredPromptSuggestion);
-
-  // Fork: clickable reply suggestions above an empty (or quick-reply-filled) composer after a completed turn.
-  // Mounted as a child component so turn-item updates never re-render ChatComposer itself.
-  const latestAnnouncedRun = announcedRun(activeThread?.latestRun ?? null, activeThreadRuns);
-  const showQuickReplyBanner =
-    routeKind !== "draft" &&
-    activeThreadId !== null &&
-    promptSuggestionsEnabled &&
-    composerOffersSuggestions &&
-    phase !== "connecting" &&
-    latestAnnouncedRun?.status === "completed" &&
-    pendingUserInputs.length === 0 &&
-    !hiddenThread &&
-    !isEditingQueuedMessage &&
-    !composerSendHeld &&
-    (prompt.trim().length === 0 || isPromptFilledByQuickReply) &&
-    !isComposerCollapsedMobile &&
-    canOperateThread;
-
-  const handleFillQuickReplyDraft = (text: string) => {
-    if (applyPromptReplacement(0, promptRef.current.length, text)) {
-      setQuickReplyDraft({ targetKey: composerDraftTargetKey, text });
-    }
-  };
-  const handleFillQuickReplyDraftStable = useStableCallback(handleFillQuickReplyDraft);
-  const handleSendQuickReply = (text: string) => {
-    const trimmed = text.trim();
-    if (trimmed.length === 0) return;
-    setQuickReplyDraft(null);
-    promptRef.current = trimmed;
-    setPrompt(trimmed);
-    const didDispatch = submitComposer();
-    if (!didDispatch && !voiceInputActive) {
-      applyPromptReplacement(0, promptRef.current.length, trimmed);
-    }
-  };
-  const handleSendQuickReplyStable = useStableCallback(handleSendQuickReply);
-  const handleDismissQuickReplyBannerStable = useStableCallback(() => {
-    setQuickReplyDraft(null);
-  });
-  const handleRegisterQuickReplyDismissStable = useStableCallback(
-    (dismiss: (() => void) | null) => {
-      dismissQuickReplyBannerRef.current = dismiss;
+    routeThreadRef,
+    routeKind,
+    activeThreadId,
+    activeThreadLatestRun: activeThread?.latestRun ?? null,
+    activeThreadRuns,
+    composerDraftTargetKey,
+    prompt,
+    readPrompt: () => promptRef.current,
+    phase,
+    composerAllowsSuggestions,
+    promptSuggestion,
+    dismissPromptSuggestion,
+    selectedProvider,
+    selectedModel,
+    selectedInstanceId,
+    hasPendingUserInputs: pendingUserInputs.length > 0,
+    hiddenThread,
+    isEditingQueuedMessage,
+    composerSendHeld,
+    isComposerCollapsedMobile,
+    canOperateThread,
+    voiceInputActive,
+    applyPromptReplacement,
+    dispatchQuickReplyPrompt: (text: string) => {
+      promptRef.current = text;
+      setPrompt(text);
+      return submitComposer();
     },
-  );
-  const handleRestoreQuickReplyFocusStable = useStableCallback(focusComposer);
+    focusComposer,
+  });
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- hands latest suggestion callbacks to prompt/send handlers declared above
+  useLayoutEffect(() => {
+    forkSuggestionsRef.current = forkSuggestions.callbacks;
+  });
 
   const canRecallPromptHistory = useStableCallback(
     (targetKey: string, edge: "start" | "end") =>
@@ -2883,26 +2779,9 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       applyPromptReplacement,
       submitComposer: (event, mode, intent) =>
         submitComposer(event, mode, intent, { fromShortcut: true }),
-      promptSuggestion: composerSuggestion,
-      dismissPromptSuggestion: dismissComposerSuggestion,
-      cycleSuggestion: cycleComposerSuggestion,
-      suggestionPending: suggestionAlternatives.pending,
-      regenerateSuggestion: regenerateComposerSuggestion,
+      ...forkSuggestions.commandKeyProps,
     })(key, event, isTaskItem);
-    // Fork: Escape in the editor also dismisses the quick-reply banner when no menu or ghost
-    // suggestion consumed it (e.g. after inserting a quick reply into the composer).
-    if (
-      !handled &&
-      key === "Escape" &&
-      !event.isComposing &&
-      event.keyCode !== 229 &&
-      showQuickReplyBanner &&
-      dismissQuickReplyBannerRef.current !== null
-    ) {
-      dismissQuickReplyBannerRef.current();
-      return true;
-    }
-    return handled;
+    return handled || forkSuggestions.handleUnhandledKey(key, event);
   };
 
   const {
@@ -4184,19 +4063,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
               </ComposerBanner.Root>
             </ComposerBanner.Attachment>
           ) : null}
-          {showQuickReplyBanner ? (
-            <ComposerQuickReplyBanner
-              threadRef={routeThreadRef}
-              model={draftCompletionModel}
-              fallbackSuggestion={offeredPromptSuggestion}
-              activePrompt={isPromptFilledByQuickReply ? quickReplyDraft.text : null}
-              onSendReply={handleSendQuickReplyStable}
-              onFillDraft={handleFillQuickReplyDraftStable}
-              onDismiss={handleDismissQuickReplyBannerStable}
-              onRegisterDismiss={handleRegisterQuickReplyDismissStable}
-              onRestoreFocus={handleRestoreQuickReplyFocusStable}
-            />
-          ) : null}
+          {forkSuggestions.banner}
         </ComposerBanner.Column>
         <ComposerStashBadge
           count={stashQueue.length}
@@ -4450,17 +4317,12 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                             ? gt`Choose a project above to start a thread`
                             : showProviderUnavailable
                               ? gt`Enable a provider in Settings to send a message`
-                              : suggestionAlternatives.pending && prompt.length === 0
-                                ? // Fork: a gt() key would be missing from upstream's catalogs.
-                                  // oxlint-disable-next-line t3code/no-untranslated-copy -- fork text stays English
-                                  "Loading suggestions…"
-                                : (placeholderSuggestion ?? m(DEFAULT_COMPOSER_PLACEHOLDER))
+                              : forkSuggestions.resolvePlaceholder(m(DEFAULT_COMPOSER_PLACEHOLDER))
                     }
-                    // Fork: the rest of the suggestion stays visible while the draft is its start.
-                    ghostSuggestion={composerSuggestion}
-                    ghostLoading={suggestionAlternatives.pending}
+                    ghostSuggestion={forkSuggestions.composerSuggestion}
+                    ghostLoading={forkSuggestions.ghostLoading}
                     placeholderSuffix={
-                      placeholderSuggestion !== null ? (
+                      forkSuggestions.placeholderSuggestion !== null ? (
                         // The placeholder ignores pointer events so clicks reach the editor; only this hint opts back in.
                         <button
                           type="button"
@@ -4469,9 +4331,8 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                           className="pointer-events-auto ml-2 inline-flex cursor-pointer rounded align-[1px] [&:hover_kbd]:text-foreground"
                           onPointerDown={(event) => event.preventDefault()}
                           onClick={() => {
-                            // Fork: accepts the suggestion the placeholder shows, as Tab does.
                             const accepted = promptSuggestionToAccept(
-                              placeholderSuggestion,
+                              forkSuggestions.placeholderSuggestion,
                               promptRef.current,
                             );
                             if (accepted !== null) applyPromptReplacementStable(0, 0, accepted);

@@ -14,6 +14,7 @@ apps/web/src/components/composerGhostText.browser.test.tsx
 apps/web/src/components/ComposerPromptEditorTiptap.tsx
 apps/web/src/components/chat/composerCommandKey.ts
 apps/web/src/components/chat/ChatComposer.tsx
+apps/web/src/components/chat/useForkChatComposerSuggestions.tsx
 packages/provider-pi/src/server/draftCompletion.ts
 packages/provider-pi/src/server/draftCompletion.test.ts
 packages/provider-pi/package.json
@@ -71,6 +72,7 @@ apps/mobile/src/features/threads/useComposerSuggestions.test.tsx
 apps/mobile/src/features/threads/ComposerSuggestionBar.tsx
 apps/mobile/src/features/threads/ComposerSuggestionBar.test.tsx
 apps/mobile/src/features/threads/ThreadComposer.tsx
+apps/mobile/src/features/threads/useForkThreadComposerSuggestions.tsx
 apps/mobile/src/features/threads/ThreadDetailScreen.tsx
 apps/mobile/src/features/settings/PromptSuggestionsBetaSection.tsx
 apps/mobile/src/features/settings/PromptSuggestionsBetaSection.test.tsx
