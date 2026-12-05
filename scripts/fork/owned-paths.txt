@@ -49,6 +49,7 @@ apps/server/src/orchestration-v2/PullRequestWatchRace.fork.test.ts
 apps/server/src/orchestration-v2/ProviderTurnStartService.ts
 apps/server/src/orchestration-v2/StoppedWatchNote.ts
 apps/server/src/orchestration-v2/StoppedWatchNote.test.ts
+apps/server/src/orchestration-v2/pendingSettleTracker.fork.ts
 apps/server/src/orchestration-v2/ThreadManagementService.ts
 apps/server/src/orchestration-v2/ThreadManagementService.fork.test.ts
 apps/server/src/orchestration-v2/ThreadStop.fork.test.ts
