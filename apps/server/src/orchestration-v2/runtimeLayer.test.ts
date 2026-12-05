@@ -3549,6 +3549,134 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
     }),
   );
 
+  // Fork: history retention deletes a subagent thread only as it planned it.
+  it.effect("a delete for a thread settled at a given time leaves one that changed since", () =>
+    Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const eventSink = yield* EventSink.EventSinkV2;
+      const now = yield* DateTime.now;
+      const settledAt = DateTime.subtract(now, { days: 15 });
+      const mainId = ThreadId.make("runtime-delete-settled-main");
+      yield* orchestrator.dispatch({
+        type: "thread.create",
+        commandId: CommandId.make("runtime-delete-settled-create"),
+        createdBy: "user",
+        creationSource: "web",
+        threadId: mainId,
+        projectId: ProjectId.make("runtime-delete-settled-project"),
+        title: "Main",
+        modelSelection,
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        branch: null,
+        worktreePath: null,
+      });
+      const created = (yield* orchestrator.getThreadProjection(mainId)).thread;
+      type Thread = typeof created;
+      const settled = { settledOverride: "settled" as const, settledAt };
+      const threadCreated = (name: string, extra: Partial<Thread>) => {
+        const id = ThreadId.make(`runtime-delete-settled-${name}`);
+        return {
+          id: EventId.make(`runtime-delete-settled-${name}-created`),
+          type: "thread.created" as const,
+          threadId: id,
+          occurredAt: now,
+          payload: {
+            ...created,
+            id,
+            ...settled,
+            lineage: { parentThreadId: null, rootThreadId: id, relationshipToParent: null },
+            ...extra,
+          },
+        };
+      };
+      const under = (parent: string, main = parent) => ({
+        creationSource: "provider" as const,
+        lineage: {
+          parentThreadId: ThreadId.make(`runtime-delete-settled-${parent}`),
+          rootThreadId: ThreadId.make(`runtime-delete-settled-${main}`),
+          relationshipToParent: "subagent" as const,
+        },
+      });
+      yield* eventSink.write({
+        events: [
+          {
+            id: EventId.make("runtime-delete-settled-main-settled"),
+            type: "thread.settled",
+            threadId: mainId,
+            occurredAt: now,
+            payload: { ...created, ...settled },
+          },
+          threadCreated("idle", under("main")),
+          threadCreated("resettled", {
+            ...under("main"),
+            settledAt: DateTime.subtract(now, { days: 1 }),
+          }),
+          threadCreated("continued", {
+            ...under("main"),
+            settledOverride: "active",
+            settledAt: null,
+          }),
+          threadCreated("pinned", { ...under("main"), pinnedAt: now }),
+          threadCreated("renamed", { ...under("main"), title: "Dauerthread: Wartung" }),
+          threadCreated("with-child", under("main")),
+          threadCreated("child", under("with-child", "main")),
+          threadCreated("pinned-main", { pinnedAt: now }),
+          threadCreated("under-pinned-main", under("pinned-main")),
+          threadCreated("open-main", { settledOverride: "active", settledAt: null }),
+          threadCreated("under-open-main", under("open-main")),
+          threadCreated("deleted-main", { deletedAt: now }),
+          threadCreated("orphan", under("deleted-main")),
+        ],
+      });
+
+      const deletedAfterDelete = Effect.fn("test.deletedAfterDelete")(function* (name: string) {
+        const threadId = ThreadId.make(`runtime-delete-settled-${name}`);
+        yield* orchestrator.dispatch({
+          type: "thread.delete",
+          commandId: CommandId.make(`runtime-delete-settled-delete-${name}`),
+          threadId,
+          onlyIfSettledAt: settledAt,
+        });
+        return (yield* orchestrator.getThreadProjection(threadId)).thread.deletedAt !== null;
+      });
+
+      assert.deepEqual(
+        yield* Effect.forEach(
+          [
+            "idle",
+            "resettled",
+            "continued",
+            "pinned",
+            "renamed",
+            "with-child",
+            "child",
+            "under-pinned-main",
+            "under-open-main",
+            "orphan",
+          ],
+          (name) => deletedAfterDelete(name).pipe(Effect.map((deleted) => [name, deleted])),
+        ),
+        [
+          ["idle", true],
+          ["resettled", false],
+          ["continued", false],
+          ["pinned", false],
+          // A standing thread keeps its history whatever it hangs under.
+          ["renamed", false],
+          // Deleting it would take its own subagent thread along.
+          ["with-child", false],
+          ["child", true],
+          // The thread above it no longer qualifies, however the thread itself looks.
+          ["under-pinned-main", false],
+          ["under-open-main", false],
+          // A deleted thread above it protects nothing.
+          ["orphan", true],
+        ],
+      );
+    }),
+  );
+
   it.effect("applies lifecycle commands idempotently and emits archive/removal shell deltas", () =>
     Effect.gen(function* () {
       const orchestrator = yield* Orchestrator.OrchestratorV2;
