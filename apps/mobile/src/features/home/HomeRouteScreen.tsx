@@ -12,7 +12,10 @@ import { pickableProjectGroups } from "@t3tools/client-runtime/state/project-gro
 import { useThreadSearchHistory } from "./useThreadSearchHistory";
 
 import { useProjects } from "../../state/entities";
-import { steadyNavigationThreadShellsAtom } from "../../state/threads";
+import {
+  steadyLiveNavigationThreadShellsAtom,
+  steadyNavigationThreadShellsAtom,
+} from "../../state/threads";
 import { useLaunchingThreads, usePendingNewTasks } from "../../state/use-pending-new-tasks";
 import { useWorkspaceState } from "../../state/workspace";
 import { useSavedRemoteConnections } from "../../state/use-remote-environment-registry";
@@ -56,22 +59,28 @@ export function HomeRouteScreen() {
   const projects = useProjects();
   // Stop rebuilding the streaming thread list while Thread covers Home.
   const visible = useHomeRouteVisible();
+  const threadsTab = useWorkspaceTabsSelector((state) => state.tabs.threads);
+  const [localSearchQuery, setLocalSearchQuery] = useState("");
+  const searchQuery =
+    Platform.OS === "android" ? primarySidebarSearchQuery : (threadsTab?.query ?? localSearchQuery);
+  // Fork: an open search with no query lists recent threads, sorted by fresh open recency.
+  const [androidSearchOpen, setAndroidSearchOpen] = useState(false);
+  const searchActive =
+    Platform.OS === "android" ? androidSearchOpen : threadsTab?.searchMode === "active";
   const threads = useLaunchingThreads(
-    useAtomValueWhileVisible(steadyNavigationThreadShellsAtom, visible),
+    useAtomValueWhileVisible(
+      searchQuery.trim().length > 0 || searchActive
+        ? steadyLiveNavigationThreadShellsAtom
+        : steadyNavigationThreadShellsAtom,
+      visible,
+    ),
   );
   const { environments: workspaceEnvironments, state: catalogState } = useWorkspaceState();
   const { savedConnectionsById } = useSavedRemoteConnections();
   const navigation = useNavigation();
   const selectTab = useSelectWorkspaceTab();
   const workspace = useWorkspaceTabControls();
-  const threadsTab = useWorkspaceTabsSelector((state) => state.tabs.threads);
-  const [localSearchQuery, setLocalSearchQuery] = useState("");
-  const [androidSearchOpen, setAndroidSearchOpen] = useState(false);
   const [noticeClearance, setNoticeClearance] = useState(0);
-  const searchQuery =
-    Platform.OS === "android" ? primarySidebarSearchQuery : (threadsTab?.query ?? localSearchQuery);
-  const searchActive =
-    Platform.OS === "android" ? androidSearchOpen : threadsTab?.searchMode === "active";
   const setSearchQuery = (query: string) => {
     if (Platform.OS === "android") setPrimarySidebarSearchQuery(query);
     else if (workspace) workspace.dispatch({ type: "query", query, tab: "threads" });
