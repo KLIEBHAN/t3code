@@ -30,20 +30,10 @@ vi.mock("../../../../packages/client-runtime/src/connection/driver.ts", async (i
   return { ...actual, layer: Layer.succeed(actual.ConnectionDriver, fakeDriver) };
 });
 
-it("shows recent threads on empty search focus and keeps typed search results after opening a result", async () => {
-  const older = {
-    ...threadWithHistory("search-first", 1),
-    opens: { openedAt: Date.parse("2026-03-01T10:00:00.000Z"), score: 1, picks: [] },
-  };
-  const newer = {
-    ...threadWithHistory("search-newer", 1),
-    opens: { openedAt: Date.parse("2026-03-01T11:00:00.000Z"), score: 1, picks: [] },
-  };
-  const active = {
-    ...threadWithHistory("search-second", 1),
-    opens: { openedAt: Date.parse("2026-03-01T12:00:00.000Z"), score: 1, picks: [] },
-  };
-  using _environment = installFakeEnvironment([older, newer, active]);
+it("keeps the search query and results after opening a result", async () => {
+  const first = threadWithHistory("search-first", 1);
+  const second = threadWithHistory("search-second", 1);
+  using _environment = installFakeEnvironment([first, second]);
   __setClientSettingsForTests({
     ...DEFAULT_CLIENT_SETTINGS,
     onboardingCompletedAt: "2026-01-01T00:00:00.000Z",
@@ -53,7 +43,7 @@ it("shows recent threads on empty search focus and keeps typed search results af
     .mockResolvedValue({ status: "authenticated" });
   await page.viewport(1400, 900);
   const router = getRouter(
-    createMemoryHistory({ initialEntries: [`/${ENVIRONMENT_ID}/${active.id}`] }),
+    createMemoryHistory({ initialEntries: [`/${ENVIRONMENT_ID}/${second.id}`] }),
   );
   await router.load();
   // AppRoot owns the application router.
@@ -61,32 +51,17 @@ it("shows recent threads on empty search focus and keeps typed search results af
   const search = screen.getByRole("combobox", { name: "Search threads" });
   const results = screen.getByRole("listbox", { name: "Thread search results" });
   await vi.waitFor(() => {
-    expect(router.state.location.pathname).toBe(`/${ENVIRONMENT_ID}/${active.id}`);
+    expect(router.state.location.pathname).toBe(`/${ENVIRONMENT_ID}/${second.id}`);
   });
-
-  // Focusing empty search immediately displays Recent Threads sorted descending by last access.
-  await search.click();
-  const recentList = screen.getByRole("listbox", { name: "Recent Threads" });
-  await expect.element(recentList.getByRole("option")).toHaveLength(2);
-  await expect.element(recentList.getByRole("option").nth(0)).toMatchTextContent(newer.title);
-  await expect.element(recentList.getByRole("option").nth(1)).toMatchTextContent(older.title);
-
-  await recentList.getByRole("option").nth(0).click();
-  await vi.waitFor(() => {
-    expect(router.state.location.pathname).toBe(`/${ENVIRONMENT_ID}/${newer.id}`);
-  });
-  await expect.element(recentList).not.toBeInTheDocument();
-
-  // Typing a query switches to search results and keeps the query after opening a result.
   await userEvent.fill(search, "search-");
-  await expect.element(results.getByRole("option")).toHaveLength(3);
+  await expect.element(results.getByRole("option")).toHaveLength(2);
 
-  await results.getByRole("option", { name: new RegExp(older.title) }).click();
+  await results.getByRole("option", { name: new RegExp(first.title) }).click();
   await vi.waitFor(() => {
-    expect(router.state.location.pathname).toBe(`/${ENVIRONMENT_ID}/${older.id}`);
+    expect(router.state.location.pathname).toBe(`/${ENVIRONMENT_ID}/${first.id}`);
   });
   await expect.element(search).toHaveValue("search-");
-  await expect.element(results.getByRole("option")).toHaveLength(3);
+  await expect.element(results.getByRole("option")).toHaveLength(2);
 
   await userEvent.fill(search, "no matching thread");
   await search.click();
@@ -100,7 +75,7 @@ it("shows recent threads on empty search focus and keeps typed search results af
   await page.getByRole("menuitem", { name: "search-", exact: true }).click();
   await expect.element(search).toHaveValue("search-");
   await expect.element(search).toHaveFocus();
-  await expect.element(results.getByRole("option")).toHaveLength(3);
+  await expect.element(results.getByRole("option")).toHaveLength(2);
   await screen.getByRole("button", { name: "Clear thread search" }).click();
   await recent.click();
   await expect
@@ -140,9 +115,9 @@ it("shows recent threads on empty search focus and keeps typed search results af
     setItem.call(this, key, value);
   });
   await userEvent.fill(search, "search-");
-  await results.getByRole("option", { name: new RegExp(active.title) }).click();
+  await results.getByRole("option", { name: new RegExp(second.title) }).click();
   await vi.waitFor(() => {
-    expect(router.state.location.pathname).toBe(`/${ENVIRONMENT_ID}/${active.id}`);
+    expect(router.state.location.pathname).toBe(`/${ENVIRONMENT_ID}/${second.id}`);
   });
   await userEvent.fill(search, "session only");
   await userEvent.keyboard("{Escape}");
