@@ -1581,6 +1581,8 @@ export const ServerSettings = Schema.Struct({
   draftCompletionThinking: Schema.optionalKey(DraftCompletionThinking),
   /** Fork: see settledHistoryRetentionDays below; absent is the default, null keeps everything. */
   settledHistoryRetentionDays: Schema.optionalKey(StorageRetentionDays),
+  /** Beta: agents reach HTTP MCP servers T3 signed in to through T3, which adds the sign-in. */
+  mcpGatewayEnabled: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
   sidebarAutoSettleKeepPullRequests: Schema.Boolean.pipe(
     Schema.withDecodingDefault(Effect.succeed(false)),
   ),
@@ -2040,6 +2042,7 @@ export const ServerSettingsPatch = Schema.Struct({
   draftCompletionInstanceId: Schema.optionalKey(Schema.String),
   draftCompletionThinking: Schema.optionalKey(DraftCompletionThinking),
   settledHistoryRetentionDays: Schema.optionalKey(StorageRetentionDays),
+  mcpGatewayEnabled: Schema.optionalKey(Schema.Boolean),
   backgroundActivity: Schema.optionalKey(
     Schema.Struct({
       schemaVersion: Schema.optionalKey(Schema.Literal(1)),
