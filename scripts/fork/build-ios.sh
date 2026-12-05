@@ -292,9 +292,10 @@ except Exception:
     raise SystemExit(0)
 
 config_text_parts: list[str] = []
-if os.path.isfile("apps/mobile/app.config.ts"):
-    with open("apps/mobile/app.config.ts", encoding="utf-8", errors="replace") as f:
-        config_text_parts.append(f.read())
+for cfg_path in ("apps/mobile/app.config.ts", "apps/mobile/app.config.fork.ts"):
+    if os.path.isfile(cfg_path):
+        with open(cfg_path, encoding="utf-8", errors="replace") as f:
+            config_text_parts.append(f.read())
 if os.path.isdir("apps/mobile/plugins"):
     for root_dir, dirnames, filenames in os.walk("apps/mobile/plugins"):
         dirnames[:] = sorted(d for d in dirnames if d != "node_modules")
@@ -491,7 +492,7 @@ PY
 prebuild_fingerprint() {
   local extra_files=() roots=()
   local candidate
-  for candidate in apps/mobile/fingerprint.config.js apps/mobile/clerk-theme.json scripts/lib/brand-assets.ts scripts/lib/public-config.ts .env .env.local; do
+  for candidate in apps/mobile/app.config.fork.ts apps/mobile/fingerprint.config.js apps/mobile/clerk-theme.json scripts/lib/brand-assets.ts scripts/lib/public-config.ts .env .env.local; do
     [ -f "$candidate" ] && extra_files+=("$candidate")
   done
   for candidate in apps/mobile/plugins apps/mobile/modules apps/mobile/assets assets/dev; do
@@ -511,7 +512,7 @@ prebuild_fingerprint() {
       "${T3_SHOWCASE_CAPTURE_BUILD:-}" \
       "$team_id"
     { env | grep -E '^(EXPO_PUBLIC_|T3CODE_CLERK_|T3CODE_MOBILE_OTLP_|VITE_T3CODE_RELAY_URL=)' || true; } | LC_ALL=C sort
-    shasum -a 256 apps/mobile/app.config.ts apps/mobile/app.config.fork.ts \
+    shasum -a 256 apps/mobile/app.config.ts \
       ${extra_files[@]+"${extra_files[@]}"}
     mobile_native_deps_digest
     if [ "${#roots[@]}" -gt 0 ]; then
