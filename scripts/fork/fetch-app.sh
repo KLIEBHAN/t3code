@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # Fetches the build host's newest fork app into FORK_STAGED_APP, on a Mac that
 # installs builds another Mac makes (setup.sh --build-host). update.sh installs
-# it from there. Both Macs need the same home folder path: this script reads
-# the build host's app from the paths config.sh gives. See FORK.md.
+# it from there. Paths under local $HOME are resolved against the build host's
+# $HOME so Macs with different usernames still find the build host's staged app.
+# See FORK.md.
 #
 # Usage: scripts/fork/fetch-app.sh [--commit]
 #   --commit  only print the commit of the build host's newest app; nothing
@@ -22,9 +23,23 @@ fi
 
 ssh_options=(-o BatchMode=yes -o ConnectTimeout=5)
 
+# Resolve paths under local $HOME against the build host's $HOME so Macs with
+# different usernames still find the build host's staged app.
+home_prefix="${HOME%/}/"
+remote_staged="$FORK_STAGED_APP"
+remote_app_path="$FORK_APP_PATH"
+if [ -n "${HOME%/}" ]; then
+  case "$remote_staged" in
+    "$home_prefix"*) remote_staged="\$HOME/${remote_staged#"$home_prefix"}" ;;
+  esac
+  case "$remote_app_path" in
+    "$home_prefix"*) remote_app_path="\$HOME/${remote_app_path#"$home_prefix"}" ;;
+  esac
+fi
+
 # The build host's waiting build if it has one, otherwise its installed app.
 # Prints the path, then the commit.
-probe="for app in \"$FORK_STAGED_APP\" \"$FORK_APP_PATH\"; do
+probe="for app in \"$remote_staged\" \"$remote_app_path\"; do
   if [ -d \"\$app\" ]; then
     echo \"\$app\"
     plutil -extract T3ForkCommit raw \"\$app/Contents/Info.plist\"

@@ -259,35 +259,87 @@ build_head() {
   fi
 }
 
+# Keeps @kliebhan/pi-prompt-autocomplete current when installed in Pi's npm dir.
+# Checks the npm registry via curl first so hourly runs skip spawning npm when
+# already current, never downgrades local/dev versions, and never fails the app update.
+update_pi_autocomplete() {
+  local pkg_json="$FORK_PI_NPM_DIR/node_modules/$FORK_PI_AUTOCOMPLETE_PKG/package.json"
+  [ -f "$pkg_json" ] || return 0
+  command -v npm >/dev/null 2>&1 || return 0
+
+  local installed encoded latest
+  installed="$(python3 -c '
+import json, sys
+try:
+    print(json.load(open(sys.argv[1])).get("version", ""))
+except Exception:
+    pass
+' "$pkg_json" 2>/dev/null || true)"
+  [ -n "$installed" ] || return 0
+
+  encoded="${FORK_PI_AUTOCOMPLETE_PKG//\//%2f}"
+  latest="$(curl -fsSL --max-time 5 "https://registry.npmjs.org/$encoded/latest" 2>/dev/null | python3 -c '
+import json, sys
+try:
+    print(json.load(sys.stdin).get("version", ""))
+except Exception:
+    pass
+' 2>/dev/null || true)"
+  [ -n "$latest" ] || return 0
+
+  if ! python3 -c '
+import re, sys
+def parse(v):
+    m = re.match(r"^(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?(?:\+.*)?$", v)
+    if not m:
+        return None
+    pre = tuple((0, int(p), "") if p.isdigit() else (1, 0, p) for p in m.group(4).split(".")) if m.group(4) else ()
+    return (int(m.group(1)), int(m.group(2)), int(m.group(3)), 0 if m.group(4) else 1, pre)
+a, b = parse(sys.argv[1]), parse(sys.argv[2])
+sys.exit(0 if a and b and b > a else 1)
+' "$installed" "$latest"; then
+    return 0
+  fi
+
+  if npm --prefix "$FORK_PI_NPM_DIR" install --prefer-online --no-audit --no-fund --fetch-retries=1 --fetch-timeout=15000 "$FORK_PI_AUTOCOMPLETE_PKG@$latest" >/dev/null 2>&1; then
+    echo "update: updated $FORK_PI_AUTOCOMPLETE_PKG $installed -> $latest"
+  else
+    echo "update: could not update $FORK_PI_AUTOCOMPLETE_PKG from $installed to $latest" >&2
+  fi
+}
+
 if [ "$install_only" = 1 ]; then
   :
-elif [ -n "$FORK_BUILD_HOST" ]; then
-  # Runs every hour, so a lasting failure is announced once, as for the branch above.
-  failed="$FORK_STATE_DIR/fetch-failed"
-  if scripts/fork/fetch-app.sh; then
-    rm -f "$failed"
-  else
-    status=1
-    if [ ! -f "$failed" ]; then
-      [ "$scheduled" = 0 ] || touch "$failed"
-      alert "Das Update ließ sich nicht von $FORK_BUILD_HOST holen. Log: $FORK_STATE_DIR/logs"
-    fi
-  fi
 else
-  follow_origin
-  if [ "$full" = 1 ]; then
-    # Only scheduled runs advance last-sync so manual checks and --restart runs
-    # never shift the next 04:00 daily sync window.
-    [ "$scheduled" = 0 ] || date +%s >"$stamp"
-    echo "update: daily sync and build"
-    if ! scripts/fork/sync-upstream.sh; then
+  update_pi_autocomplete
+  if [ -n "$FORK_BUILD_HOST" ]; then
+    # Runs every hour, so a lasting failure is announced once, as for the branch above.
+    failed="$FORK_STATE_DIR/fetch-failed"
+    if scripts/fork/fetch-app.sh; then
+      rm -f "$failed"
+    else
       status=1
-      alert "Upstream ließ sich nicht einspielen. Log: $FORK_STATE_DIR/logs"
+      if [ ! -f "$failed" ]; then
+        [ "$scheduled" = 0 ] || touch "$failed"
+        alert "Das Update ließ sich nicht von $FORK_BUILD_HOST holen. Log: $FORK_STATE_DIR/logs"
+      fi
     fi
-    build_head
   else
-    # Between daily syncs, fork changes merged on origin are built within the hour.
-    build_head once
+    follow_origin
+    if [ "$full" = 1 ]; then
+      # Only scheduled runs advance last-sync so manual checks and --restart runs
+      # never shift the next 04:00 daily sync window.
+      [ "$scheduled" = 0 ] || date +%s >"$stamp"
+      echo "update: daily sync and build"
+      if ! scripts/fork/sync-upstream.sh; then
+        status=1
+        alert "Upstream ließ sich nicht einspielen. Log: $FORK_STATE_DIR/logs"
+      fi
+      build_head
+    else
+      # Between daily syncs, fork changes merged on origin are built within the hour.
+      build_head once
+    fi
   fi
 fi
 

@@ -6,12 +6,10 @@ import {
   type PullRequestWatchUntil,
 } from "@t3tools/contracts";
 import * as Cause from "effect/Cause";
-import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
-import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 
 import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
@@ -23,7 +21,7 @@ import {
   type ResolvedTarget,
 } from "./pullRequestTarget.ts";
 import {
-  seedPullRequestWatch,
+  readAndSeedPullRequestWatch,
   type SeededPullRequestWatch,
   type WatchPullRequestSnapshot,
 } from "./pullRequestWatchSeed.ts";
@@ -160,35 +158,18 @@ const make = Effect.gen(function* () {
     // Fork: read fresh detail and activity at watch start to seed baseline and return current state.
     let seeded: SeededPullRequestWatch | undefined;
     if (watching && !wasWatching) {
-      const ref = {
-        projectId: thread.projectId,
-        host: target.host,
-        repository: target.repository,
-        number: target.number,
-      };
-      yield* pullRequests.invalidate({ reference: ref });
-      const detailRead = pullRequests.detail({ ...ref, allowStale: false }).pipe(
-        Effect.catchTags({
-          // Host and transport errors can recover while the watch is active.
-          PullRequestOperationError: () => Effect.undefined,
-        }),
+      const startRead = yield* readAndSeedPullRequestWatch(
+        pullRequests,
+        {
+          projectId: thread.projectId,
+          host: target.host,
+          repository: target.repository,
+          number: target.number,
+        },
+        before?.endedWatch,
       );
-      const activityRead = pullRequests
-        .activity(ref)
-        .pipe(Effect.option, Effect.map(Option.getOrUndefined));
-      const [detail, activity] = yield* Effect.all([detailRead, activityRead], { concurrency: 2 });
-      if (detail?.state === "merged" || detail?.state === "closed") {
-        return alreadyEnded(detail.state);
-      }
-      if (detail !== undefined) {
-        const nowMs = yield* Clock.currentTimeMillis;
-        seeded = seedPullRequestWatch({
-          detail,
-          activity,
-          endedWatch: before?.endedWatch,
-          nowMs,
-        });
-      }
+      if ("endedState" in startRead) return alreadyEnded(startRead.endedState);
+      seeded = startRead.seeded;
     }
     if (watching && (stoppedBy.get(callKey) ?? 0) > call) {
       const current = yield* requireThread(thread.id);

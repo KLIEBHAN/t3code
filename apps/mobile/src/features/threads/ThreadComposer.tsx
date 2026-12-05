@@ -54,13 +54,11 @@ import { armAgentAwarenessLiveActivityForLocalWork } from "../agent-awareness/re
 import { scopedThreadKey } from "../../lib/scopedEntities";
 import {
   getComposerDraftSnapshot,
-  rememberComposerDraftSelection,
   setComposerDraftText,
   composerContextImportsAtom,
   countComposerDraftAttachmentsAfterSelection,
   useComposerDraft,
   useComposerDraftResetGeneration,
-  useComposerDraftSettings,
 } from "../../state/use-composer-drafts";
 import { keptQueuedEditAttachments, type QueuedRunEdit } from "../../state/queued-run-edit";
 import type { ComposerDocumentAttachment } from "../../lib/composerContext";
@@ -121,10 +119,8 @@ import { useSubmitAfterNativeImages } from "./useSubmitAfterNativeImages";
 import { ComposerCommandPopover } from "./ComposerCommandPopover";
 import { ComposerPopoverAnchor } from "./ComposerPopoverAnchor";
 import { ComposerQueuedEditAttachments } from "./ComposerQueuedEdit";
-import { ComposerSuggestionBar, ComposerSuggestionTriggerButton } from "./ComposerSuggestionBar";
-import { runQuickReplySend } from "./composerSuggestions";
+import { useForkThreadComposerSuggestions } from "./useForkThreadComposerSuggestions";
 import { useComposerCommandMenu } from "./use-composer-command-menu";
-import { useComposerSuggestions } from "./useComposerSuggestions";
 import type { ComposerEnvironmentCandidate } from "@t3tools/client-runtime/composerThreadItems";
 import { offersLinkedEnvironments } from "@t3tools/client-runtime/link-request";
 import {
@@ -540,83 +536,6 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
     sendBlockedReason === null &&
     !modelUnavailable;
 
-  // Fork: prompt suggestions and debounced draft completions rendered above the composer.
-  const freshSessionArmed = useComposerDraftSettings(composerOwnerKey).freshContext === true;
-  const providerBroken =
-    selectedProviderStatus?.compatibilityAdvisory?.status === "unsupported" ||
-    selectedProviderStatus?.compatibilityAdvisory?.status === "broken";
-  const allowsSuggestions =
-    !isSubmissionLocked &&
-    !freshSessionArmed &&
-    !isVoiceInputPresented &&
-    queuedEdit === null &&
-    props.hasPendingRequests !== true &&
-    !props.redirectsApproval &&
-    props.connectionState === "connected" &&
-    props.canOperateThread &&
-    !modelUnavailable &&
-    !providerBroken &&
-    (draftContext?.records.length ?? 0) === 0 &&
-    composerMenu.trigger === null;
-  const suggestions = useComposerSuggestions({
-    environmentId: props.environmentId,
-    threadId: props.selectedThread.id,
-    threadDetailRef: props.threadDetailRef ?? null,
-    latestRun: props.selectedThread.latestRun,
-    draftKey: composerDraftKey,
-    draft: draftMessage,
-    serverConfig: props.serverConfig,
-    selectedProviderDriver: selectedProviderStatus?.driver ?? null,
-    selectedModelSelection: currentModelSelection,
-    allowsSuggestions,
-    offersAutomaticSuggestions: allowsSuggestions && !props.activeThreadBusy,
-  });
-  const applySuggestionText = (nextText: string) => {
-    const end = { start: nextText.length, end: nextText.length };
-    rememberComposerDraftSelection(composerDraftKey, nextText, end);
-    props.onChangeDraftMessage(nextText);
-    composerMenu.onSelectionChange(end);
-  };
-  // Direct quick-reply send requires an unfocused, attachment-free editor so uncommitted native iOS
-  // edits or pending paste events cannot race programmatic draft replacement.
-  const canSendQuickReply =
-    (props.canOperateThread || props.connectionState !== "connected") &&
-    !isFocused &&
-    draftAttachments.length === 0 &&
-    !contextImports[composerDraftKey] &&
-    !isSubmissionLocked &&
-    sendBlockedReason === null &&
-    !modelUnavailable &&
-    pendingNativeImageCount === 0 &&
-    pendingPastedTextAttachmentCount === 0;
-  const activeThreadKey = scopedThreadKey(props.environmentId, props.selectedThread.id);
-  const latestQuickReplySendGuardRef = useRef({
-    composerDraftKey,
-    threadKey: activeThreadKey,
-    isFocused,
-    canSendQuickReply,
-    isSubmissionLocked,
-    sendBlockedReason,
-  });
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- keeps latest composer identity and send guards readable after awaiting native iOS editor flush
-  useLayoutEffect(() => {
-    latestQuickReplySendGuardRef.current = {
-      composerDraftKey,
-      threadKey: activeThreadKey,
-      isFocused,
-      canSendQuickReply,
-      isSubmissionLocked,
-      sendBlockedReason,
-    };
-  }, [
-    activeThreadKey,
-    canSendQuickReply,
-    composerDraftKey,
-    isFocused,
-    isSubmissionLocked,
-    sendBlockedReason,
-  ]);
-
   // A pending sheet presentation or focus restore has no composer left to act on.
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- disposes the pending settings sheet presentation and focus restore on unmount
   useEffect(() => () => disposeSettingsSheetPresentation(), []);
@@ -661,6 +580,7 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
     settingsSheetPresentation.onEditorFocusChange(false);
     onEditorFocusChange?.(false);
   };
+  const clearForkSuggestionsRef = useRef<() => void>(() => undefined);
   const submitCurrentDraft = async (
     followUp?: ActiveTurnComposerAction,
     options?: { readonly skipFlush?: boolean },
@@ -702,7 +622,7 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
       return;
     }
     if (sent.value === null) return;
-    suggestions.clear();
+    clearForkSuggestionsRef.current();
     if (isSkillReloadCommand(draftAtSend.text) && props.projectCwd) {
       void refreshProviders({
         environmentId: props.environmentId,
@@ -721,45 +641,51 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
     });
   };
   const handleSend = (followUp?: ActiveTurnComposerAction) => submitCurrentDraft(followUp);
-  const handlePreviewQuickReply = () => {
-    if (isFocused) inputRef.current?.blur();
-  };
-  const handleFillQuickReply = (prompt: string) => {
-    suggestions.suppressDraft(prompt);
-    applySuggestionText(prompt);
-    inputRef.current?.focus();
-  };
-  const handleSendQuickReply = (prompt: string) => {
-    if (!canSendQuickReply) return;
-    const startedDraftKey = composerDraftKey;
-    const threadKey = activeThreadKey;
-    void runQuickReplySend({
-      prompt,
-      threadKey,
-      inFlightThreadIds: inFlightThreadIdsRef.current,
-      flushNativeInput: async () => {
-        await inputRef.current?.flushPendingInput();
-      },
-      canStillSendEmptyDraft: () => {
-        const latest = latestQuickReplySendGuardRef.current;
-        const currentDraft = getComposerDraftSnapshot(startedDraftKey);
-        return (
-          latest.composerDraftKey === startedDraftKey &&
-          latest.threadKey === threadKey &&
-          !latest.isFocused &&
-          latest.canSendQuickReply &&
-          !latest.isSubmissionLocked &&
-          latest.sendBlockedReason === null &&
-          pendingPastedTextAttachmentCountRef.current === 0 &&
-          pendingNativeImagePasteCountRef.current === 0 &&
-          currentDraft.text.trim().length === 0 &&
-          currentDraft.attachments.length === 0
-        );
-      },
-      applyPrompt: applySuggestionText,
-      dispatchWithoutFlush: () => submitCurrentDraft(undefined, { skipFlush: true }),
-    });
-  };
+  // Fork: prompt suggestions and debounced draft completions rendered above the composer.
+  const forkSuggestions = useForkThreadComposerSuggestions({
+    environmentId: props.environmentId,
+    threadId: props.selectedThread.id,
+    threadDetailRef: props.threadDetailRef ?? null,
+    latestRun: props.selectedThread.latestRun,
+    composerOwnerKey,
+    composerDraftKey,
+    draftMessage,
+    serverConfig: props.serverConfig,
+    selectedProviderDriver: selectedProviderStatus?.driver ?? null,
+    selectedProviderBroken:
+      selectedProviderStatus?.compatibilityAdvisory?.status === "unsupported" ||
+      selectedProviderStatus?.compatibilityAdvisory?.status === "broken",
+    currentModelSelection,
+    isSubmissionLocked,
+    isVoiceInputPresented,
+    hasQueuedEdit: queuedEdit !== null,
+    hasPendingRequests: props.hasPendingRequests === true,
+    redirectsApproval: props.redirectsApproval,
+    connectionState: props.connectionState,
+    canOperateThread: props.canOperateThread,
+    modelUnavailable,
+    hasDraftContextRecords: (draftContext?.records.length ?? 0) > 0,
+    hasComposerMenuTrigger: composerMenu.trigger !== null,
+    activeThreadBusy: props.activeThreadBusy,
+    isFocused,
+    draftAttachmentsCount: draftAttachments.length,
+    hasActiveContextImport: Boolean(contextImports[composerDraftKey]),
+    sendBlockedReason,
+    pendingNativeImageCount,
+    pendingPastedTextAttachmentCount,
+    pendingNativeImagePasteCountRef,
+    pendingPastedTextAttachmentCountRef,
+    inFlightThreadIdsRef,
+    inputRef,
+    usesLargeControls,
+    onChangeDraftMessage: props.onChangeDraftMessage,
+    onSelectionChange: composerMenu.onSelectionChange,
+    onSubmitWithoutFlush: () => submitCurrentDraft(undefined, { skipFlush: true }),
+  });
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- hands latest suggestion clear callback to submitCurrentDraft declared above
+  useLayoutEffect(() => {
+    clearForkSuggestionsRef.current = forkSuggestions.clear;
+  });
 
   const nativeImageSubmit = useSubmitAfterNativeImages({
     draftKey: composerDraftKey,
@@ -966,36 +892,7 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
           />
         ) : null}
 
-        {allowsSuggestions ? (
-          <ComposerSuggestionBar
-            draft={draftMessage}
-            suggestion={suggestions.suggestion}
-            hasNextWord={suggestions.nextWord !== null}
-            pending={suggestions.pending}
-            notice={suggestions.notice}
-            alternativeIndex={suggestions.alternativeIndex}
-            alternativeCount={suggestions.alternativeCount}
-            quickReplyScopeKey={suggestions.quickReplyScopeKey}
-            quickReplyHeadline={suggestions.quickReplyHeadline}
-            quickReplies={suggestions.quickReplies}
-            quickRepliesLoading={suggestions.quickRepliesLoading}
-            canSendQuickReply={canSendQuickReply}
-            onPreviewQuickReply={handlePreviewQuickReply}
-            onFillQuickReply={handleFillQuickReply}
-            onSendQuickReply={handleSendQuickReply}
-            onAcceptAll={() => {
-              const accepted = suggestions.acceptAll();
-              if (accepted !== null) applySuggestionText(accepted);
-            }}
-            onAcceptNextWord={() => {
-              const next = suggestions.acceptNextWord();
-              if (next !== null) applySuggestionText(next);
-            }}
-            onCycle={suggestions.cycle}
-            onRefresh={suggestions.refresh}
-            onDismiss={suggestions.dismiss}
-          />
-        ) : null}
+        {forkSuggestions.suggestionBar}
 
         <ComposerSurface
           animateLayout={false}
@@ -1054,7 +951,7 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
                       compactEditor.isExpanded ||
                       stripAttachments.length > 0 ||
                       compactControl !== null ||
-                      suggestions.canTrigger
+                      forkSuggestions.canTrigger
                         ? 0
                         : INLINE_EDITOR_MIN_WIDTH,
                   },
@@ -1245,12 +1142,7 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
                   {compactControl}
                   {modelControl}
                 </Animated.View>
-                {suggestions.canTrigger ? (
-                  <ComposerSuggestionTriggerButton
-                    size={usesLargeControls ? "large" : "regular"}
-                    onPress={suggestions.refresh}
-                  />
-                ) : null}
+                {forkSuggestions.triggerButton}
                 <ComposerDictationStartAction
                   ref={dictationStartRef}
                   size={usesLargeControls ? "large" : "regular"}

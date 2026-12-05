@@ -5,21 +5,18 @@ import { Link } from "@tanstack/react-router";
 import {
   AgentFeedbackMode,
   DEFAULT_WORKFLOW_SKIPPED_RUNS_KEPT,
-  DraftCompletionThinking,
   MAX_WORKFLOW_SKIPPED_RUNS_KEPT,
-  settledHistoryRetentionDays,
 } from "@t3tools/contracts";
 import { T, useGT, useMessages } from "gt-react";
 
 import { hasCloudPublicConfig } from "~/cloud/publicConfig";
 import { useT3ConnectAuthPrompt } from "../clerk/useT3ConnectAuthPrompt";
 import { Button } from "../ui/button";
-import { Kbd } from "../ui/kbd";
 import { NumberField, NumberFieldGroup, NumberFieldInput } from "../ui/number-field";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
 import { Switch } from "../ui/switch";
-import { useEnvironmentProviders } from "../../state/environments";
 import { commitNumberFieldOnEnter } from "./commitNumberFieldOnEnter";
+import { ForkLabsSettingsRows } from "./ForkLabsSettingsRows";
 import { ScopedSwitch } from "./ScopedSwitch";
 import {
   SettingResetButton,
@@ -49,14 +46,9 @@ export function LabsSettingsPanel() {
         <WorkflowsRow />
         <WorkflowSkippedRunsRow />
         <PromptSuggestionsRow />
-        {/* Fork: model for completions while typing and Ctrl+. alternatives. */}
-        <DraftCompletionModelRow />
-        {/* Fork: thinking for those completions. */}
-        <DraftCompletionThinkingRow />
-        {/* Fork: the composer keys for suggestions. */}
-        <SuggestionKeysRow />
-        {/* Fork: when the history of settled threads is trimmed. */}
-        <SettledHistoryRetentionRow />
+        {/* Fork: draft completion model/thinking, keys, and settled-thread history retention. */}
+        <ForkLabsSettingsRows />
+        <McpGatewayRow />
         <SimlockHostsRow />
         <FastWorktreeCheckoutRow />
         <AgentFeedbackRow />
@@ -240,7 +232,7 @@ function WorkflowsRow() {
 
 const NO_GROUPING: Intl.NumberFormatOptions = { useGrouping: false };
 
-export function WorkflowSkippedRunsRow() {
+function WorkflowSkippedRunsRow() {
   const searchableSetting = useSearchableSetting();
   const settings = useScopedSettings();
   const updateSettings = useUpdateScopedSettings();
@@ -316,225 +308,28 @@ function PromptSuggestionsRow() {
   );
 }
 
-// Fork: the Select value that stands for no fixed model.
-const CHAT_MODEL = "chat";
-const choiceValue = (instanceId: string, model: string) => JSON.stringify([instanceId, model]);
-
-// Fork rows: plain English; translated copy needs keys in upstream's catalogs, which the fork leaves alone.
-/* oxlint-disable t3code/no-untranslated-copy -- fork rows stay English */
-/**
- * Fork: picks the Pi model, with its provider instance, for completions while typing and
- * for Ctrl+. alternatives. "Like the chat" uses the thread's Pi model, else cpa/cpa-small.
- */
-function DraftCompletionModelRow() {
+function McpGatewayRow() {
+  const searchableSetting = useSearchableSetting();
   const settings = useScopedSettings();
   const updateSettings = useUpdateScopedSettings();
-  const { environment } = useSettingsScope();
-  const providersByEnvironment = useEnvironmentProviders();
-  const providers =
-    (environment ? providersByEnvironment.get(environment.environmentId) : null) ?? [];
-  const piProviders = providers.filter(
-    (provider) => String(provider.driver) === "pi" && provider.enabled,
-  );
-  // The models the composer's picker shows: not hidden, in the user's order.
-  const choices = piProviders.flatMap((provider) => {
-    const preferences = settings.providerModelPreferences?.[provider.instanceId];
-    const hidden = new Set(preferences?.hiddenModels ?? []);
-    const order = preferences?.modelOrder ?? [];
-    const rank = (slug: string) => {
-      const index = order.indexOf(slug);
-      return index === -1 ? order.length : index;
-    };
-    const suffix =
-      piProviders.length > 1 ? ` (${provider.displayName ?? provider.instanceId})` : "";
-    return provider.models
-      .map((model) => model.slug)
-      .filter((slug) => slug.includes("/") && !hidden.has(slug))
-      .toSorted((a, b) => rank(a) - rank(b))
-      .map((slug) => ({
-        value: choiceValue(provider.instanceId, slug),
-        instanceId: String(provider.instanceId),
-        model: slug,
-        label: `${slug}${suffix}`,
-      }));
-  });
-  const savedModel = settings.draftCompletionModel?.trim() ?? "";
-  const savedInstance = settings.draftCompletionInstanceId?.trim() ?? "";
-  const saved = savedModel !== "" && savedInstance !== "";
-  const value = saved ? choiceValue(savedInstance, savedModel) : CHAT_MODEL;
-  // A saved model that is no longer listed stays selectable.
-  const options =
-    saved && !choices.some((choice) => choice.value === value)
-      ? [{ value, instanceId: savedInstance, model: savedModel, label: savedModel }, ...choices]
-      : choices;
-  const label = options.find((option) => option.value === value)?.label ?? "Like the chat";
+  const gt = useGT();
   return (
     <SettingsRow
       serverScoped
-      id="draft-completion-model"
-      title="Model for suggestions while typing"
-      settingKeys={["draftCompletionModel", "draftCompletionInstanceId"]}
-      description="Pi model for ghost text and Ctrl+. alternatives. Like the chat uses the chat's Pi model, else cpa/cpa-small. cpa-small and cpa-worker-plus take 2.5 s; claude-haiku-5-5 is faster but garbles drafts."
+      {...searchableSetting("mcp-gateway-beta")}
+      settingKeys={["mcpGatewayEnabled"]}
+      description={gt`Agents reach HTTP MCP servers through T3 Code, which signs them in and keeps the sign-in out of the agent's config. Servers signed in elsewhere sign in again here. Open threads switch over when their agent restarts.`}
       control={
-        <Select
-          value={value}
-          onValueChange={(next) => {
-            const option = options.find((candidate) => candidate.value === next);
-            updateSettings({
-              draftCompletionModel: option?.model ?? "",
-              draftCompletionInstanceId: option?.instanceId ?? "",
-            });
-          }}
-        >
-          <SelectTrigger size="sm" className="w-full sm:w-56" aria-label="Model for suggestions">
-            <SelectValue>{label}</SelectValue>
-          </SelectTrigger>
-          <SelectPopup align="end" alignItemWithTrigger={false}>
-            <SelectItem hideIndicator value={CHAT_MODEL}>
-              Like the chat
-            </SelectItem>
-            {options.map((option) => (
-              <SelectItem hideIndicator key={option.value} value={option.value}>
-                {option.label}
-              </SelectItem>
-            ))}
-          </SelectPopup>
-        </Select>
+        <ScopedSwitch
+          settingKeys={["mcpGatewayEnabled"]}
+          checked={settings.mcpGatewayEnabled}
+          onCheckedChange={(checked) => updateSettings({ mcpGatewayEnabled: Boolean(checked) })}
+          aria-label={gt`MCP gateway`}
+        />
       }
     />
   );
 }
-
-const THINKING_LABELS: Record<DraftCompletionThinking, string> = {
-  off: "Off",
-  minimal: "Minimal",
-  low: "Low",
-  medium: "Medium",
-  high: "High",
-};
-
-/**
- * Fork: picks the thinking for completions while typing and Ctrl+. alternatives. Unset shows
- * Off, Pi's default; a model that cannot switch thinking off thinks briefly anyway.
- */
-function DraftCompletionThinkingRow() {
-  const settings = useScopedSettings();
-  const updateSettings = useUpdateScopedSettings();
-  const value = settings.draftCompletionThinking ?? "off";
-  return (
-    <SettingsRow
-      serverScoped
-      id="draft-completion-thinking"
-      title="Thinking for suggestions while typing"
-      settingKeys={["draftCompletionThinking"]}
-      description="Thinking adds latency, often more than it improves a short suggestion. Off is fastest; a model that always thinks still answers. Needs pi-prompt-autocomplete 0.8.0."
-      control={
-        <Select
-          value={value}
-          onValueChange={(next) => {
-            const level = DraftCompletionThinking.literals.find((candidate) => candidate === next);
-            if (level !== undefined) updateSettings({ draftCompletionThinking: level });
-          }}
-        >
-          <SelectTrigger size="sm" className="w-full sm:w-56" aria-label="Thinking for suggestions">
-            <SelectValue>{THINKING_LABELS[value]}</SelectValue>
-          </SelectTrigger>
-          <SelectPopup align="end" alignItemWithTrigger={false}>
-            {DraftCompletionThinking.literals.map((level) => (
-              <SelectItem hideIndicator key={level} value={level}>
-                {THINKING_LABELS[level]}
-              </SelectItem>
-            ))}
-          </SelectPopup>
-        </Select>
-      }
-    />
-  );
-}
-
-// Fork: the composer keys for suggestions, fixed in composerCommandKey.ts.
-const SUGGESTION_KEYS = [
-  { keys: ["Tab"], action: "accept" },
-  { keys: ["Alt", "→"], action: "accept a word" },
-  { keys: ["Esc"], action: "dismiss" },
-  { keys: ["Ctrl", "."], action: "next alternative" },
-  { keys: ["Ctrl", ","], action: "previous alternative" },
-  { keys: ["Ctrl", "Shift", "."], action: "fresh suggestions" },
-] as const;
-
-/** Fork: lists the composer keys for suggestions; they work in the composer, also while a turn runs. */
-function SuggestionKeysRow() {
-  return (
-    <SettingsRow
-      id="suggestion-keys"
-      title="Keys for suggestions"
-      description="In the composer. Ctrl+. and Ctrl+Shift+. also work while a turn runs."
-      control={
-        <dl className="grid grid-cols-[auto_1fr] items-center gap-x-3 gap-y-1 text-xs">
-          {SUGGESTION_KEYS.map(({ keys, action }) => (
-            <div key={action} className="contents">
-              <dt className="flex justify-end gap-0.5">
-                {keys.map((key) => (
-                  <Kbd key={key} variant="outline">
-                    {key}
-                  </Kbd>
-                ))}
-              </dt>
-              <dd className="text-muted-foreground">{action}</dd>
-            </div>
-          ))}
-        </dl>
-      }
-    />
-  );
-}
-
-// Fork: the Select value that stands for keeping all history.
-const KEEP_HISTORY = "keep";
-const HISTORY_RETENTION_DAYS = [7, 14, 30, 90];
-
-/** Fork: picks after how many settled days the server trims a thread and deletes its subagent threads. */
-function SettledHistoryRetentionRow() {
-  const days = settledHistoryRetentionDays(useScopedSettings());
-  const updateSettings = useUpdateScopedSettings();
-  const label = (value: number) => `After ${value} days`;
-  return (
-    <SettingsRow
-      serverScoped
-      id="settled-history-retention"
-      title="Trim history of settled threads"
-      settingKeys={["settledHistoryRetentionDays"]}
-      description="Keeps the database small: a thread settled and unchanged this long loses its subagent threads, images in tool results, and all but the end of long tool output, for good. Messages and diffs stay."
-      control={
-        <Select
-          value={days === null ? KEEP_HISTORY : String(days)}
-          onValueChange={(next) => {
-            if (next === null) return;
-            updateSettings({
-              settledHistoryRetentionDays: next === KEEP_HISTORY ? null : Number(next),
-            });
-          }}
-        >
-          <SelectTrigger size="sm" className="w-full sm:w-56" aria-label="Trim history">
-            <SelectValue>{days === null ? "Never" : label(days)}</SelectValue>
-          </SelectTrigger>
-          <SelectPopup align="end" alignItemWithTrigger={false}>
-            <SelectItem hideIndicator value={KEEP_HISTORY}>
-              Never
-            </SelectItem>
-            {HISTORY_RETENTION_DAYS.map((value) => (
-              <SelectItem hideIndicator key={value} value={String(value)}>
-                {label(value)}
-              </SelectItem>
-            ))}
-          </SelectPopup>
-        </Select>
-      }
-    />
-  );
-}
-
-/* oxlint-enable t3code/no-untranslated-copy */
 
 function SimlockHostsRow() {
   const searchableSetting = useSearchableSetting();

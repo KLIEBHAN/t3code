@@ -41,8 +41,12 @@ FORK_MERGE_PI_ARGS=(
 )
 FORK_MERGE_TIMEOUT_SECONDS=1800
 
+# Pi's global npm extension prefix and companion autocomplete package kept current by update.sh.
+FORK_PI_NPM_DIR="${FORK_PI_NPM_DIR:-$HOME/.pi/agent/npm}"
+FORK_PI_AUTOCOMPLETE_PKG="${FORK_PI_AUTOCOMPLETE_PKG:-@kliebhan/pi-prompt-autocomplete}"
+
 # launchd starts jobs with a bare PATH.
-PATH="$HOME/.cargo/bin:$HOME/.pi/agent/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin:$PATH"
+PATH="$HOME/.cargo/bin:$HOME/.pi/agent/bin:$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin:$PATH"
 # Vite+ provides vp and the Node version the repository pins. Only a Mac that builds has it.
 VP_ENV="${VP_ENV:-$HOME/workspace/t3code-fork-toolchain/vite-plus/env}"
 if [ -z "$FORK_BUILD_HOST" ] || [ -f "$VP_ENV" ]; then
