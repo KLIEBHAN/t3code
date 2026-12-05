@@ -1,0 +1,19 @@
+import {
+  AuthOrchestrationOperateScope,
+  WS_METHODS,
+  clientRpcRequiredScopes,
+} from "@t3tools/contracts";
+import { describe, expect, it } from "vite-plus/test";
+
+import { requiredScopeForRpcMethod } from "./RpcAuthorization.ts";
+
+describe("RPC authorization scopes (fork)", () => {
+  it("keeps draft completion, which spends model requests, behind operate scope on server and client", () => {
+    expect(requiredScopeForRpcMethod(WS_METHODS.serverCompleteDraft)).toBe(
+      AuthOrchestrationOperateScope,
+    );
+    expect(clientRpcRequiredScopes(WS_METHODS.serverCompleteDraft, { draft: "Run" })).toEqual([
+      AuthOrchestrationOperateScope,
+    ]);
+  });
+});
