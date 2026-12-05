@@ -30,7 +30,14 @@ import {
 import { StackActions, useFocusEffect, useNavigation } from "@react-navigation/native";
 import { msg, T, useGT, useMessages } from "gt-react-native";
 import type { ReactNode } from "react";
-import { useEffect, useEffectEvent, useRef, useState, type RefObject } from "react";
+import {
+  useEffect,
+  useEffectEvent,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type RefObject,
+} from "react";
 import { Keyboard, Platform, View } from "react-native";
 import { composerImageGallery } from "../../lib/composerImageGallery";
 import { filePreviewGallery } from "../../lib/filePreviewGallery";
@@ -676,7 +683,7 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
     onSubmitWithoutFlush: () => submitCurrentDraft(undefined, { skipFlush: true }),
   });
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- hands latest suggestion clear callback to submitCurrentDraft declared above
-  useEffect(() => {
+  useLayoutEffect(() => {
     clearForkSuggestionsRef.current = forkSuggestions.clear;
   });
 

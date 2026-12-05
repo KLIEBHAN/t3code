@@ -134,9 +134,9 @@ export function useForkChatComposerSuggestions(
 
   const callbacks: ForkChatComposerCallbacks = {
     onPromptChanged: (nextPrompt: string) => {
-      if (quickReplyDraft !== null && quickReplyDraft.text !== nextPrompt) {
-        setQuickReplyDraft(null);
-      }
+      setQuickReplyDraft((current) =>
+        current !== null && current.text !== nextPrompt ? null : current,
+      );
     },
     onSend: () => {
       suggestionAlternatives.clear();

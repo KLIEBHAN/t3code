@@ -2724,7 +2724,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     focusComposer,
   });
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- hands latest suggestion callbacks to prompt/send handlers declared above
-  useEffect(() => {
+  useLayoutEffect(() => {
     forkSuggestionsRef.current = forkSuggestions.callbacks;
   });
 
