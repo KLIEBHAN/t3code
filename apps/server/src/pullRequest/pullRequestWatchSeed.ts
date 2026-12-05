@@ -1,4 +1,5 @@
 import type {
+  ProjectId,
   PullRequestActivity,
   PullRequestCheck,
   PullRequestChecksState,
@@ -7,9 +8,13 @@ import type {
   PullRequestMergeability,
   ThreadPullRequestWatch,
 } from "@t3tools/contracts";
+import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
+import * as Effect from "effect/Effect";
+import * as Option from "effect/Option";
 
 import { evaluatePullRequestWatch, snippet } from "../orchestration-v2/pullRequestWatch.ts";
+import type * as PullRequestService from "./PullRequestService.ts";
 
 /** Epoch fallback when a complete initial activity read observed zero non-own remarks. */
 export const EPOCH_ISO = "1970-01-01T00:00:00.000Z";
@@ -274,3 +279,48 @@ export function seedPullRequestWatch(input: {
     },
   };
 }
+
+export type WatchStartReadResult =
+  | { readonly endedState: "merged" | "closed" }
+  | { readonly seeded: SeededPullRequestWatch | undefined };
+
+export const readAndSeedPullRequestWatch = Effect.fn("PullRequestWatchService.readAndSeedWatch")(
+  function* (
+    pullRequests: PullRequestService.PullRequestService["Service"],
+    ref: {
+      readonly projectId: ProjectId;
+      readonly host: string;
+      readonly repository: string;
+      readonly number: number;
+    },
+    endedWatch: ThreadPullRequestWatch | undefined,
+  ): Effect.fn.Return<
+    WatchStartReadResult,
+    Exclude<PullRequestService.PullRequestError, { readonly _tag: "PullRequestOperationError" }>
+  > {
+    yield* pullRequests.invalidate({ reference: ref });
+    const detailRead = pullRequests.detail({ ...ref, allowStale: false }).pipe(
+      Effect.catchTags({
+        // Host and transport errors can recover while the watch is active.
+        PullRequestOperationError: () => Effect.undefined,
+      }),
+    );
+    const activityRead = pullRequests
+      .activity(ref)
+      .pipe(Effect.option, Effect.map(Option.getOrUndefined));
+    const [detail, activity] = yield* Effect.all([detailRead, activityRead], { concurrency: 2 });
+    if (detail?.state === "merged" || detail?.state === "closed") {
+      return { endedState: detail.state };
+    }
+    if (detail === undefined) return { seeded: undefined };
+    const nowMs = yield* Clock.currentTimeMillis;
+    return {
+      seeded: seedPullRequestWatch({
+        detail,
+        activity,
+        endedWatch,
+        nowMs,
+      }),
+    };
+  },
+);
