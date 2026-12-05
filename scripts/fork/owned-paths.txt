@@ -40,6 +40,7 @@ apps/web/src/components/chat/QuickReplySuggestionsCard.tsx
 apps/web/src/components/chat/QuickReplySuggestionsCard.browser.test.tsx
 packages/contracts/src/settings.ts
 apps/web/src/components/settings/LabsSettingsPanel.tsx
+apps/web/src/components/settings/ForkLabsSettingsRows.tsx
 packages/contracts/src/threadPullRequest.ts
 packages/contracts/src/orchestrationV2.ts
 apps/server/src/orchestration-v2/Orchestrator.ts
@@ -60,6 +61,7 @@ apps/server/src/pullRequest/pullRequestWatchSeed.ts
 apps/server/src/pullRequest/pullRequestWatchSeed.test.ts
 apps/server/src/mcp/toolkits/pullRequests/tools.ts
 apps/mobile/app.config.ts
+apps/mobile/app.config.fork.ts
 apps/mobile/app.config.fork.test.ts
 apps/mobile/vite.config.ts
 apps/mobile/src/features/threads/composerSuggestions.ts

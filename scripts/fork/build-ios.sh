@@ -511,7 +511,7 @@ prebuild_fingerprint() {
       "${T3_SHOWCASE_CAPTURE_BUILD:-}" \
       "$team_id"
     { env | grep -E '^(EXPO_PUBLIC_|T3CODE_CLERK_|T3CODE_MOBILE_OTLP_|VITE_T3CODE_RELAY_URL=)' || true; } | LC_ALL=C sort
-    shasum -a 256 apps/mobile/app.config.ts \
+    shasum -a 256 apps/mobile/app.config.ts apps/mobile/app.config.fork.ts \
       ${extra_files[@]+"${extra_files[@]}"}
     mobile_native_deps_digest
     if [ "${#roots[@]}" -gt 0 ]; then
