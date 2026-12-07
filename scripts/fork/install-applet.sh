@@ -75,7 +75,22 @@ mkdir -p "$(dirname "$applet")" "$(dirname "$stamp")"
 cleanup_work=1
 rm -rf "$work"
 mkdir -p "$incoming/Contents/MacOS" "$incoming/Contents/Resources" "$(dirname "$previous")"
-xcrun swiftc -O -parse-as-library -o "$incoming/Contents/MacOS/$executable" scripts/fork/update-app.swift
+# CLT installs can ship a newer SDK alongside MacOSX.sdk that mismatches swiftc;
+# honor CLT's MacOSX.sdk symlink and pin DEVELOPER_DIR when SDKROOT is unset.
+clt_dir=""
+if [ -z "${SDKROOT:-}" ]; then
+  dev_dir="${DEVELOPER_DIR:-$(xcode-select -p 2>/dev/null || true)}"
+  dev_dir="${dev_dir%/}"
+  if [ -n "$dev_dir" ] && [ -d "$dev_dir/SDKs/MacOSX.sdk" ]; then
+    clt_dir="$dev_dir"
+  fi
+fi
+if [ -n "$clt_dir" ]; then
+  DEVELOPER_DIR="$clt_dir" SDKROOT="$clt_dir/SDKs/MacOSX.sdk" \
+    xcrun swiftc -O -parse-as-library -o "$incoming/Contents/MacOS/$executable" scripts/fork/update-app.swift
+else
+  xcrun swiftc -O -parse-as-library -o "$incoming/Contents/MacOS/$executable" scripts/fork/update-app.swift
+fi
 cp "$plist" "$incoming/Contents/Info.plist"
 # The app's own icon, built by make-applet-icon.sh.
 cp "$icon_dir/Assets.car" "$icon_dir/AppIcon.icns" "$incoming/Contents/Resources/"
