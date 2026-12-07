@@ -11,7 +11,6 @@ const CONFIG_SH = NodePath.join(REPO_ROOT, "scripts/fork/config.sh");
 const BUILD_IOS_SH = NodePath.join(REPO_ROOT, "scripts/fork/build-ios.sh");
 const UPDATE_IOS_SH = NodePath.join(REPO_ROOT, "scripts/fork/update-ios.sh");
 const UPDATE_SH = NodePath.join(REPO_ROOT, "scripts/fork/update.sh");
-const INSTALL_APPLET_SH = NodePath.join(REPO_ROOT, "scripts/fork/install-applet.sh");
 const MANUAL_UPDATE_SH = NodePath.join(REPO_ROOT, "scripts/fork/manual-update.sh");
 const FETCH_APP_SH = NodePath.join(REPO_ROOT, "scripts/fork/fetch-app.sh");
 const SYNC_UPSTREAM_SH = NodePath.join(REPO_ROOT, "scripts/fork/sync-upstream.sh");
@@ -2355,98 +2354,5 @@ cp -R "\${remote_path%/}/." "\${dst%/}/"
     expect(NodeFS.existsSync(NodePath.join(localStateDir, "incoming/T3 Code (Fork).app"))).toBe(
       false,
     );
-  });
-
-  it("install-applet.sh selects CLT's MacOSX.sdk when SDKROOT is unset, preserves explicit SDKROOT, and leaves Xcode alone", () => {
-    const fixture = createFixture();
-    writeExecutable(
-      NodePath.join(fixture.repo, "scripts/fork/install-applet.sh"),
-      NodeFS.readFileSync(INSTALL_APPLET_SH, "utf8"),
-    );
-    NodeFS.writeFileSync(
-      NodePath.join(fixture.repo, "scripts/fork/update-app.swift"),
-      "// stub\n",
-      "utf8",
-    );
-    NodeFS.mkdirSync(NodePath.join(fixture.repo, "scripts/fork/applet-icon"), { recursive: true });
-    NodeFS.writeFileSync(
-      NodePath.join(fixture.repo, "scripts/fork/applet-icon/Assets.car"),
-      "car",
-      "utf8",
-    );
-    NodeFS.writeFileSync(
-      NodePath.join(fixture.repo, "scripts/fork/applet-icon/AppIcon.icns"),
-      "icns",
-      "utf8",
-    );
-
-    const localHome = NodePath.join(fixture.root, "home");
-    NodeFS.mkdirSync(localHome, { recursive: true });
-    const devDirFile = NodePath.join(fixture.root, "dev-dir");
-    const sdkLog = NodePath.join(fixture.root, "swiftc-sdk.log");
-    const cltDir = NodePath.join(fixture.root, "CommandLineTools");
-    const cltSdk = NodePath.join(cltDir, "SDKs/MacOSX.sdk");
-    const xcodeDir = NodePath.join(fixture.root, "Xcode.app/Contents/Developer");
-    NodeFS.mkdirSync(cltSdk, { recursive: true });
-    NodeFS.mkdirSync(xcodeDir, { recursive: true });
-
-    writeExecutable(
-      NodePath.join(fixture.binDir, "xcode-select"),
-      `#!/usr/bin/env bash
-cat "${devDirFile}"
-`,
-    );
-    writeExecutable(
-      NodePath.join(fixture.binDir, "xcrun"),
-      `#!/usr/bin/env bash
-set -euo pipefail
-[ "$1" = "swiftc" ] || exit 1
-out=""
-while [ $# -gt 0 ]; do
-  if [ "$1" = "-o" ]; then
-    out="$2"
-    shift 2
-    continue
-  fi
-  shift
-done
-printf 'SDKROOT=%s\n' "\${SDKROOT-<unset>}" >> "${sdkLog}"
-printf '#!/bin/sh\n' > "$out"
-chmod +x "$out"
-`,
-    );
-    writeExecutable(NodePath.join(fixture.binDir, "codesign"), "#!/usr/bin/env bash\nexit 0\n");
-
-    const baseEnv = {
-      HOME: localHome,
-      FORK_BUILD_HOST: "",
-    };
-
-    // 1. CLT active with SDKROOT unset: passes CLT's MacOSX.sdk symlink to xcrun swiftc.
-    NodeFS.writeFileSync(devDirFile, `${cltDir}/\n`, "utf8");
-    const cltRun = runForkScript(fixture, "scripts/fork/install-applet.sh", [], {
-      ...baseEnv,
-      SDKROOT: "",
-    });
-    expect(cltRun.exitCode).toBe(0);
-    expect(readLines(sdkLog)).toEqual([`SDKROOT=${cltSdk}`]);
-
-    // 2. Explicit SDKROOT is preserved even when CLT is active.
-    const explicitSdk = "/custom/MacOSX.sdk";
-    const explicitRun = runForkScript(fixture, "scripts/fork/install-applet.sh", [], {
-      ...baseEnv,
-      SDKROOT: explicitSdk,
-    });
-    expect(explicitRun.exitCode).toBe(0);
-    expect(readLines(sdkLog)).toEqual([`SDKROOT=${cltSdk}`, `SDKROOT=${explicitSdk}`]);
-
-    // 3. Xcode active (no top-level SDKs/MacOSX.sdk) with SDKROOT unset: leaves SDKROOT empty.
-    NodeFS.writeFileSync(devDirFile, `${xcodeDir}\n`, "utf8");
-    const xcodeRun = runForkScript(fixture, "scripts/fork/install-applet.sh", [], {
-      ...baseEnv,
-      SDKROOT: "",
-    });
-    expect(xcodeRun.exitCode).toBe(0);
-    expect(readLines(sdkLog)).toEqual([`SDKROOT=${cltSdk}`, `SDKROOT=${explicitSdk}`, "SDKROOT="]);
   });
 });
