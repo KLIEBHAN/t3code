@@ -46,15 +46,21 @@ it("a command without an exit code stays failed or successful", () => {
   assert.isTrue(trimmedFailed?.outputIndicatesFailure);
   assert.notInclude(String(trimmedFailed?.output), "command not found");
 
-  // Only the first 32 KB decide, so this hint at the end never counted; the end would add it.
-  const succeeded = command(`${lines("l", 40_000)}\nlast run finished with exit code 2`);
+  // The last 32 KB decide as well, so a hint at the end stays in the kept end by itself.
+  const failedAtEnd = command(`${lines("l", 40_000)}\nlast run finished with exit code 2`);
+  const trimmedAtEnd = trimToolOutput(failedAtEnd);
+  assert.isTrue(commandIndicatesFailure(failedAtEnd));
+  const keptEnd = String(trimmedAtEnd?.output);
+  assert.isUndefined(trimmedAtEnd?.outputIndicatesFailure);
+  assert.isTrue(commandIndicatesFailure({ output: keptEnd }));
+  assert.include(keptEnd, "last run finished with exit code 2");
+  assert.include(keptEnd, "earlier characters removed to save space");
+
+  const succeeded = command(lines("l", 40_000));
   const trimmedSucceeded = trimToolOutput(succeeded);
   assert.isFalse(commandIndicatesFailure(succeeded));
-  const kept = String(trimmedSucceeded?.output);
   assert.isUndefined(trimmedSucceeded?.outputIndicatesFailure);
-  assert.isFalse(commandIndicatesFailure({ output: kept }));
-  assert.isTrue(kept.startsWith(succeeded.output.slice(0, 100)));
-  assert.include(kept, "later characters removed to save space");
+  assert.isFalse(commandIndicatesFailure({ output: String(trimmedSucceeded?.output) }));
 });
 
 it("replaces images in tool output and keeps the end of long text", () => {

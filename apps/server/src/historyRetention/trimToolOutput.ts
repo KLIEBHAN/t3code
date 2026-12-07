@@ -132,8 +132,9 @@ export function trimToolOutput(
     output,
   };
   const failed = commandIndicatesFailure(command);
-  // Without an exit code the text decides whether the command failed, and only its start is
-  // read. The end can hold a hint the start lacked; the start cannot.
+  // Without an exit code the text decides whether the command failed, read at its start and end.
+  // A cut can lose a hint, which the flag then carries; the start is the fallback should the
+  // kept end ever read differently.
   for (const kept of [keepEnd(output), keepStart(output)]) {
     if (commandIndicatesFailure({ ...command, output: kept }) === failed) return { output: kept };
     if (failed) return { output: kept, outputIndicatesFailure: true };
