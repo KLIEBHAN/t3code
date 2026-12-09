@@ -5,7 +5,8 @@
 # Usage: scripts/fork/build-app.sh
 set -euo pipefail
 
-cd "$(git rev-parse --show-toplevel)"
+repo_root="$(git rev-parse --show-toplevel)"
+cd "$repo_root"
 . scripts/fork/config.sh
 
 if ! git diff --quiet || ! git diff --cached --quiet; then
@@ -16,6 +17,18 @@ if ! security find-identity -v -p codesigning | grep -F "\"$FORK_SIGN_IDENTITY\"
   echo "build: no valid signing identity \"$FORK_SIGN_IDENTITY\" in the keychain; see FORK.md" >&2
   exit 2
 fi
+
+# The desktop build can regenerate tracked files (e.g. AnnotationStyles.generated.ts)
+# when upstream did not commit them; restore tracked diffs we started clean without.
+restore_tracked_changes() {
+  if ! git -C "$repo_root" diff --quiet; then
+    local dirty
+    dirty="$(git -C "$repo_root" diff --name-only | tr '\n' ' ')"
+    echo "build: restoring tracked files modified during build: ${dirty% }"
+    git -C "$repo_root" checkout -- . || true
+  fi
+}
+trap restore_tracked_changes EXIT
 
 commit="$(git rev-parse HEAD)"
 tag="$(git describe --tags --match 'v*-nightly.*' --abbrev=0)"
