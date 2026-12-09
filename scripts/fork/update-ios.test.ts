@@ -8,6 +8,7 @@ import { afterEach, describe, expect, it } from "vite-plus/test";
 
 const REPO_ROOT = NodePath.resolve(import.meta.dirname, "../..");
 const CONFIG_SH = NodePath.join(REPO_ROOT, "scripts/fork/config.sh");
+const BUILD_APP_SH = NodePath.join(REPO_ROOT, "scripts/fork/build-app.sh");
 const BUILD_IOS_SH = NodePath.join(REPO_ROOT, "scripts/fork/build-ios.sh");
 const UPDATE_IOS_SH = NodePath.join(REPO_ROOT, "scripts/fork/update-ios.sh");
 const UPDATE_SH = NodePath.join(REPO_ROOT, "scripts/fork/update.sh");
@@ -2354,5 +2355,125 @@ cp -R "\${remote_path%/}/." "\${dst%/}/"
     expect(NodeFS.existsSync(NodePath.join(localStateDir, "incoming/T3 Code (Fork).app"))).toBe(
       false,
     );
+  });
+
+  it("restores only build-generated files modified during build-app.sh while preserving unrelated edits", () => {
+    const fixture = createFixture();
+    const runGit = (...args: string[]) =>
+      NodeChildProcess.execFileSync("git", args, { cwd: fixture.repo, encoding: "utf8" }).trim();
+    writeExecutable(
+      NodePath.join(fixture.repo, "scripts/fork/build-app.sh"),
+      NodeFS.readFileSync(BUILD_APP_SH, "utf8"),
+    );
+    runGit("add", "scripts/fork/build-app.sh");
+    runGit(
+      "-c",
+      "user.name=Test",
+      "-c",
+      "user.email=test@example.com",
+      "commit",
+      "-m",
+      "use real build-app.sh",
+    );
+
+    const generatedRel = "apps/desktop/src/preview/AnnotationStyles.generated.ts";
+    const generatedAbs = NodePath.join(fixture.repo, generatedRel);
+    const originalContent = "// Generated\nexport const previewAnnotationStyles = 'orig';\n";
+    commitChange(fixture.repo, generatedRel, originalContent);
+
+    const unrelatedRel = "apps/desktop/src/unrelated.ts";
+    const unrelatedAbs = NodePath.join(fixture.repo, unrelatedRel);
+    commitChange(fixture.repo, unrelatedRel, "export const v = 1;\n");
+    runGit("tag", "v0.1.16-nightly.20261208.5927");
+
+    const nodeModeFile = NodePath.join(fixture.root, "node-mode");
+    writeExecutable(
+      NodePath.join(fixture.binDir, "security"),
+      `#!/usr/bin/env bash
+echo '  1) DEADBEEF "T3 Code Fork Signing"'
+`,
+    );
+    writeExecutable(NodePath.join(fixture.binDir, "vp"), "#!/usr/bin/env bash\nexit 0\n");
+    writeExecutable(NodePath.join(fixture.binDir, "sips"), "#!/usr/bin/env bash\nexit 0\n");
+    writeExecutable(NodePath.join(fixture.binDir, "iconutil"), "#!/usr/bin/env bash\nexit 0\n");
+    writeExecutable(NodePath.join(fixture.binDir, "codesign"), "#!/usr/bin/env bash\nexit 0\n");
+    writeExecutable(
+      NodePath.join(fixture.binDir, "node"),
+      `#!/usr/bin/env bash
+set -euo pipefail
+out=""
+while [ $# -gt 0 ]; do
+  if [ "$1" = "--output-dir" ]; then
+    out="$2"
+    shift 2
+  else
+    shift
+  fi
+done
+printf "// Generated\\nexport const previewAnnotationStyles = 'dirty';\\n" > "${generatedAbs}"
+mode="$(cat "${nodeModeFile}" 2>/dev/null || echo succeed)"
+if [ "$mode" = "succeed-with-concurrent-edit" ]; then
+  printf "export const v = 2;\\n" > "${unrelatedAbs}"
+fi
+if [ "$mode" = "fail" ]; then
+  exit 1
+fi
+app="$out/mac-arm64/T3 Code.app"
+mkdir -p "$app/Contents/Resources"
+cat > "$app/Contents/Info.plist" <<'PLIST'
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>CFBundleIdentifier</key>
+  <string>com.t3tools.t3code</string>
+  <key>CFBundleDisplayName</key>
+  <string>T3 Code</string>
+  <key>CFBundleShortVersionString</key>
+  <string>0.1.16-nightly.20261208.5927</string>
+  <key>CFBundleURLTypes</key>
+  <array/>
+  <key>CFBundleDocumentTypes</key>
+  <array/>
+</dict>
+</plist>
+PLIST
+`,
+    );
+
+    const env = {
+      FORK_STATE_DIR: fixture.stateDir,
+      FORK_SIGN_IDENTITY: "T3 Code Fork Signing",
+    };
+
+    // 1. Pre-existing uncommitted edits cause exit 2 and are NOT reverted.
+    NodeFS.writeFileSync(generatedAbs, "// user edit\n");
+    const dirtyBefore = runForkScript(fixture, "scripts/fork/build-app.sh", [], env);
+    expect(dirtyBefore.exitCode).toBe(2);
+    expect(NodeFS.readFileSync(generatedAbs, "utf8")).toBe("// user edit\n");
+    runGit("checkout", "--", generatedRel);
+
+    // 2. Clean build restores the generated file while preserving an unrelated edit saved mid-build.
+    NodeFS.writeFileSync(nodeModeFile, "succeed-with-concurrent-edit\n");
+    const okRun = runForkScript(fixture, "scripts/fork/build-app.sh", [], env);
+    expect(okRun.exitCode).toBe(0);
+    expect(okRun.output).toContain(
+      `restoring generated files modified during build: ${generatedRel}`,
+    );
+    expect(okRun.output).toContain("build: staged");
+    expect(NodeFS.readFileSync(generatedAbs, "utf8")).toBe(originalContent);
+    expect(runGit("status", "--porcelain", "--", generatedRel)).toBe("");
+    expect(NodeFS.readFileSync(unrelatedAbs, "utf8")).toBe("export const v = 2;\n");
+    runGit("checkout", "--", unrelatedRel);
+
+    // 3. Failed build that dirtied a generated file still exits non-zero and restores it.
+    NodeFS.writeFileSync(nodeModeFile, "fail\n");
+    const failRun = runForkScript(fixture, "scripts/fork/build-app.sh", [], env);
+    expect(failRun.exitCode).toBe(1);
+    expect(failRun.output).toContain(
+      `restoring generated files modified during build: ${generatedRel}`,
+    );
+    expect(NodeFS.readFileSync(generatedAbs, "utf8")).toBe(originalContent);
+    expect(runGit("status", "--porcelain", "--", generatedRel)).toBe("");
   });
 });
