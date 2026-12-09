@@ -2357,7 +2357,7 @@ cp -R "\${remote_path%/}/." "\${dst%/}/"
     );
   });
 
-  it("restores tracked files modified during build-app.sh on success and failure while preserving pre-existing edits", () => {
+  it("restores only build-generated files modified during build-app.sh while preserving unrelated edits", () => {
     const fixture = createFixture();
     const runGit = (...args: string[]) =>
       NodeChildProcess.execFileSync("git", args, { cwd: fixture.repo, encoding: "utf8" }).trim();
@@ -2366,12 +2366,24 @@ cp -R "\${remote_path%/}/." "\${dst%/}/"
       NodeFS.readFileSync(BUILD_APP_SH, "utf8"),
     );
     runGit("add", "scripts/fork/build-app.sh");
-    runGit("commit", "-m", "use real build-app.sh");
+    runGit(
+      "-c",
+      "user.name=Test",
+      "-c",
+      "user.email=test@example.com",
+      "commit",
+      "-m",
+      "use real build-app.sh",
+    );
 
     const generatedRel = "apps/desktop/src/preview/AnnotationStyles.generated.ts";
     const generatedAbs = NodePath.join(fixture.repo, generatedRel);
     const originalContent = "// Generated\nexport const previewAnnotationStyles = 'orig';\n";
     commitChange(fixture.repo, generatedRel, originalContent);
+
+    const unrelatedRel = "apps/desktop/src/unrelated.ts";
+    const unrelatedAbs = NodePath.join(fixture.repo, unrelatedRel);
+    commitChange(fixture.repo, unrelatedRel, "export const v = 1;\n");
     runGit("tag", "v0.1.16-nightly.20261208.5927");
 
     const nodeModeFile = NodePath.join(fixture.root, "node-mode");
@@ -2400,6 +2412,9 @@ while [ $# -gt 0 ]; do
 done
 printf "// Generated\\nexport const previewAnnotationStyles = 'dirty';\\n" > "${generatedAbs}"
 mode="$(cat "${nodeModeFile}" 2>/dev/null || echo succeed)"
+if [ "$mode" = "succeed-with-concurrent-edit" ]; then
+  printf "export const v = 2;\\n" > "${unrelatedAbs}"
+fi
 if [ "$mode" = "fail" ]; then
   exit 1
 fi
@@ -2438,23 +2453,25 @@ PLIST
     expect(NodeFS.readFileSync(generatedAbs, "utf8")).toBe("// user edit\n");
     runGit("checkout", "--", generatedRel);
 
-    // 2. Clean build that dirties a tracked generated file stages the app and restores the tracked file.
-    NodeFS.writeFileSync(nodeModeFile, "succeed\n");
+    // 2. Clean build restores the generated file while preserving an unrelated edit saved mid-build.
+    NodeFS.writeFileSync(nodeModeFile, "succeed-with-concurrent-edit\n");
     const okRun = runForkScript(fixture, "scripts/fork/build-app.sh", [], env);
     expect(okRun.exitCode).toBe(0);
     expect(okRun.output).toContain(
-      `restoring tracked files modified during build: ${generatedRel}`,
+      `restoring generated files modified during build: ${generatedRel}`,
     );
     expect(okRun.output).toContain("build: staged");
     expect(NodeFS.readFileSync(generatedAbs, "utf8")).toBe(originalContent);
     expect(runGit("status", "--porcelain", "--", generatedRel)).toBe("");
+    expect(NodeFS.readFileSync(unrelatedAbs, "utf8")).toBe("export const v = 2;\n");
+    runGit("checkout", "--", unrelatedRel);
 
-    // 3. Failed build that dirtied a tracked file still exits non-zero and restores the tracked file.
+    // 3. Failed build that dirtied a generated file still exits non-zero and restores it.
     NodeFS.writeFileSync(nodeModeFile, "fail\n");
     const failRun = runForkScript(fixture, "scripts/fork/build-app.sh", [], env);
     expect(failRun.exitCode).toBe(1);
     expect(failRun.output).toContain(
-      `restoring tracked files modified during build: ${generatedRel}`,
+      `restoring generated files modified during build: ${generatedRel}`,
     );
     expect(NodeFS.readFileSync(generatedAbs, "utf8")).toBe(originalContent);
     expect(runGit("status", "--porcelain", "--", generatedRel)).toBe("");
