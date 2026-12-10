@@ -31,7 +31,7 @@ import type { Dispatch, RefObject, SetStateAction } from "react";
 
 /**
  * The composer's key handling inside the editor: send shortcuts, the slash/mention menu,
- * prompt history on ArrowUp/ArrowDown, plan-mode toggle, prompt suggestions on Tab, and list continuation.
+ * prompt history on ArrowUp/ArrowDown, plan-mode toggle, accepting prompt suggestions, and list continuation.
  * Returns the editor's key handler; it reads the inputs captured by the render that built it.
  */
 export function composerCommandKeyHandler(input: {
@@ -91,7 +91,7 @@ export function composerCommandKeyHandler(input: {
   /**
    * Predicted next prompt. In an empty composer, or while the draft is its start
    * and the caret at the draft's end, Tab fills in the rest, Alt+Right the next
-   * word, and Escape dismisses it.
+   * word, and Escape dismisses it. Plain ArrowRight fills an empty composer.
    */
   readonly promptSuggestion: string | null;
   readonly dismissPromptSuggestion: () => void;
@@ -263,7 +263,7 @@ export function composerCommandKeyHandler(input: {
     const submissionIntent = composerSubmissionIntentForKey({
       event,
       keybindings,
-      context: getShortcutContext(event.target),
+      context: () => getShortcutContext(event.target),
       isSoftwareKeyboardOpen,
       isDraftThread: routeKind === "draft",
       isRunning: phase === "running" || phase === "connecting",
@@ -273,30 +273,40 @@ export function composerCommandKeyHandler(input: {
     if (key === "Tab" && event.shiftKey && submissionIntent === null) {
       return applyListEdit(event, listOutdentForTab);
     }
-    const { trigger } = resolveActiveComposerTrigger();
-    const menuIsActive = !isLiteralPendingAnswer && trigger !== null;
     // Fork: Ctrl+Shift+. by the physical key, which Shift turns into ">" or ":" by layout.
-    if (
+    const isRegenerateKey =
       event.code === "Period" &&
       event.ctrlKey &&
       event.shiftKey &&
       !event.metaKey &&
       !event.altKey &&
-      !event.isComposing &&
-      !menuIsActive
-    ) {
-      return regenerateSuggestion?.() ?? false;
-    }
+      !event.isComposing;
     // Fork: Ctrl+. and Ctrl+, as in Pi's prompt autocomplete.
-    if (
+    const isCycleKey =
       (key === "." || key === ",") &&
       event.ctrlKey &&
       !event.metaKey &&
       !event.altKey &&
       !event.shiftKey &&
-      !event.isComposing &&
-      !menuIsActive
-    ) {
+      !event.isComposing;
+    // Only menu-navigation keys need the pre-edit trigger; ordinary typing updates suggestions post-edit.
+    const trigger =
+      !isLiteralPendingAnswer &&
+      (key === "Escape" ||
+        key === "ArrowDown" ||
+        key === "ArrowUp" ||
+        key === "Enter" ||
+        key === "Tab" ||
+        key === "ArrowRight" ||
+        isRegenerateKey ||
+        isCycleKey)
+        ? resolveActiveComposerTrigger().trigger
+        : null;
+    const menuIsActive = trigger !== null;
+    if (isRegenerateKey && !menuIsActive) {
+      return regenerateSuggestion?.() ?? false;
+    }
+    if (isCycleKey && !menuIsActive) {
       return cycleSuggestion?.(key === "." ? 1 : -1) ?? false;
     }
     if (key === "Escape") {
@@ -312,7 +322,8 @@ export function composerCommandKeyHandler(input: {
     if (
       menuIsActive &&
       !event.shiftKey &&
-      (submissionIntent === null || submissionIntent === "foreground")
+      (submissionIntent === null ||
+        (submissionIntent === "foreground" && !event.metaKey && !event.ctrlKey))
     ) {
       const currentItems = composerMenuItemsRef.current;
       const selectedItem = activeComposerMenuItemRef.current ?? currentItems[0];
@@ -331,12 +342,15 @@ export function composerCommandKeyHandler(input: {
         return true;
       }
     }
-    // Fork: Tab accepts the pending suggestion, Alt+Right its next word.
+    // Fork: Tab accepts the pending suggestion, Alt+Right its next word; plain
+    // ArrowRight (upstream) fills an empty composer with the whole suggestion.
+    const isPlainArrowRight =
+      key === "ArrowRight" && !event.altKey && promptRef.current.length === 0;
     const acceptsSuggestion =
       (key === "Tab" || key === "ArrowRight") &&
       !menuIsActive &&
       !event.shiftKey &&
-      (key === "Tab" ? !event.altKey : event.altKey) &&
+      (key === "Tab" ? !event.altKey : event.altKey || isPlainArrowRight) &&
       !event.metaKey &&
       !event.ctrlKey &&
       !event.isComposing &&
@@ -348,7 +362,7 @@ export function composerCommandKeyHandler(input: {
       return applyPromptReplacement(
         end,
         end,
-        key === "Tab" ? pending : nextComposerGhostWord(pending),
+        key === "Tab" || isPlainArrowRight ? pending : nextComposerGhostWord(pending),
       );
     }
     if ((key === "ArrowUp" || key === "ArrowDown") && submissionIntent === null) {

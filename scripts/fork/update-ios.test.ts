@@ -8,6 +8,7 @@ import { afterEach, describe, expect, it } from "vite-plus/test";
 
 const REPO_ROOT = NodePath.resolve(import.meta.dirname, "../..");
 const CONFIG_SH = NodePath.join(REPO_ROOT, "scripts/fork/config.sh");
+const BUILD_APP_SH = NodePath.join(REPO_ROOT, "scripts/fork/build-app.sh");
 const BUILD_IOS_SH = NodePath.join(REPO_ROOT, "scripts/fork/build-ios.sh");
 const UPDATE_IOS_SH = NodePath.join(REPO_ROOT, "scripts/fork/update-ios.sh");
 const UPDATE_SH = NodePath.join(REPO_ROOT, "scripts/fork/update.sh");
@@ -2213,5 +2214,266 @@ printf '{"name":"@kliebhan/pi-prompt-autocomplete","version":"%s"}\\n' "$latest"
     expect(installOnlyRun.exitCode).toBe(0);
     expect(readLines(curlLog)).toHaveLength(curlCountBefore);
     expect(readLines(npmLog)).toHaveLength(npmCountBefore);
+  });
+
+  it("retries interrupted rsync copies once after re-probing and exits 0 when the build host goes offline", () => {
+    const fixture = createFixture({ realUpdateScript: true });
+    writeExecutable(
+      NodePath.join(fixture.repo, "scripts/fork/fetch-app.sh"),
+      NodeFS.readFileSync(FETCH_APP_SH, "utf8"),
+    );
+
+    const localHome = NodePath.join(fixture.root, "Users/schwieche");
+    const remoteHome = NodePath.join(fixture.root, "Users/fabi");
+    const localStateDir = NodePath.join(localHome, "workspace/t3code-fork-build");
+    const remoteStagedApp = NodePath.join(
+      remoteHome,
+      "workspace/t3code-fork-build/staged/T3 Code (Fork).app",
+    );
+    const remoteInstalledApp = NodePath.join(remoteHome, "Applications/T3 Code (Fork).app");
+    const sharedAppsDir = NodePath.join(fixture.root, "Applications");
+    const sharedAppPath = NodePath.join(sharedAppsDir, "T3 Code (Fork).app");
+    const installedCommit = "1111111111111111111111111111111111111111";
+    const nextCommit = "2222222222222222222222222222222222222222";
+    const rsyncLog = NodePath.join(fixture.root, "rsync-retry.log");
+    const rsyncCountFile = NodePath.join(fixture.root, "rsync-count");
+    const sshCountFile = NodePath.join(fixture.root, "ssh-count");
+    const sshModeFile = NodePath.join(fixture.root, "ssh-mode");
+    const rsyncModeFile = NodePath.join(fixture.root, "rsync-mode");
+
+    NodeFS.mkdirSync(localHome, { recursive: true });
+    writeFakeMacAppBundle(sharedAppPath, installedCommit, "0.1.15-nightly.20261205.5786");
+    writeFakeMacAppBundle(remoteStagedApp, nextCommit, "0.1.15-nightly.20261206.5812");
+    writeFakeMacAppBundle(remoteInstalledApp, nextCommit, "0.1.15-nightly.20261206.5812");
+
+    writeExecutable(
+      NodePath.join(fixture.binDir, "ssh"),
+      `#!/usr/bin/env bash
+set -euo pipefail
+while [ $# -gt 0 ]; do
+  case "$1" in
+    -o) shift 2 ;;
+    *) break ;;
+  esac
+done
+host="$1"
+shift
+[ "$host" = "mac-mini" ] || exit 255
+n=$(($(cat "${sshCountFile}" 2>/dev/null || echo 0) + 1))
+echo "$n" >"${sshCountFile}"
+mode="$(cat "${sshModeFile}" 2>/dev/null || echo normal)"
+if [ "$mode" = "offline-on-reprobe" ] && [ "$n" -ge 2 ]; then
+  exit 255
+fi
+if [ -d "${remoteStagedApp}" ]; then
+  echo "${remoteStagedApp}"
+  plutil -extract T3ForkCommit raw "${remoteStagedApp}/Contents/Info.plist"
+else
+  echo "${remoteInstalledApp}"
+  plutil -extract T3ForkCommit raw "${remoteInstalledApp}/Contents/Info.plist"
+fi
+`,
+    );
+    writeExecutable(
+      NodePath.join(fixture.binDir, "rsync"),
+      `#!/usr/bin/env bash
+set -euo pipefail
+n=$(($(cat "${rsyncCountFile}" 2>/dev/null || echo 0) + 1))
+echo "$n" >"${rsyncCountFile}"
+src=""
+dst=""
+for arg in "$@"; do
+  src="$dst"
+  dst="$arg"
+done
+echo "$n:$*" >> "${rsyncLog}"
+mode="$(cat "${rsyncModeFile}" 2>/dev/null || echo succeed)"
+if [ "$mode" = "drop-then-succeed" ] && [ "$n" -eq 1 ]; then
+  # Simulate partial transfer and the build host moving staged -> installed during sleep.
+  echo "partial" > "\${dst%/}/partial-marker"
+  rm -rf "${remoteStagedApp}"
+  exit 255
+fi
+if [ "$mode" = "always-drop" ]; then
+  exit 16
+fi
+remote_quoted="\${src#mac-mini:}"
+eval "remote_path=$remote_quoted"
+cp -R "\${remote_path%/}/." "\${dst%/}/"
+`,
+    );
+    writeExecutable(NodePath.join(fixture.binDir, "codesign"), "#!/usr/bin/env bash\nexit 0\n");
+
+    const env = {
+      HOME: localHome,
+      FORK_STATE_DIR: localStateDir,
+      FORK_APP_PATH: sharedAppPath,
+      FORK_BUILD_HOST: "mac-mini",
+      FORK_FETCH_RETRY_DELAY_SECONDS: "0",
+    };
+
+    // 1. Mid-copy SSH drop (exit 255) re-probes after staged moved to installed, keeps partial incoming, and succeeds.
+    NodeFS.writeFileSync(rsyncModeFile, "drop-then-succeed\n");
+    const retryOk = runForkScript(fixture, "scripts/fork/fetch-app.sh", [], env);
+    expect(retryOk.exitCode).toBe(0);
+    expect(retryOk.output).toContain("copy from mac-mini interrupted (exit 255); retrying once");
+    expect(retryOk.output).toContain("fetch: staged");
+    const retryCalls = readLines(rsyncLog);
+    expect(retryCalls).toHaveLength(2);
+    expect(retryCalls[0]).toContain("ServerAliveInterval=15");
+    expect(retryCalls[0]).toContain("ServerAliveCountMax=2");
+    expect(retryCalls[0]).toContain("/staged/");
+    expect(retryCalls[1]).toContain("/Applications/");
+    expect(
+      NodeFS.existsSync(NodePath.join(localStateDir, "staged/T3 Code (Fork).app/partial-marker")),
+    ).toBe(true);
+
+    // 2. Copy drop followed by unreachable build host on re-probe (255) cleans up incoming and exits 0.
+    NodeFS.rmSync(NodePath.join(localStateDir, "staged"), { recursive: true, force: true });
+    NodeFS.rmSync(rsyncLog, { force: true });
+    NodeFS.writeFileSync(rsyncCountFile, "0\n");
+    NodeFS.writeFileSync(sshCountFile, "0\n");
+    NodeFS.writeFileSync(sshModeFile, "offline-on-reprobe\n");
+    NodeFS.writeFileSync(rsyncModeFile, "always-drop\n");
+    const offlineAfterDrop = runForkScript(fixture, "scripts/fork/fetch-app.sh", [], env);
+    expect(offlineAfterDrop.exitCode).toBe(0);
+    expect(readLines(rsyncLog)).toHaveLength(1);
+    expect(NodeFS.existsSync(NodePath.join(localStateDir, "incoming/T3 Code (Fork).app"))).toBe(
+      false,
+    );
+
+    // 3. Persistent copy failure retries once, cleans up incoming, and fails with exit 1.
+    NodeFS.rmSync(rsyncLog, { force: true });
+    NodeFS.writeFileSync(rsyncCountFile, "0\n");
+    NodeFS.writeFileSync(sshCountFile, "0\n");
+    NodeFS.writeFileSync(sshModeFile, "normal\n");
+    NodeFS.writeFileSync(rsyncModeFile, "always-drop\n");
+    const persistentDrop = runForkScript(fixture, "scripts/fork/fetch-app.sh", [], env);
+    expect(persistentDrop.exitCode).toBe(1);
+    expect(persistentDrop.output).toContain("fetch: the copy from mac-mini failed");
+    expect(readLines(rsyncLog)).toHaveLength(2);
+    expect(NodeFS.existsSync(NodePath.join(localStateDir, "incoming/T3 Code (Fork).app"))).toBe(
+      false,
+    );
+  });
+
+  it("restores only build-generated files modified during build-app.sh while preserving unrelated edits", () => {
+    const fixture = createFixture();
+    const runGit = (...args: string[]) =>
+      NodeChildProcess.execFileSync("git", args, { cwd: fixture.repo, encoding: "utf8" }).trim();
+    writeExecutable(
+      NodePath.join(fixture.repo, "scripts/fork/build-app.sh"),
+      NodeFS.readFileSync(BUILD_APP_SH, "utf8"),
+    );
+    runGit("add", "scripts/fork/build-app.sh");
+    runGit(
+      "-c",
+      "user.name=Test",
+      "-c",
+      "user.email=test@example.com",
+      "commit",
+      "-m",
+      "use real build-app.sh",
+    );
+
+    const generatedRel = "apps/desktop/src/preview/AnnotationStyles.generated.ts";
+    const generatedAbs = NodePath.join(fixture.repo, generatedRel);
+    const originalContent = "// Generated\nexport const previewAnnotationStyles = 'orig';\n";
+    commitChange(fixture.repo, generatedRel, originalContent);
+
+    const unrelatedRel = "apps/desktop/src/unrelated.ts";
+    const unrelatedAbs = NodePath.join(fixture.repo, unrelatedRel);
+    commitChange(fixture.repo, unrelatedRel, "export const v = 1;\n");
+    runGit("tag", "v0.1.16-nightly.20261208.5927");
+
+    const nodeModeFile = NodePath.join(fixture.root, "node-mode");
+    writeExecutable(
+      NodePath.join(fixture.binDir, "security"),
+      `#!/usr/bin/env bash
+echo '  1) DEADBEEF "T3 Code Fork Signing"'
+`,
+    );
+    writeExecutable(NodePath.join(fixture.binDir, "vp"), "#!/usr/bin/env bash\nexit 0\n");
+    writeExecutable(NodePath.join(fixture.binDir, "sips"), "#!/usr/bin/env bash\nexit 0\n");
+    writeExecutable(NodePath.join(fixture.binDir, "iconutil"), "#!/usr/bin/env bash\nexit 0\n");
+    writeExecutable(NodePath.join(fixture.binDir, "codesign"), "#!/usr/bin/env bash\nexit 0\n");
+    writeExecutable(
+      NodePath.join(fixture.binDir, "node"),
+      `#!/usr/bin/env bash
+set -euo pipefail
+out=""
+while [ $# -gt 0 ]; do
+  if [ "$1" = "--output-dir" ]; then
+    out="$2"
+    shift 2
+  else
+    shift
+  fi
+done
+printf "// Generated\\nexport const previewAnnotationStyles = 'dirty';\\n" > "${generatedAbs}"
+mode="$(cat "${nodeModeFile}" 2>/dev/null || echo succeed)"
+if [ "$mode" = "succeed-with-concurrent-edit" ]; then
+  printf "export const v = 2;\\n" > "${unrelatedAbs}"
+fi
+if [ "$mode" = "fail" ]; then
+  exit 1
+fi
+app="$out/mac-arm64/T3 Code.app"
+mkdir -p "$app/Contents/Resources"
+cat > "$app/Contents/Info.plist" <<'PLIST'
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>CFBundleIdentifier</key>
+  <string>com.t3tools.t3code</string>
+  <key>CFBundleDisplayName</key>
+  <string>T3 Code</string>
+  <key>CFBundleShortVersionString</key>
+  <string>0.1.16-nightly.20261208.5927</string>
+  <key>CFBundleURLTypes</key>
+  <array/>
+  <key>CFBundleDocumentTypes</key>
+  <array/>
+</dict>
+</plist>
+PLIST
+`,
+    );
+
+    const env = {
+      FORK_STATE_DIR: fixture.stateDir,
+      FORK_SIGN_IDENTITY: "T3 Code Fork Signing",
+    };
+
+    // 1. Pre-existing uncommitted edits cause exit 2 and are NOT reverted.
+    NodeFS.writeFileSync(generatedAbs, "// user edit\n");
+    const dirtyBefore = runForkScript(fixture, "scripts/fork/build-app.sh", [], env);
+    expect(dirtyBefore.exitCode).toBe(2);
+    expect(NodeFS.readFileSync(generatedAbs, "utf8")).toBe("// user edit\n");
+    runGit("checkout", "--", generatedRel);
+
+    // 2. Clean build restores the generated file while preserving an unrelated edit saved mid-build.
+    NodeFS.writeFileSync(nodeModeFile, "succeed-with-concurrent-edit\n");
+    const okRun = runForkScript(fixture, "scripts/fork/build-app.sh", [], env);
+    expect(okRun.exitCode).toBe(0);
+    expect(okRun.output).toContain(
+      `restoring generated files modified during build: ${generatedRel}`,
+    );
+    expect(okRun.output).toContain("build: staged");
+    expect(NodeFS.readFileSync(generatedAbs, "utf8")).toBe(originalContent);
+    expect(runGit("status", "--porcelain", "--", generatedRel)).toBe("");
+    expect(NodeFS.readFileSync(unrelatedAbs, "utf8")).toBe("export const v = 2;\n");
+    runGit("checkout", "--", unrelatedRel);
+
+    // 3. Failed build that dirtied a generated file still exits non-zero and restores it.
+    NodeFS.writeFileSync(nodeModeFile, "fail\n");
+    const failRun = runForkScript(fixture, "scripts/fork/build-app.sh", [], env);
+    expect(failRun.exitCode).toBe(1);
+    expect(failRun.output).toContain(
+      `restoring generated files modified during build: ${generatedRel}`,
+    );
+    expect(NodeFS.readFileSync(generatedAbs, "utf8")).toBe(originalContent);
+    expect(runGit("status", "--porcelain", "--", generatedRel)).toBe("");
   });
 });

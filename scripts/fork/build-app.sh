@@ -5,7 +5,8 @@
 # Usage: scripts/fork/build-app.sh
 set -euo pipefail
 
-cd "$(git rev-parse --show-toplevel)"
+repo_root="$(git rev-parse --show-toplevel)"
+cd "$repo_root"
 . scripts/fork/config.sh
 
 if ! git diff --quiet || ! git diff --cached --quiet; then
@@ -16,6 +17,36 @@ if ! security find-identity -v -p codesigning | grep -F "\"$FORK_SIGN_IDENTITY\"
   echo "build: no valid signing identity \"$FORK_SIGN_IDENTITY\" in the keychain; see FORK.md" >&2
   exit 2
 fi
+
+# Tracked files that the desktop/web build can regenerate in place when upstream
+# did not commit them. Restrict restoration to these paths so unrelated edits
+# saved while an unattended build runs are never discarded.
+build_generated_files=(
+  apps/desktop/src/preview/AnnotationStyles.generated.ts
+  apps/web/src/routeTree.gen.ts
+)
+
+restore_build_generated_files() {
+  local exit_code=$?
+  local dirty_files=()
+  local path
+  for path in "${build_generated_files[@]}"; do
+    if git -C "$repo_root" ls-files --error-unmatch -- "$path" >/dev/null 2>&1 &&
+      ! git -C "$repo_root" diff --quiet -- "$path"; then
+      dirty_files+=("$path")
+    fi
+  done
+  if [ "${#dirty_files[@]}" -gt 0 ]; then
+    echo "build: restoring generated files modified during build: ${dirty_files[*]}"
+    if ! git -C "$repo_root" checkout -- "${dirty_files[@]}"; then
+      echo "build: could not restore generated files: ${dirty_files[*]}" >&2
+      if [ "$exit_code" = 0 ]; then
+        exit 1
+      fi
+    fi
+  fi
+}
+trap restore_build_generated_files EXIT
 
 commit="$(git rev-parse HEAD)"
 tag="$(git describe --tags --match 'v*-nightly.*' --abbrev=0)"
