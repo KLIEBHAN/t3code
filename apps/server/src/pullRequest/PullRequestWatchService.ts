@@ -8,6 +8,7 @@ import {
 import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
 import * as SecureRandom from "effect/crypto/SecureRandom";
+import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
@@ -73,6 +74,8 @@ export class PullRequestWatchService extends Context.Service<
           readonly wasWatching: boolean;
           /** Set when the PR already ended, so no watch was registered. */
           readonly state?: "merged" | "closed";
+          /** Set when a stop leaves the thread snoozed, so it does not return to the inbox yet. */
+          readonly snoozedUntil?: string;
         },
       | PullRequestWatchFailedError
       | PullRequestWatchFromSubagentError
@@ -219,11 +222,17 @@ const make = Effect.gen(function* () {
         ),
       );
     const after = yield* requireThread(thread.id);
+    const now = yield* DateTime.now;
+    const snoozedUntil =
+      !watching && after.snoozedUntil != null && DateTime.isGreaterThan(after.snoozedUntil, now)
+        ? DateTime.formatIso(after.snoozedUntil)
+        : undefined;
     return {
       ...target,
       watching: watchedLink(after)?.watch !== undefined,
       wasWatching,
       ...seeded?.snapshot,
+      ...(snoozedUntil !== undefined && { snoozedUntil }),
     };
   }, Effect.scoped);
 
