@@ -181,7 +181,7 @@ function SuggestionKeysRow() {
 const KEEP_HISTORY = "keep";
 const HISTORY_RETENTION_DAYS = [7, 14, 30, 90];
 
-/** Picks after how many settled days the server trims a thread's tool output. */
+/** Picks after how many settled days the server trims a thread's history. */
 function SettledHistoryRetentionRow() {
   const days = settledHistoryRetentionDays(useScopedSettings());
   const updateSettings = useUpdateScopedSettings();
@@ -190,9 +190,9 @@ function SettledHistoryRetentionRow() {
     <SettingsRow
       serverScoped
       id="settled-history-retention"
-      title="Trim tool output of settled threads"
+      title="Trim history of settled threads"
       settingKeys={["settledHistoryRetentionDays"]}
-      description="Keeps the database small: a thread settled and unchanged this long loses the images in its tool results and all but the end of long tool output, for good. Messages, reasoning, and diffs stay."
+      description="Keeps the database small: a thread settled and unchanged this long loses its subagent threads, images in tool results, and all but the end of long tool output, for good. Messages and diffs stay."
       control={
         <Select
           value={days === null ? KEEP_HISTORY : String(days)}
@@ -203,7 +203,7 @@ function SettledHistoryRetentionRow() {
             });
           }}
         >
-          <SelectTrigger size="sm" className="w-full sm:w-56" aria-label="Trim tool output">
+          <SelectTrigger size="sm" className="w-full sm:w-56" aria-label="Trim history">
             <SelectValue>{days === null ? "Never" : label(days)}</SelectValue>
           </SelectTrigger>
           <SelectPopup align="end" alignItemWithTrigger={false}>

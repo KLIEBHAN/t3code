@@ -243,6 +243,8 @@ import {
 } from "./ThreadForkService.ts";
 import { newGroupFor } from "./threadGroups.ts";
 import { planThreadDeletion } from "./ThreadDeletion.ts";
+// Fork: the check behind thread.delete's onlyIfSettledAt.
+import { subagentDeleteStillPlanned } from "../historyRetention/deleteGuard.ts";
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import * as ServerSettings from "../serverSettings.ts";
 
@@ -17615,6 +17617,26 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             return { events: [], effects: [] };
           }
         }
+        // Fork: history retention deletes a subagent thread it planned moments ago. Checked under
+        // the thread locks: a thread continued, pinned, renamed, or given a child since then stays.
+        if (command.onlyIfSettledAt !== undefined) {
+          const asPlanned = yield* subagentDeleteStillPlanned({
+            threadId: command.threadId,
+            settledAt: command.onlyIfSettledAt,
+            cascades: cascadeIds.length > 0,
+            findThread,
+            hasActiveRun: (threadId) =>
+              projectionStore
+                .getThreadRecords(threadId, ["runs"], {
+                  runStatuses: ["preparing", "queued", "starting", "running", "waiting"],
+                })
+                .pipe(
+                  Effect.map(({ runs }) => runs.length > 0),
+                  Effect.mapError((cause) => new OrchestratorProjectionError({ threadId, cause })),
+                ),
+          });
+          if (!asPlanned) return { events: [], effects: [] };
+        }
         // The dispatch wrapper holds each cascaded thread's lock, so none can commit after this plan.
         const plans = [
           yield* planDeletion(command),
@@ -18184,7 +18206,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           command.type === "thread.guest-share.close" ||
           // A group the thread already has changes nothing; a launch claims its command id this way.
           command.type === "thread.group.set" ||
-          (command.type === "thread.delete" && command.onlyIfUnused === true),
+          (command.type === "thread.delete" &&
+            (command.onlyIfUnused === true || command.onlyIfSettledAt !== undefined)),
         (_planned) =>
           new OrchestratorDispatchError({
             commandId: command.commandId,

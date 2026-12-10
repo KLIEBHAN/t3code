@@ -15,6 +15,7 @@ export interface RetentionThread {
   readonly snoozed: boolean;
   /** A run of the thread is queued or in progress. */
   readonly running: boolean;
+  readonly subagent: boolean;
   readonly parentThreadId: string | null;
   readonly rootThreadId: string | null;
   /** The thread whose history this run fork shows without copying it. */
@@ -22,30 +23,43 @@ export interface RetentionThread {
 }
 
 /**
- * The threads whose history may shrink: settled and unchanged since before `beforeMs` and neither
- * archived, pinned, snoozed, running, nor a standing thread. A thread waits for every thread above
- * it, and a thread a remaining run fork still shows stays whole.
+ * Settled, and in no state that keeps a thread's history whole however long ago that was. The
+ * plan and the check before a delete (`deleteGuard.ts`) share it.
  */
-export function threadsPastRetention<Thread extends RetentionThread>(
+export const isSettledIdle = (
+  thread: Pick<
+    RetentionThread,
+    "title" | "deleted" | "archived" | "pinned" | "snoozed" | "running" | "settledAt"
+  >,
+) =>
+  !thread.deleted &&
+  !thread.archived &&
+  !thread.pinned &&
+  !thread.snoozed &&
+  !thread.running &&
+  !thread.title.startsWith(STANDING_THREAD_TITLE_PREFIX) &&
+  thread.settledAt !== null;
+
+/**
+ * `trim`: threads settled and unchanged since before `beforeMs` that nothing protects. `remove`:
+ * their subagent threads, and settled ones of deleted threads, children before parents. FORK.md
+ * has the rules.
+ */
+export function planRetention<Thread extends RetentionThread>(
   threads: ReadonlyArray<Thread>,
   beforeMs: number,
-): ReadonlyArray<Thread> {
+): { readonly trim: ReadonlyArray<Thread>; readonly remove: ReadonlyArray<Thread> } {
   const byId = new Map(threads.map((thread) => [thread.threadId, thread]));
+  const known = (threadId: string | null) => (threadId === null ? undefined : byId.get(threadId));
   const settledLongAgo = (thread: RetentionThread) =>
-    !thread.deleted &&
-    !thread.archived &&
-    !thread.pinned &&
-    !thread.snoozed &&
-    !thread.running &&
-    !thread.title.startsWith(STANDING_THREAD_TITLE_PREFIX) &&
-    thread.settledAt !== null &&
-    Date.parse(thread.settledAt) < beforeMs &&
+    isSettledIdle(thread) &&
+    Date.parse(thread.settledAt ?? "") < beforeMs &&
     // Auto-settle dates a settlement back to the thread's last activity, so a thread settled
     // today can carry a date from weeks ago. Settling changes the row.
     Date.parse(thread.updatedAt) < beforeMs;
   // The main thread and every parent on the way to it: a fork carries its source's main thread,
   // so a thread under a fork has the fork above it too. A deleted thread protects nothing.
-  const waitsForOneAbove = (thread: RetentionThread) => {
+  const ancestorsOf = (thread: RetentionThread) => {
     const above = new Set<string>();
     if (thread.rootThreadId !== null) above.add(thread.rootThreadId);
     let parentThreadId = thread.parentThreadId;
@@ -54,11 +68,15 @@ export function threadsPastRetention<Thread extends RetentionThread>(
       parentThreadId = byId.get(parentThreadId)?.parentThreadId ?? null;
     }
     above.delete(thread.threadId);
-    return [...above].some((threadId) => {
+    const ancestors: Array<RetentionThread> = [];
+    for (const threadId of above) {
       const ancestor = byId.get(threadId);
-      return ancestor !== undefined && !ancestor.deleted && !settledLongAgo(ancestor);
-    });
+      if (ancestor !== undefined) ancestors.push(ancestor);
+    }
+    return ancestors;
   };
+  const waitsForOneAbove = (thread: RetentionThread) =>
+    ancestorsOf(thread).some((ancestor) => !ancestor.deleted && !settledLongAgo(ancestor));
 
   const past = new Set<string>();
   for (const thread of threads) {
@@ -74,5 +92,57 @@ export function threadsPastRetention<Thread extends RetentionThread>(
       changed = past.delete(thread.forkSourceThreadId) || changed;
     }
   }
-  return threads.filter((thread) => past.has(thread.threadId));
+
+  const removable = new Set<string>();
+  for (const thread of threads) {
+    if (!thread.subagent || !isSettledIdle(thread)) continue;
+    const main = thread.rootThreadId === thread.threadId ? undefined : known(thread.rootThreadId);
+    const ancestors = ancestorsOf(thread);
+    const livingAncestors = ancestors.filter((ancestor) => !ancestor.deleted);
+    const livingAncestorStays = livingAncestors.some((ancestor) => !past.has(ancestor.threadId));
+    const orphaned =
+      !livingAncestorStays &&
+      (known(thread.parentThreadId)?.deleted === true ||
+        (main?.deleted === true && livingAncestors.length === 0));
+    // A main thread on another machine is unknown here; its subagent threads are only trimmed.
+    const expired =
+      !livingAncestorStays &&
+      past.has(thread.threadId) &&
+      main !== undefined &&
+      (main.deleted || past.has(main.threadId));
+    if (orphaned || expired) removable.add(thread.threadId);
+  }
+  // Deleting a thread takes its children along and breaks a living run fork's source, so one
+  // referenced by a thread that stays is trimmed instead.
+  for (let changed = true; changed;) {
+    changed = false;
+    for (const thread of threads) {
+      if (thread.deleted || removable.has(thread.threadId)) {
+        continue;
+      }
+      if (thread.parentThreadId !== null) {
+        changed = removable.delete(thread.parentThreadId) || changed;
+      }
+      if (thread.forkSourceThreadId !== null) {
+        changed = removable.delete(thread.forkSourceThreadId) || changed;
+      }
+    }
+  }
+  const nesting = (thread: RetentionThread) => {
+    let depth = 0;
+    let parent = known(thread.parentThreadId);
+    while (parent !== undefined && removable.has(parent.threadId) && depth < MAX_NESTING) {
+      depth += 1;
+      parent = known(parent.parentThreadId);
+    }
+    return depth;
+  };
+  return {
+    trim: threads.filter((thread) => past.has(thread.threadId) && !removable.has(thread.threadId)),
+    remove: threads
+      .filter((thread) => removable.has(thread.threadId))
+      .map((thread) => ({ thread, depth: nesting(thread) }))
+      .sort((left, right) => right.depth - left.depth)
+      .map(({ thread }) => thread),
+  };
 }
