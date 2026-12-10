@@ -59,7 +59,7 @@ export function planRetention<Thread extends RetentionThread>(
     Date.parse(thread.updatedAt) < beforeMs;
   // The main thread and every parent on the way to it: a fork carries its source's main thread,
   // so a thread under a fork has the fork above it too. A deleted thread protects nothing.
-  const waitsForOneAbove = (thread: RetentionThread) => {
+  const ancestorsOf = (thread: RetentionThread) => {
     const above = new Set<string>();
     if (thread.rootThreadId !== null) above.add(thread.rootThreadId);
     let parentThreadId = thread.parentThreadId;
@@ -68,11 +68,15 @@ export function planRetention<Thread extends RetentionThread>(
       parentThreadId = byId.get(parentThreadId)?.parentThreadId ?? null;
     }
     above.delete(thread.threadId);
-    return [...above].some((threadId) => {
+    const ancestors: Array<RetentionThread> = [];
+    for (const threadId of above) {
       const ancestor = byId.get(threadId);
-      return ancestor !== undefined && !ancestor.deleted && !settledLongAgo(ancestor);
-    });
+      if (ancestor !== undefined) ancestors.push(ancestor);
+    }
+    return ancestors;
   };
+  const waitsForOneAbove = (thread: RetentionThread) =>
+    ancestorsOf(thread).some((ancestor) => !ancestor.deleted && !settledLongAgo(ancestor));
 
   const past = new Set<string>();
   for (const thread of threads) {
@@ -93,20 +97,35 @@ export function planRetention<Thread extends RetentionThread>(
   for (const thread of threads) {
     if (!thread.subagent || !isSettledIdle(thread)) continue;
     const main = thread.rootThreadId === thread.threadId ? undefined : known(thread.rootThreadId);
-    const orphaned = main?.deleted === true || known(thread.parentThreadId)?.deleted === true;
+    const ancestors = ancestorsOf(thread);
+    const livingAncestors = ancestors.filter((ancestor) => !ancestor.deleted);
+    const livingAncestorStays = livingAncestors.some((ancestor) => !past.has(ancestor.threadId));
+    const orphaned =
+      !livingAncestorStays &&
+      (known(thread.parentThreadId)?.deleted === true ||
+        (main?.deleted === true && livingAncestors.length === 0));
     // A main thread on another machine is unknown here; its subagent threads are only trimmed.
-    const expired = past.has(thread.threadId) && main !== undefined && past.has(main.threadId);
+    const expired =
+      !livingAncestorStays &&
+      past.has(thread.threadId) &&
+      main !== undefined &&
+      (main.deleted || past.has(main.threadId));
     if (orphaned || expired) removable.add(thread.threadId);
   }
-  // Deleting a thread takes its children along, so one with a child that stays is trimmed
-  // instead; each round moves one step up a chain of nested subagents.
+  // Deleting a thread takes its children along and breaks a living run fork's source, so one
+  // referenced by a thread that stays is trimmed instead.
   for (let changed = true; changed;) {
     changed = false;
     for (const thread of threads) {
-      if (thread.deleted || thread.parentThreadId === null || removable.has(thread.threadId)) {
+      if (thread.deleted || removable.has(thread.threadId)) {
         continue;
       }
-      changed = removable.delete(thread.parentThreadId) || changed;
+      if (thread.parentThreadId !== null) {
+        changed = removable.delete(thread.parentThreadId) || changed;
+      }
+      if (thread.forkSourceThreadId !== null) {
+        changed = removable.delete(thread.forkSourceThreadId) || changed;
+      }
     }
   }
   const nesting = (thread: RetentionThread) => {

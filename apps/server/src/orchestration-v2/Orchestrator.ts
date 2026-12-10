@@ -17626,14 +17626,14 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             cascades: cascadeIds.length > 0,
             findThread,
             hasActiveRun: (threadId) =>
-              projectionStore.getThreadRecords(threadId, ["runs"]).pipe(
-                Effect.map(({ runs }) =>
-                  runs.some((run) =>
-                    ["preparing", "queued", "starting", "running", "waiting"].includes(run.status),
-                  ),
+              projectionStore
+                .getThreadRecords(threadId, ["runs"], {
+                  runStatuses: ["preparing", "queued", "starting", "running", "waiting"],
+                })
+                .pipe(
+                  Effect.map(({ runs }) => runs.length > 0),
+                  Effect.mapError((cause) => new OrchestratorProjectionError({ threadId, cause })),
                 ),
-                Effect.mapError((cause) => new OrchestratorProjectionError({ threadId, cause })),
-              ),
           });
           if (!asPlanned) return { events: [], effects: [] };
         }

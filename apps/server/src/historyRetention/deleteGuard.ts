@@ -38,6 +38,7 @@ export const subagentDeleteStillPlanned = Effect.fn("HistoryRetention.subagentDe
     const thread = yield* input.findThread(input.threadId);
     if (
       thread === null ||
+      thread.lineage.relationshipToParent !== "subagent" ||
       input.cascades ||
       thread.settledAt === null ||
       DateTime.toEpochMillis(thread.settledAt) !== DateTime.toEpochMillis(input.settledAt) ||

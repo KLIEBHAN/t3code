@@ -145,10 +145,54 @@ it("removes the subagent threads of long-settled and of deleted main threads, ch
         rootThreadId: "source",
         forkSourceThreadId: "source",
       }),
+      // A subagent of a living fork whose main thread was deleted waits for the fork's retention.
+      thread("recent-fork-of-deleted-main", {
+        ...recently,
+        parentThreadId: "deleted-main",
+        rootThreadId: "deleted-main",
+      }),
+      subagent("subagent-of-recent-fork", "recent-fork-of-deleted-main", {
+        rootThreadId: "deleted-main",
+        ...recently,
+      }),
+      thread("old-fork-of-deleted-main", {
+        parentThreadId: "deleted-main",
+        rootThreadId: "deleted-main",
+      }),
+      subagent("old-subagent-of-old-fork", "old-fork-of-deleted-main", {
+        rootThreadId: "deleted-main",
+      }),
+      subagent("recent-subagent-of-old-fork", "old-fork-of-deleted-main", {
+        rootThreadId: "deleted-main",
+        ...recently,
+      }),
+      // An orphaned subagent under a pinned main thread stays out of the remove plan.
+      thread("pinned-main", { pinned: true }),
+      subagent("deleted-child-of-pinned", "pinned-main", {
+        rootThreadId: "pinned-main",
+        deleted: true,
+      }),
+      subagent("orphan-under-pinned", "deleted-child-of-pinned", {
+        rootThreadId: "pinned-main",
+        ...recently,
+      }),
+      // An orphaned subagent still referenced by a living run fork is not removed.
+      subagent("forked-orphan", "deleted-main", { rootThreadId: "deleted-main" }),
+      thread("run-fork-of-orphan", {
+        settledAt: null,
+        forkSourceThreadId: "forked-orphan",
+      }),
     ]),
     {
-      trim: ["main", "child-with-side-chat", "side-chat", "remote", "subagent-of-source"],
-      remove: ["grandchild", "child", "orphan", "orphan-of-child"],
+      trim: [
+        "main",
+        "child-with-side-chat",
+        "side-chat",
+        "remote",
+        "subagent-of-source",
+        "old-fork-of-deleted-main",
+      ],
+      remove: ["grandchild", "child", "orphan", "orphan-of-child", "old-subagent-of-old-fork"],
     },
   );
 });

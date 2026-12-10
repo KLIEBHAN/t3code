@@ -330,6 +330,7 @@ const make = Effect.gen(function* () {
       );
       for (const thread of remove) {
         if (summary.deletedThreads === MAX_DELETIONS_PER_PASS) break;
+        if ((yield* settledBefore(passStartedAt)) === null) break;
         const removed = yield* removeThread(thread, passStartedAt).pipe(
           // One thread that cannot be deleted must not keep the rest.
           Effect.catchCause((cause) =>

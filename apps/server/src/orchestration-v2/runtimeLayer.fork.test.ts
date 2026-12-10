@@ -352,6 +352,15 @@ it.layer(layerTest)("OrchestrationV2 settleAfterRun cancellation (fork)", (it) =
           threadCreated("under-open-main", under("open-main")),
           threadCreated("deleted-main", { deletedAt: now }),
           threadCreated("orphan", under("deleted-main")),
+          threadCreated("pinned-fork", {
+            lineage: {
+              parentThreadId: ThreadId.make("runtime-delete-settled-deleted-main"),
+              rootThreadId: ThreadId.make("runtime-delete-settled-deleted-main"),
+              relationshipToParent: null,
+            },
+            pinnedAt: now,
+          }),
+          threadCreated("under-pinned-fork", under("pinned-fork", "deleted-main")),
         ],
       });
 
@@ -369,6 +378,7 @@ it.layer(layerTest)("OrchestrationV2 settleAfterRun cancellation (fork)", (it) =
       assert.deepEqual(
         yield* Effect.forEach(
           [
+            "main",
             "idle",
             "resettled",
             "continued",
@@ -378,11 +388,14 @@ it.layer(layerTest)("OrchestrationV2 settleAfterRun cancellation (fork)", (it) =
             "child",
             "under-pinned-main",
             "under-open-main",
+            "under-pinned-fork",
             "orphan",
           ],
           (name) => deletedAfterDelete(name).pipe(Effect.map((deleted) => [name, deleted])),
         ),
         [
+          // onlyIfSettledAt never deletes a non-subagent main thread.
+          ["main", false],
           ["idle", true],
           ["resettled", false],
           ["continued", false],
@@ -395,6 +408,8 @@ it.layer(layerTest)("OrchestrationV2 settleAfterRun cancellation (fork)", (it) =
           // The thread above it no longer qualifies, however the thread itself looks.
           ["under-pinned-main", false],
           ["under-open-main", false],
+          // A pinned living fork still protects its subagent even after the main thread was deleted.
+          ["under-pinned-fork", false],
           // A deleted thread above it protects nothing.
           ["orphan", true],
         ],
