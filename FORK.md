@@ -1,6 +1,6 @@
 # Fork: Pi prompt suggestions
 
-This fork of [pingdotgg/t3code](https://github.com/pingdotgg/t3code) extends **Suggest next prompt** (Settings > Labs): it works for Pi threads as well as Claude and Codex threads, and a suggestion can be accepted in parts while typing. Branch `pi-prompt-suggestions` follows the upstream nightly tags. It builds a macOS app, **T3 Code (Fork)**, that takes the official app's place on a Mac and uses the same data.
+This fork of [pingdotgg/t3code](https://github.com/pingdotgg/t3code) extends **Suggest next prompt** (Settings > Threads, on by default; the fork's own options stay under Settings > Labs): it works for Pi threads as well as Claude and Codex threads, and a suggestion can be accepted in parts while typing. Branch `pi-prompt-suggestions` follows the upstream nightly tags. It builds a macOS app, **T3 Code (Fork)**, that takes the official app's place on a Mac and uses the same data.
 
 ## Patches
 
@@ -56,7 +56,7 @@ Every build is signed with the Apple Development certificate named in `scripts/f
 1. Check that the fork app is at least as new as the official app (**Settings > About** in each, or `CFBundleShortVersionString` in each bundle's `Info.plist`). An older server must not open a database a newer one has migrated; `scripts/fork/update.sh` brings the fork app up to the newest nightly.
 2. Quit the official app. Running threads stop; with **Continue threads after restarts** on, supported ones resume in the fork app.
 3. Open **T3 Code (Fork)**. The first time, macOS asks whether it may use `t3code Safe Storage`: enter the login password and choose **Always Allow**. That entry holds the key for the saved secrets and connections.
-4. Turn on **Settings > Labs > Suggest next prompt** and add `--prompt-autocomplete-next-prompt` to **Settings > Providers > Pi > Launch arguments**.
+4. Check that **Settings > Threads > Suggest next prompt** is on (upstream's default) and add `--prompt-autocomplete-next-prompt` to **Settings > Providers > Pi > Launch arguments**.
 
 The flag needs `@kliebhan/pi-prompt-autocomplete` 0.4.0 or later, draft completion 0.5.0, alternatives 0.6.0. Install it once with `pi install npm:@kliebhan/pi-prompt-autocomplete`; once installed in `~/.pi/agent/npm`, `scripts/fork/update.sh` checks npm and upgrades it automatically whenever a newer version is published (skipped on `--install-only`, offline, or if a newer local build is installed). To upgrade by hand past a recorded `^0.x` range, run `npm --prefix ~/.pi/agent/npm install --prefer-online @kliebhan/pi-prompt-autocomplete@latest`. Each suggestion is one extra model request; `--prompt-autocomplete-model <provider/model>` in the same launch arguments picks a fast model for it, and `--prompt-autocomplete-thinking <off|minimal|low|medium|high>` (0.8.0, default `off`) its thinking. Before 0.8.0 a model that always thinks, such as `cpa/cpa-worker-plus`, used up the answer's tokens and mostly returned nothing.
 
