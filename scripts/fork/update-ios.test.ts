@@ -1370,7 +1370,7 @@ if [ "\${1:-}" = "run" ] && [ "\${2:-}" = "i18n:check" ]; then
     print $fh "ready\\n";
     close $fh;
   ' "${barrierFifo}"
-elif [ "\${1:-}" = "run" ] && [ "\${2:-}" = "--filter" ]; then
+elif [ "\${1:-}" = "exec" ] && [ "\${2:-}" = "--fail-if-no-match" ]; then
   perl -e '
     $SIG{ALRM} = sub { die "FIFO_READ_TIMEOUT\\n" };
     alarm(5);

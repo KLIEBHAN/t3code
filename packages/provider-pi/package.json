@@ -25,6 +25,7 @@
     }
   },
   "scripts": {
+    "typecheck": "vp exec --fail-if-no-match --parallel --filter @t3tools/provider-pi --filter @t3tools/desktop --filter @t3tools/web --filter @t3tools/mobile --filter t3 -- effect-tsgo tsrs --noEmit",
     "test": "vp test run --config ../../vite.config.ts --dir ."
   },
   "dependencies": {
