@@ -23,6 +23,7 @@ import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderS
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import type * as ProviderContinuationRequests from "@t3tools/provider-core/server/ProviderContinuationRequests";
 import * as ProviderHost from "@t3tools/provider-core/server/ProviderHost";
+import { PROMPT_SUGGESTION_INSTRUCTION } from "@t3tools/provider-core/server/promptSuggestion";
 import { handoffBudget } from "@t3tools/provider-core/server/handoffBudget";
 import * as AdapterHarness from "@t3tools/provider-testing/adapterHarness";
 import { AgentScope } from "@t3tools/shared/AgentScope";
@@ -49,7 +50,7 @@ import * as TestClock from "effect/testing/TestClock";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
 import { turnItemOutputText } from "../../../client-runtime/src/work-log/itemDetail.ts";
-import { PI_PROVIDER } from "./adapter.ts";
+import { makePiAdapterV2, PI_PROVIDER } from "./adapter.ts";
 import {
   FAKE_SESSION_FILE,
   type FakePi,
@@ -170,8 +171,8 @@ interface OpenPiOptions {
   readonly runtimePolicy?: Partial<ProviderAdapter.ProviderAdapterV2RuntimePolicy>;
   readonly withOffers?: boolean;
   readonly initialNativeThreadId?: string;
-  readonly promptSuggestions?: Effect.Effect<boolean>;
   readonly backgroundCompaction?: Effect.Effect<boolean>;
+  readonly promptSuggestions?: Effect.Effect<boolean>;
   readonly setup?: (fake: FakePi) => void;
 }
 
@@ -192,8 +193,10 @@ const openPiSession = Effect.fn("PiTest.openSession")(function* (options: OpenPi
     providerSessionId: SESSION_ID,
     modelSelection: options.modelSelection ?? sel(options.model ?? "default"),
     runtimePolicy: { ...BASE_POLICY, ...options.runtimePolicy },
-    promptSuggestions: options.promptSuggestions ?? Effect.succeed(false),
     backgroundCompaction: options.backgroundCompaction ?? Effect.succeed(false),
+    ...(options.promptSuggestions === undefined
+      ? {}
+      : { promptSuggestions: options.promptSuggestions }),
     ...(options.initialNativeThreadId === undefined
       ? {}
       : { initialNativeThreadId: options.initialNativeThreadId }),
@@ -359,10 +362,30 @@ describe("PiAdapterV2", () => {
   piTest(
     "offers extension editor text after a completed turn as the next prompt",
     Effect.gen(function* () {
+      const fake = yield* makeFakePi();
+      const adapter = yield* makePiAdapterV2({
+        instanceId: PI_INSTANCE_ID,
+        settings: {
+          enabled: true,
+          binaryPath: "pi",
+          launchArgs: "--prompt-autocomplete-next-prompt",
+          customModels: [],
+        },
+        environment: {},
+      }).pipe(Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, fake.spawner));
       let suggestionsEnabled = true;
-      const { fake, harness, thread } = yield* openPi({
-        promptSuggestions: Effect.sync(() => suggestionsEnabled),
+      let suggestionChecks = 0;
+      const harness = yield* AdapterHarness.open(adapter, {
+        threadId: THREAD_ID,
+        providerSessionId: SESSION_ID,
+        modelSelection: sel("default"),
+        runtimePolicy: BASE_POLICY,
+        promptSuggestions: Effect.sync(() => {
+          suggestionChecks++;
+          return suggestionsEnabled;
+        }),
       });
+      const thread = yield* harness.ensureThread();
       const editorText = (text: string) =>
         fake.emit({ type: "extension_ui_request", id: text, method: "set_editor_text", text });
       const first = yield* beginTurn(thread, fake);
@@ -376,6 +399,8 @@ describe("PiAdapterV2", () => {
         runId: first.runId,
         text: "Run the tests",
       });
+      // Only the extension checked the setting; no parallel session-copy sampler ran.
+      assert.equal(suggestionChecks, 1);
       // Text while the next turn runs belongs to no completed run.
       const second = yield* beginTurn(thread, fake, "Hello again");
       yield* editorText("During the turn");
@@ -3169,6 +3194,71 @@ describe("PiAdapterV2", () => {
 
       yield* fake.emit(pi.settled());
       assert.equal((yield* turn.awaitTerminal()).status, "completed");
+    }),
+  );
+
+  piTest(
+    "predicts the next prompt in a guarded copy of the session after a completed turn",
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const dir = yield* fs.makeTempDirectoryScoped();
+      const sessionFile = `${dir}/live.jsonl`;
+      const live = [
+        JSON.stringify({ type: "session", version: 3, id: "s", cwd: dir }),
+        JSON.stringify(sessionMessage("u1", null, "user", 1)),
+        "",
+      ].join("\n");
+      yield* fs.writeFileString(sessionFile, live);
+      const fake = yield* makeFakePi({ initialSessionFile: sessionFile });
+      const forkFake = yield* makeFakePi({
+        onPrompt: (_record, emit) =>
+          Effect.forEach(
+            [pi.assistantEnd("  add tests for subtract\n"), pi.settled()],
+            (event) => emit(event),
+            { discard: true },
+          ),
+      });
+      const { harness, thread } = yield* openPi({
+        fake,
+        forkFake,
+        model: "openai/model-a",
+        promptSuggestions: Effect.succeed(true),
+      });
+      const turn = yield* thread.startTurn("Add a subtract function.");
+      yield* fake.takeRequest("prompt");
+      yield* fake.emitTurnEnd();
+      assert.equal((yield* turn.awaitTerminal()).status, "completed");
+      assert.deepEqual(yield* harness.awaitEventOf("prompt_suggestion.updated"), {
+        type: "prompt_suggestion.updated",
+        driver: PI_PROVIDER,
+        threadId: THREAD_ID,
+        runId: turn.runId,
+        text: "add tests for subtract",
+      });
+      const copyArgs = forkFake.lastSpawn().args;
+      // Launched like the live Pi so the request can hit its cache; the guard blocks every tool.
+      assert.isFalse(copyArgs.includes("--no-tools") || copyArgs.includes("--no-extensions"));
+      const extensions = copyArgs.flatMap((arg, i) =>
+        copyArgs[i - 1] === "--extension" ? [arg] : [],
+      );
+      assert.lengthOf(extensions, 2);
+      // OpenAI keys its cache on the session id, so the copy's requests carry the live one.
+      assert.equal(
+        forkFake.lastSpawn().env["T3_PI_CACHE_SESSION_ID"],
+        "00000000-0000-4000-8000-000000000002",
+      );
+      assert.isTrue(extensions.some((arg) => arg.endsWith("suggestion-guard.ts")));
+      assert.notEqual(copyArgs[copyArgs.indexOf("--fork") + 1], sessionFile);
+      const copyRequests = forkFake.allRequests();
+      assert.isTrue(
+        copyRequests.some((r) => r["type"] === "set_model" && r["provider"] === "openai"),
+      );
+      assert.isTrue(
+        copyRequests.some(
+          (r) => r["type"] === "prompt" && r["message"] === PROMPT_SUGGESTION_INSTRUCTION,
+        ),
+      );
+      assert.equal(yield* fs.readFileString(sessionFile), live);
     }),
   );
 
