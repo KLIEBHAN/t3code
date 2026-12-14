@@ -1035,15 +1035,17 @@ export const makeWithSource = Effect.fn("PullRequestWatchReactor.makeWithSource"
       }
     });
     // A watch's first read is its baseline, so it reads now: CI that finishes before the next
-    // sweep would otherwise be taken as old news and never wake the thread.
+    // sweep would otherwise be taken as old news and never wake the thread. A push or rerun
+    // clears a watch's checks answer, and its queued wakes wait for the read that sets it again.
     yield* forkParked(
       Stream.runForEach(engine.streamDomainEvents, (event) => {
         if (event.type !== "thread.pull-request-synced") return Effect.void;
         const unread = visibleThreadPullRequests(event.payload.pullRequests ?? []).flatMap((link) =>
           link.watch === undefined ||
-          // Fork: watches pre-seeded by watch_pull_request already took a fresh baseline.
-          link.watch.awaitingBaseline === undefined ||
-          lives.has(lifeKeyOf(event.threadId, link, link.watch))
+          // Fork: a pre-seeded watch needs no first read, but a push or rerun still clears its answer.
+          (link.watch.checksPending !== undefined &&
+            (link.watch.awaitingBaseline === undefined ||
+              lives.has(lifeKeyOf(event.threadId, link, link.watch))))
             ? []
             : [threadPullRequestKeyOf(link)],
         );
