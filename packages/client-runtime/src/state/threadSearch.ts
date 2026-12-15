@@ -359,13 +359,9 @@ const subjectCache = new WeakMap<
   }
 >();
 
-function buildThreadSearchSubject(
-  thread: ThreadSearchShell,
-  projectTitle: string | null | undefined,
-  environmentLabel: string | null | undefined,
-): ThreadSearchSubject {
+/** A thread search subject's recency alone, for callers that rank without searching. */
+export function threadSearchRecency(thread: ThreadSearchShell) {
   const activityAt = getThreadSortTimestamp(thread, "updated_at");
-  const userAuthoredAt = toSortableTimestamp(thread.latestUserAuthoredMessageAt ?? undefined);
   const localOpenedAt = localThreadOpens.get(`${thread.environmentId}:${thread.id}`) ?? 0;
   // This client's own latest open counts too: the server merged it, or has
   // no record yet (an older server ignores opens).
@@ -381,6 +377,15 @@ function buildThreadSearchSubject(
           openedAt: localOpenedAt,
         }
       : (thread.opens ?? null);
+  return { activityAt: Number.isFinite(activityAt) ? activityAt : null, opens };
+}
+
+function buildThreadSearchSubject(
+  thread: ThreadSearchShell,
+  projectTitle: string | null | undefined,
+  environmentLabel: string | null | undefined,
+): ThreadSearchSubject {
+  const { activityAt, opens } = threadSearchRecency(thread);
   const untouchedAutomated =
     thread.latestUserMessageAt !== null &&
     thread.latestUserAuthoredMessageAt === null &&
@@ -393,8 +398,8 @@ function buildThreadSearchSubject(
     environmentLabel: environmentLabel ?? null,
     pullRequests: threadSearchPullRequests(thread),
     ...(thread.issues?.length ? { issues: thread.issues } : {}),
-    activityAt: Number.isFinite(activityAt) ? activityAt : null,
-    userAuthoredAt,
+    activityAt,
+    userAuthoredAt: toSortableTimestamp(thread.latestUserAuthoredMessageAt ?? undefined),
     opens,
     ...(untouchedAutomated ? { untouchedAutomated: true } : {}),
     ...(thread.settledOverride === "settled" ? { settled: true } : {}),
