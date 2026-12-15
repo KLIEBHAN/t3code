@@ -264,6 +264,7 @@ describe("runQuickReplySend", () => {
       flushNativeInput: async () => {
         expect(inFlight.has("env-1:thread-1")).toBe(true);
         events.push("flush");
+        return true;
       },
       canStillSendEmptyDraft: () => {
         events.push("recheck");
@@ -281,6 +282,21 @@ describe("runQuickReplySend", () => {
     expect(events).toEqual(["flush", "recheck", "apply:Ship it now.", "dispatch-skip-flush"]);
   });
 
+  it("leaves the draft untouched and releases the lock when native input cannot be flushed", async () => {
+    const inFlight = new Set<string>();
+    const sent = await runQuickReplySend({
+      prompt: "Ship it now.",
+      threadKey: "env-1:thread-1",
+      inFlightThreadIds: inFlight,
+      flushNativeInput: async () => false,
+      canStillSendEmptyDraft: () => true,
+      applyPrompt: () => expect.fail("replaced the draft"),
+      dispatchWithoutFlush: async () => expect.fail("dispatched an unflushed draft"),
+    });
+    expect(sent).toBe(false);
+    expect(inFlight.size).toBe(0);
+  });
+
   it("aborts and releases the lock if native flush delivers uncommitted typed text or fails", async () => {
     const inFlight = new Set<string>();
     let liveDraft = "";
@@ -293,6 +309,7 @@ describe("runQuickReplySend", () => {
       inFlightThreadIds: inFlight,
       flushNativeInput: async () => {
         liveDraft = "Wait, hold on";
+        return true;
       },
       canStillSendEmptyDraft: () => liveDraft.trim().length === 0,
       applyPrompt: () => {

@@ -418,7 +418,7 @@ export async function runQuickReplySend(input: {
   readonly prompt: string;
   readonly threadKey: string;
   readonly inFlightThreadIds: Set<string>;
-  readonly flushNativeInput: () => Promise<void>;
+  readonly flushNativeInput: () => Promise<boolean>;
   readonly canStillSendEmptyDraft: () => boolean;
   readonly applyPrompt: (prompt: string) => void;
   readonly dispatchWithoutFlush: () => Promise<void>;
@@ -428,18 +428,13 @@ export async function runQuickReplySend(input: {
   }
   input.inFlightThreadIds.add(input.threadKey);
   try {
-    await input.flushNativeInput();
-  } catch {
+    const flushed = await input.flushNativeInput().catch(() => false);
+    if (!flushed || !input.canStillSendEmptyDraft()) return false;
+    input.applyPrompt(input.prompt);
+  } finally {
+    // Release synchronously before dispatchWithoutFlush re-acquires the same lock with skipFlush.
     input.inFlightThreadIds.delete(input.threadKey);
-    return false;
   }
-  if (!input.canStillSendEmptyDraft()) {
-    input.inFlightThreadIds.delete(input.threadKey);
-    return false;
-  }
-  input.applyPrompt(input.prompt);
-  // Release synchronously before dispatchWithoutFlush re-acquires the same lock with skipFlush.
-  input.inFlightThreadIds.delete(input.threadKey);
   await input.dispatchWithoutFlush();
   return true;
 }

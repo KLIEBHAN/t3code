@@ -8,6 +8,7 @@ import type {
 } from "@t3tools/contracts";
 import { useLayoutEffect, useRef, type ReactNode, type RefObject } from "react";
 
+import type { ComposerEditorHandle } from "../../components/ComposerEditor";
 import { scopedThreadKey } from "../../lib/scopedEntities";
 import {
   getComposerDraftSnapshot,
@@ -47,14 +48,9 @@ export interface ForkThreadComposerSuggestionsInput {
   readonly sendBlockedReason: string | null;
   readonly pendingNativeImageCount: number;
   readonly pendingPastedTextAttachmentCount: number;
-  readonly pendingNativeImagePasteCountRef: RefObject<number>;
-  readonly pendingPastedTextAttachmentCountRef: RefObject<number>;
+  readonly canApplyQuickReply: () => boolean;
   readonly inFlightThreadIdsRef: RefObject<Set<string>>;
-  readonly inputRef: RefObject<{
-    readonly focus: () => void;
-    readonly blur: () => void;
-    readonly flushPendingInput: () => Promise<void>;
-  } | null>;
+  readonly inputRef: RefObject<ComposerEditorHandle | null>;
   readonly usesLargeControls: boolean;
   readonly onChangeDraftMessage: (text: string) => void;
   readonly onSelectionChange: (selection: { readonly start: number; readonly end: number }) => void;
@@ -167,9 +163,7 @@ export function useForkThreadComposerSuggestions(
       prompt,
       threadKey,
       inFlightThreadIds: input.inFlightThreadIdsRef.current,
-      flushNativeInput: async () => {
-        await input.inputRef.current?.flushPendingInput();
-      },
+      flushNativeInput: () => input.inputRef.current?.flushPendingInput() ?? Promise.resolve(false),
       canStillSendEmptyDraft: () => {
         const latest = latestQuickReplySendGuardRef.current;
         const currentDraft = getComposerDraftSnapshot(startedDraftKey);
@@ -180,8 +174,7 @@ export function useForkThreadComposerSuggestions(
           latest.canSendQuickReply &&
           !latest.isSubmissionLocked &&
           latest.sendBlockedReason === null &&
-          input.pendingPastedTextAttachmentCountRef.current === 0 &&
-          input.pendingNativeImagePasteCountRef.current === 0 &&
+          input.canApplyQuickReply() &&
           currentDraft.text.trim().length === 0 &&
           currentDraft.attachments.length === 0
         );
