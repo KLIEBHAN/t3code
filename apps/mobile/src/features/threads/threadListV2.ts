@@ -23,14 +23,7 @@ type LayoutInput = Parameters<typeof buildThreadListItems>[0];
 export function recentThreadListLayout(
   input: Pick<
     LayoutInput,
-    | "threads"
-    | "environmentId"
-    | "searchQuery"
-    | "now"
-    | "selectedThreadKey"
-    | "settlementEnvironmentIds"
-    | "snoozeEnvironmentIds"
-    | "queuedThreadKeys"
+    "threads" | "environmentId" | "searchQuery" | "now" | "selectedThreadKey" | "queuedThreadKeys"
   > & {
     readonly projectRefs?: LayoutInput["projectRefs"];
     readonly searchActive: boolean;
@@ -45,8 +38,6 @@ export function recentThreadListLayout(
     scopedProjectKeys: input.projectRefs
       ? new Set(input.projectRefs.map((ref) => `${ref.environmentId}:${ref.projectId}`))
       : null,
-    settlementEnvironmentIds: input.settlementEnvironmentIds,
-    snoozeEnvironmentIds: input.snoozeEnvironmentIds,
     queuedThreadKeys: input.queuedThreadKeys,
     now: input.now,
   });

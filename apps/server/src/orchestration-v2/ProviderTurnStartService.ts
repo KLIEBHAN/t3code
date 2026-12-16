@@ -47,7 +47,7 @@ import * as ServerConfig from "../config.ts";
 import {
   CLAUDE_PROVIDER,
   CLAUDE_QUERY_ENDED_BEFORE_TURN_DETAIL,
-} from "./Adapters/ClaudeAdapter.ts";
+} from "./Adapters/ClaudeAdapterSupport.ts";
 import { withTurnStartLease, withTurnStartReservation } from "../workspace/workspaceLease.ts";
 import * as GitWorkflowService from "../git/GitWorkflowService.ts";
 import type * as ProjectService from "../project/ProjectService.ts";
@@ -1871,6 +1871,15 @@ export const layer: Layer.Layer<
                 { subagentRunIds: stoppedRunIds },
               )).subagents,
             });
+      // Fork: tell the next prompted turn across providers, once per Stop, without truncating the list.
+      const stoppedPullRequestWatches = pendingStoppedWatches({
+        pullRequests: projection.thread.pullRequests ?? [],
+        run,
+        runs: projection.runs,
+        providerTurns: projection.providerTurns,
+        attempts: projection.attempts,
+        compactionMessageIds,
+      });
       const turnContext = [
         !compactionMessageIds().has(run.userMessageId) &&
         previousTurnInterruptedOnFailure({ run, runs: projection.runs, providerTurns })
@@ -1880,17 +1889,7 @@ export const layer: Layer.Layer<
           ? ""
           : restartCancelledBackgroundWorkNote(restartCancelledWork),
         stoppedTasks.length === 0 ? "" : stoppedDelegatedTasksNote(stoppedTasks),
-        // Fork: watches the user's Stop ended, told once.
-        stoppedWatchNote(
-          pendingStoppedWatches({
-            pullRequests: projection.thread.pullRequests ?? [],
-            run,
-            runs: projection.runs,
-            attempts: projection.attempts,
-            providerTurns: projection.providerTurns,
-            compactionMessageIds,
-          }),
-        ),
+        stoppedWatchNote(stoppedPullRequestWatches),
         scheduledContext,
       ]
         .filter((part) => part !== "")
@@ -2508,17 +2507,12 @@ export const layer: Layer.Layer<
         );
         const readRejectedHistory = Effect.gen(function* () {
           if (session.driver !== "codex") return false;
-          const acceptedAttemptIds = new Set(
-            projection.providerTurns
-              .filter(isDeliveredProviderTurn)
-              .map((turn) => turn.runAttemptId),
-          );
           const previous = projection.runs.findLast(
             (source) =>
               source.providerThreadId === providerThread.id &&
               source.ordinal < run.ordinal &&
               source.activeAttemptId !== null &&
-              acceptedAttemptIds.has(source.activeAttemptId),
+              deliveredAttemptIds.has(source.activeAttemptId),
           );
           if (
             previous === undefined ||
@@ -2545,14 +2539,16 @@ export const layer: Layer.Layer<
           )
             return false;
           // The native resume RPC can succeed while persisted input still rejects every turn.
-          return (yield* projectionStore.getTurnStartHistory(input.threadId, [previous.id])).some(
+          return (yield* projectionStore.getNodeErrorItems(
+            input.threadId,
+            previous.id,
+            previous.rootNodeId,
+          )).some(
             (item) =>
-              item.type === "error" &&
-              item.nodeId === previous.rootNodeId &&
-              (item.failure.code === "invalid_encrypted_content" ||
-                classifyCodexManagedError(item.failure.message)?.code ===
-                  "invalid_encrypted_content" ||
-                isCodexRejectedAudioInput(item.failure)),
+              item.failure.code === "invalid_encrypted_content" ||
+              classifyCodexManagedError(item.failure.message)?.code ===
+                "invalid_encrypted_content" ||
+              isCodexRejectedAudioInput(item.failure),
           );
         });
         const rejectedHistory = yield* readRejectedHistory;
