@@ -8,6 +8,8 @@ import {
   isValidDesktopReadinessProof,
 } from "@t3tools/shared/desktopReadinessProof";
 import * as HostProcess from "@t3tools/shared/HostProcess";
+// oxlint-disable-next-line unicorn/require-module-specifiers -- Fork: load mdast's inlineMath augmentation for markdownLinks without importing the parser at runtime.
+import type {} from "@t3tools/shared/markdownMath";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as SecureRandom from "effect/crypto/SecureRandom";

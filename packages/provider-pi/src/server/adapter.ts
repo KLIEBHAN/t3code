@@ -6,6 +6,8 @@ import { getModelSelectionStringOptionValue } from "@t3tools/shared/model";
 import { commandDescription } from "@t3tools/shared/toolActivity";
 import { readToolOutputImage } from "@t3tools/shared/toolOutput";
 import { viewedImagePreviewPath } from "@t3tools/shared/mediaPreview";
+// oxlint-disable-next-line unicorn/require-module-specifiers -- Fork: load mdast's inlineMath augmentation for markdownLinks without importing the parser at runtime.
+import type {} from "@t3tools/shared/markdownMath";
 import * as Predicate from "effect/Predicate";
 import {
   isDelegatedAppThread,

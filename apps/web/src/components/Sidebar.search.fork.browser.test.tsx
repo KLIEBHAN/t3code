@@ -77,4 +77,19 @@ it("shows recent threads on empty search focus and opens the clicked thread", as
 
   await userEvent.fill(search, "search-");
   await expect.element(results.getByRole("option")).toHaveLength(3);
+
+  // Clearing the query puts it ahead of the threads in the same keyboard order.
+  await userEvent.keyboard("{Escape}");
+  const history = screen.getByRole("listbox", { name: "Recent searches" });
+  await expect.element(history.getByRole("option")).toHaveLength(1);
+  await expect.element(recentList.getByRole("option")).toHaveLength(2);
+  await userEvent.keyboard("{ArrowDown}{ArrowDown}");
+  const firstThread = recentList.getByRole("option").nth(0);
+  await expect.element(search).toHaveAttribute("aria-activedescendant", firstThread.element().id);
+  await userEvent.keyboard("{Enter}");
+  await vi.waitFor(() => {
+    expect(router.state.location.pathname).toBe(`/${ENVIRONMENT_ID}/${active.id}`);
+  });
+  await expect.element(recentList).not.toBeInTheDocument();
+  await expect.element(history).not.toBeInTheDocument();
 });
