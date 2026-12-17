@@ -236,6 +236,7 @@ describe("pull request watch race fixes", () => {
         };
 
         const pullRequestLayer = Layer.mock(PullRequestService.PullRequestService)({
+          withSharedProjectReads: (effect) => effect,
           addressedProject: () => Effect.succeed(forgejoProject),
           invalidate: () => Effect.void,
           watchFingerprint: () => Effect.succeed(null),
@@ -341,6 +342,7 @@ describe("pull request watch race fixes", () => {
         let comments: ReadonlyArray<PullRequestComment> = [];
 
         const pullRequestLayer = Layer.mock(PullRequestService.PullRequestService)({
+          withSharedProjectReads: (effect) => effect,
           addressedProject: () => Effect.succeed(forgejoProject),
           invalidate: () => Effect.void,
           watchFingerprint: () => Effect.succeed(null),
@@ -502,6 +504,7 @@ describe("pull request watch race fixes", () => {
         let comments: ReadonlyArray<PullRequestComment> = [];
 
         const pullRequestLayer = Layer.mock(PullRequestService.PullRequestService)({
+          withSharedProjectReads: (effect) => effect,
           invalidate: () => Effect.void,
           watchFingerprint: () => Effect.succeed(null),
           detail: () => Effect.sync(() => makeDetail({ headSha, checks })),
