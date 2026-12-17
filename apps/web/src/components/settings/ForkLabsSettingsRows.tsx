@@ -233,7 +233,7 @@ function AntigravitySessionFilesRow() {
       id="antigravity-session-files"
       title="Delete Antigravity session files with deleted threads"
       settingKeys={["antigravitySessionFilesOnDelete"]}
-      description="Frees disk space: a day after a thread is deleted, the server removes the session Antigravity kept for it, for good. Sessions of other threads stay."
+      description="Frees disk space: a day after a thread is deleted, its Antigravity session is removed for good. The session's database stays while the usage history counts it. Other sessions stay."
       control={
         <ScopedSwitch
           settingKeys={["antigravitySessionFilesOnDelete"]}

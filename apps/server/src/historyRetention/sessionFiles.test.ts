@@ -19,10 +19,16 @@ const ago = (duration: Parameters<typeof DateTime.subtract>[1]) => DateTime.subt
 const seconds = (time: DateTime.Utc) => DateTime.toEpochMillis(time) / 1000;
 const session = (digit: number) => `${String(digit).repeat(8)}-1111-4111-8111-111111111111`;
 
-const layerTest = (antigravitySessionFilesOnDelete: boolean) =>
+const layerTest = (
+  antigravitySessionFilesOnDelete: boolean,
+  usageHistoryRetentionDays: number | "unlimited" = 92,
+) =>
   Layer.mergeAll(
     SqlitePersistence.layerMemory,
-    Settings.ServerSettingsService.layerTest({ antigravitySessionFilesOnDelete }),
+    Settings.ServerSettingsService.layerTest({
+      antigravitySessionFilesOnDelete,
+      usageHistoryRetentionDays,
+    }),
     ServerConfig.layerTest(process.cwd(), { prefix: "session-files-" }).pipe(
       Layer.provideMerge(NodeServices.layer),
     ),
@@ -72,8 +78,11 @@ const writeSessions = (threadId: string, current: string, ...earlier: ReadonlyAr
     }
   });
 
-/** One profile with the files Antigravity keeps for each session, last written three days ago. */
-const writeProfile = Effect.fnUntraced(function* (sessionIds: ReadonlyArray<string>) {
+/** One profile with the files Antigravity keeps for each session, last written at `writtenAt`. */
+const writeProfile = Effect.fnUntraced(function* (
+  sessionIds: ReadonlyArray<string>,
+  writtenAt = ago({ days: 100 }),
+) {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const { stateDir } = yield* ServerConfig.ServerConfig;
@@ -84,7 +93,7 @@ const writeProfile = Effect.fnUntraced(function* (sessionIds: ReadonlyArray<stri
     path.join(acp, "annotations", `${sessionId}.pbtxt`),
     path.join(acp, "brain", sessionId, ".system_generated", "logs", "transcript.jsonl"),
   ];
-  const written = seconds(ago({ days: 3 }));
+  const written = seconds(writtenAt);
   for (const file of sessionIds.flatMap(filesOf)) {
     yield* fs.makeDirectory(path.dirname(file), { recursive: true });
     yield* fs.writeFileString(file, "0123456789");
@@ -152,11 +161,12 @@ it.effect("removes the session files of deleted threads and nothing else", () =>
       1, 2, 3, 4, 5, 6, 7, 8, 9,
     ].map(session) as [string, string, string, string, string, string, string, string, string];
     const linked = session(0);
+    const counted = "aaaaaaaa-1111-4111-8111-111111111111";
     yield* writeThread("gone", DELETED_THREAD_TITLE, ago({ days: 3 }));
     yield* writeThread("renamed", DELETED_THREAD_TITLE, ago({ days: 3 }));
     yield* writeThread("worker", DELETED_THREAD_TITLE, ago({ days: 3 }));
     yield* writeThread("living", "Fix the build", null);
-    yield* writeSessions("gone", current, earlier, shared, recent, mailbox, linked);
+    yield* writeSessions("gone", current, earlier, shared, recent, mailbox, linked, counted);
     yield* writeSessions("renamed", renamed);
     yield* writeSessions("worker", worker);
     yield* writeSessions("living", living, shared);
@@ -180,6 +190,8 @@ it.effect("removes the session files of deleted threads and nothing else", () =>
     `;
     const kept = [living, shared, recent, mailbox, renamed, worker, unreferenced];
     const profile = yield* writeProfile([current, earlier, ...kept]);
+    // Last written three days ago: the usage views still count what its database holds.
+    yield* writeProfile([counted], ago({ days: 3 }));
     // The agent wrote to this session an hour ago.
     yield* fs.utimes(
       path.join(profile.acp, "conversations", `${recent}.db-wal`),
@@ -214,15 +226,20 @@ it.effect("removes the session files of deleted threads and nothing else", () =>
     const summary = yield* pass;
 
     assert.deepEqual(summary, {
-      // Two whole sessions and the empty brain folder of the linked one.
-      sessions: 3,
-      // Four files of ten bytes for each whole session.
-      bytes: 80,
+      // Two whole sessions, the empty brain folder of the linked one, and all of the counted
+      // one but its database.
+      sessions: 4,
+      // Four files of ten bytes for each whole session, two for the counted one.
+      bytes: 100,
+      usageSessions: 1,
       recentSessions: 2,
       failedSessions: 0,
       unreferencedSessions: 1,
     });
     assert.deepEqual(yield* Effect.forEach([current, earlier], profile.left), [0, 0]);
+    assert.equal(yield* profile.left(counted), 2);
+    assert.isTrue(yield* fs.exists(path.join(profile.acp, "conversations", `${counted}.db`)));
+    assert.isFalse(yield* fs.exists(path.join(profile.acp, "brain", counted)));
     assert.deepEqual(
       yield* Effect.forEach(kept, profile.left),
       kept.map(() => 4),
@@ -235,10 +252,24 @@ it.effect("removes the session files of deleted threads and nothing else", () =>
     const line: unknown = JSON.parse(
       yield* fs.readFileString(path.join(logsDir, "antigravity-session-files.ndjson")),
     );
-    assert.deepInclude(line, { sessions: 3, bytes: 80, unreferencedSessions: 1 });
+    assert.deepInclude(line, { sessions: 4, bytes: 100, unreferencedSessions: 1 });
 
-    assert.deepInclude(yield* pass, { sessions: 0, recentSessions: 2 });
+    assert.deepInclude(yield* pass, { sessions: 0, usageSessions: 1, recentSessions: 2 });
   }).pipe(Effect.provide(layerTest(true))),
+);
+
+it.effect("keeps every session database while the usage history is kept without limit", () =>
+  Effect.gen(function* () {
+    yield* TestClock.setTime(DateTime.toEpochMillis(NOW));
+    yield* writeThread("gone", DELETED_THREAD_TITLE, ago({ days: 3 }));
+    yield* writeSessions("gone", session(1));
+    const profile = yield* writeProfile([session(1)]);
+
+    const summary = yield* yield* SessionFiles.makePass;
+
+    assert.deepInclude(summary, { sessions: 1, bytes: 20, usageSessions: 1 });
+    assert.equal(yield* profile.left(session(1)), 2);
+  }).pipe(Effect.provide(layerTest(true, "unlimited"))),
 );
 
 it.effect("leaves every session file while the setting is off", () =>

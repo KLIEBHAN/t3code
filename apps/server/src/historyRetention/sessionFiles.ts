@@ -19,7 +19,12 @@ import { appendPassLog } from "./passLog.ts";
 
 const PASS_LOG_FILE = "antigravity-session-files.ndjson";
 // A deleted thread's agent process may hold its session a while longer, and write to it.
-const RELEASED_FOR_MS = 86_400_000;
+const DAY_MS = 86_400_000;
+const RELEASED_FOR_MS = DAY_MS;
+// T3 reads Antigravity's usage from the session databases at every scan and saves none of it.
+// The usage views show up to 90 days and read files written up to 36 hours outside their window.
+const USAGE_VIEW_DAYS = 90;
+const USAGE_READ_SLACK_DAYS = 2;
 // What upstream's `removeAntigravitySessionFiles` takes for a session of its own.
 const CONVERSATION_SUFFIXES = [".db", ".db-wal", ".db-shm", ".db-journal", ".meta"];
 const SESSION_ID_LENGTH = 36;
@@ -75,9 +80,11 @@ export function releasedSessions(
 }
 
 export interface SessionFilesSummary {
-  /** Sessions whose files the pass removed, and the bytes they held. */
+  /** Sessions the pass removed files of, and the bytes those held. */
   readonly sessions: number;
   readonly bytes: number;
+  /** Released sessions whose database stays while the usage history still counts it. */
+  readonly usageSessions: number;
   /** Released sessions written to within the last day; a later pass takes them. */
   readonly recentSessions: number;
   readonly failedSessions: number;
@@ -170,32 +177,36 @@ export const makePass = Effect.gen(function* () {
   });
 
   /**
-   * The bytes freed, "recent" for a session something wrote to since `beforeMs`, or undefined
-   * when none of its entries is the session's own.
+   * "recent" for a session something wrote to since `beforeMs`, undefined when none of its
+   * entries is the session's own. Its database stays until last written before `databaseBeforeMs`.
    */
   const removeSession = Effect.fnUntraced(function* (
     profilesRoot: string,
     profile: string,
     sessionId: string,
     beforeMs: number,
+    databaseBeforeMs: number,
   ) {
     // Every entry is proven to sit at its literal path: a link could lead out of the profile.
     const managed = (segments: ReadonlyArray<string>, kind: "file" | "directory") =>
       Effect.promise(() =>
         antigravityManagedPath(profilesRoot, [profile, "antigravity-acp", ...segments], kind),
       );
-    const files = [];
-    for (const segments of [
-      ...CONVERSATION_SUFFIXES.map((suffix) => ["conversations", `${sessionId}${suffix}`]),
-      ["annotations", `${sessionId}.pbtxt`],
-    ]) {
-      const file = yield* managed(segments, "file");
-      if (file !== undefined) files.push(file);
+    const databases = [];
+    for (const suffix of CONVERSATION_SUFFIXES) {
+      const file = yield* managed(["conversations", `${sessionId}${suffix}`], "file");
+      if (file !== undefined) databases.push(file);
     }
+    const annotation = yield* managed(["annotations", `${sessionId}.pbtxt`], "file");
     const brain = yield* managed(["brain", sessionId], "directory");
-    if (files.length === 0 && brain === undefined) return undefined;
-    let bytes = files.reduce((sum, file) => sum + file.info.size, 0);
-    let writtenMs = Math.max(brain?.info.mtimeMs ?? 0, ...files.map((file) => file.info.mtimeMs));
+    if (databases.length === 0 && annotation === undefined && brain === undefined) return undefined;
+    const databaseWrittenMs = Math.max(0, ...databases.map((file) => file.info.mtimeMs));
+    let bytes = annotation?.info.size ?? 0;
+    let writtenMs = Math.max(
+      databaseWrittenMs,
+      annotation?.info.mtimeMs ?? 0,
+      brain?.info.mtimeMs ?? 0,
+    );
     if (brain !== undefined) {
       // A parent writes to its subagent's folders without touching the folder above them.
       for (const entry of yield* fs.readDirectory(brain.path, { recursive: true })) {
@@ -214,14 +225,26 @@ export const makePass = Effect.gen(function* () {
     }
     if (writtenMs >= beforeMs) return "recent" as const;
     if (brain !== undefined) yield* fs.remove(brain.path, { recursive: true });
-    for (const file of files) yield* fs.remove(file.path);
-    return bytes;
+    if (annotation !== undefined) yield* fs.remove(annotation.path);
+    const keepsDatabase = databases.length > 0 && databaseWrittenMs >= databaseBeforeMs;
+    if (!keepsDatabase) {
+      for (const file of databases) {
+        yield* fs.remove(file.path);
+        bytes += file.info.size;
+      }
+    }
+    return {
+      bytes,
+      keepsDatabase,
+      removed: brain !== undefined || annotation !== undefined || !keepsDatabase,
+    };
   });
 
   const pass = Effect.fn("HistoryRetention.sessionFilesPass")(function* () {
     const summary = {
       sessions: 0,
       bytes: 0,
+      usageSessions: 0,
       recentSessions: 0,
       failedSessions: 0,
       unreferencedSessions: 0,
@@ -230,7 +253,13 @@ export const makePass = Effect.gen(function* () {
       antigravityProfileRoot(path.join(stateDir, "providers", "antigravity")),
     );
     if (profilesRoot === undefined) return summary;
-    const beforeMs = (yield* Clock.currentTimeMillis) - RELEASED_FOR_MS;
+    const now = yield* Clock.currentTimeMillis;
+    const beforeMs = now - RELEASED_FOR_MS;
+    const usageDays = (yield* settings.getSettings).usageHistoryRetentionDays;
+    const databaseBeforeMs =
+      usageDays === "unlimited"
+        ? Number.NEGATIVE_INFINITY
+        : now - (Math.max(usageDays, USAGE_VIEW_DAYS) + USAGE_READ_SLACK_DAYS) * DAY_MS;
     const references = yield* readReferences;
     const referenced = new Set(references.map((reference) => reference.sessionId));
     const released = releasedSessions(references, yield* readDeletedThreads, beforeMs);
@@ -240,7 +269,13 @@ export const makePass = Effect.gen(function* () {
         if (!released.has(sessionId)) continue;
         // Turning the setting off stops a pass that is under way.
         if (!(yield* enabled)) return summary;
-        const removed = yield* removeSession(profilesRoot, profile, sessionId, beforeMs).pipe(
+        const removed = yield* removeSession(
+          profilesRoot,
+          profile,
+          sessionId,
+          beforeMs,
+          databaseBeforeMs,
+        ).pipe(
           // One session that cannot be removed must not keep the rest.
           Effect.catchCause((cause) =>
             Effect.logWarning("Could not remove the session files of a deleted thread", {
@@ -252,8 +287,9 @@ export const makePass = Effect.gen(function* () {
         if (removed === "failed") summary.failedSessions += 1;
         else if (removed === "recent") summary.recentSessions += 1;
         else if (removed !== undefined) {
-          summary.sessions += 1;
-          summary.bytes += removed;
+          if (removed.removed) summary.sessions += 1;
+          if (removed.keepsDatabase) summary.usageSessions += 1;
+          summary.bytes += removed.bytes;
         }
         yield* Effect.yieldNow;
       }
