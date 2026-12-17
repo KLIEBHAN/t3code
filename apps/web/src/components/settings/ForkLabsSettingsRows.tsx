@@ -3,6 +3,7 @@ import { DraftCompletionThinking, settledHistoryRetentionDays } from "@t3tools/c
 import { useEnvironmentProviders } from "../../state/environments";
 import { Kbd } from "../ui/kbd";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
+import { ScopedSwitch } from "./ScopedSwitch";
 import { SettingsRow } from "./settingsLayout";
 import { useSettingsScope } from "./SettingsScopeContext";
 import { useScopedSettings, useUpdateScopedSettings } from "./useScopedSettings";
@@ -221,6 +222,31 @@ function SettledHistoryRetentionRow() {
     />
   );
 }
+
+/** Turns on the pass that removes the Antigravity session files of deleted threads. */
+function AntigravitySessionFilesRow() {
+  const settings = useScopedSettings();
+  const updateSettings = useUpdateScopedSettings();
+  return (
+    <SettingsRow
+      serverScoped
+      id="antigravity-session-files"
+      title="Delete Antigravity session files with deleted threads"
+      settingKeys={["antigravitySessionFilesOnDelete"]}
+      description="Frees disk space: a day after a thread is deleted, its Antigravity session is removed for good. The session's database stays while the usage history counts it. Other sessions stay."
+      control={
+        <ScopedSwitch
+          settingKeys={["antigravitySessionFilesOnDelete"]}
+          checked={settings.antigravitySessionFilesOnDelete === true}
+          onCheckedChange={(checked) =>
+            updateSettings({ antigravitySessionFilesOnDelete: Boolean(checked) })
+          }
+          aria-label="Delete Antigravity session files with deleted threads"
+        />
+      }
+    />
+  );
+}
 /* oxlint-enable t3code/no-untranslated-copy */
 
 export function ForkLabsSettingsRows() {
@@ -230,6 +256,7 @@ export function ForkLabsSettingsRows() {
       <DraftCompletionThinkingRow />
       <SuggestionKeysRow />
       <SettledHistoryRetentionRow />
+      <AntigravitySessionFilesRow />
     </>
   );
 }
