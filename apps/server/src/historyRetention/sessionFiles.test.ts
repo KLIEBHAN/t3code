@@ -91,7 +91,9 @@ const writeProfile = Effect.fnUntraced(function* (sessionIds: ReadonlyArray<stri
     yield* fs.utimes(file, written, written);
   }
   for (const sessionId of sessionIds) {
-    yield* fs.utimes(path.join(acp, "brain", sessionId), written, written);
+    for (const folder of [[], [".system_generated"], [".system_generated", "logs"]]) {
+      yield* fs.utimes(path.join(acp, "brain", sessionId, ...folder), written, written);
+    }
   }
   const token = path.join(acp, "antigravity-oauth-token");
   yield* fs.writeFileString(token, "secret");
@@ -104,13 +106,17 @@ const writeProfile = Effect.fnUntraced(function* (sessionIds: ReadonlyArray<stri
 });
 
 it("releases a session only once every thread that names it is deleted and purged", () => {
+  const purged = { title: DELETED_THREAD_TITLE, hasRuns: false, nativeChild: false };
   const threads = [
-    { threadId: "gone", title: DELETED_THREAD_TITLE, deletedAt: "2026-12-10T12:00:00.000Z" },
-    { threadId: "gone-too", title: DELETED_THREAD_TITLE, deletedAt: "2026-12-11T12:00:00.000Z" },
+    { ...purged, threadId: "gone", deletedAt: "2026-12-10T12:00:00.000Z" },
+    { ...purged, threadId: "gone-too", deletedAt: "2026-12-11T12:00:00.000Z" },
     // A living run fork still shows it, so upstream's purge has left it alone.
-    { threadId: "shown", title: "Fix the build", deletedAt: "2026-12-10T12:00:00.000Z" },
-    { threadId: "just-gone", title: DELETED_THREAD_TITLE, deletedAt: "2026-12-17T11:00:00.000Z" },
-    { threadId: "living", title: "Fix the build", deletedAt: null },
+    { ...purged, threadId: "shown", title: "Fix the build", deletedAt: "2026-12-10T12:00:00.000Z" },
+    // The user gave it the placeholder title; its runs show that the purge has not come.
+    { ...purged, threadId: "renamed", hasRuns: true, deletedAt: "2026-12-10T12:00:00.000Z" },
+    { ...purged, threadId: "worker", nativeChild: true, deletedAt: "2026-12-10T12:00:00.000Z" },
+    { ...purged, threadId: "just-gone", deletedAt: "2026-12-17T11:00:00.000Z" },
+    { ...purged, threadId: "living", title: "Fix the build", deletedAt: null },
   ];
   const released = SessionFiles.releasedSessions(
     [
@@ -119,6 +125,8 @@ it("releases a session only once every thread that names it is deleted and purge
       { sessionId: "both-gone", threadId: "gone" },
       { sessionId: "both-gone", threadId: "gone-too" },
       { sessionId: "shown", threadId: "shown" },
+      { sessionId: "renamed", threadId: "renamed" },
+      { sessionId: "worker", threadId: "worker" },
       { sessionId: "just-gone", threadId: "just-gone" },
       { sessionId: "living", threadId: "living" },
       { sessionId: "shared", threadId: "gone" },
@@ -139,50 +147,97 @@ it.effect("removes the session files of deleted threads and nothing else", () =>
     const fs = yield* FileSystem.FileSystem;
     const path = yield* Path.Path;
     yield* TestClock.setTime(DateTime.toEpochMillis(NOW));
-    const [current, earlier, living, shared, recent, unreferenced, linked] = [
-      1, 2, 3, 4, 5, 6, 7,
-    ].map(session) as [string, string, string, string, string, string, string];
+    const sql = yield* SqlClient.SqlClient;
+    const [current, earlier, living, shared, recent, mailbox, renamed, worker, unreferenced] = [
+      1, 2, 3, 4, 5, 6, 7, 8, 9,
+    ].map(session) as [string, string, string, string, string, string, string, string, string];
+    const linked = session(0);
     yield* writeThread("gone", DELETED_THREAD_TITLE, ago({ days: 3 }));
+    yield* writeThread("renamed", DELETED_THREAD_TITLE, ago({ days: 3 }));
+    yield* writeThread("worker", DELETED_THREAD_TITLE, ago({ days: 3 }));
     yield* writeThread("living", "Fix the build", null);
-    yield* writeSessions("gone", current, earlier, shared, recent, linked);
+    yield* writeSessions("gone", current, earlier, shared, recent, mailbox, linked);
+    yield* writeSessions("renamed", renamed);
+    yield* writeSessions("worker", worker);
     yield* writeSessions("living", living, shared);
-    const profile = yield* writeProfile([current, earlier, living, shared, recent, unreferenced]);
+    // The user's own title: the purge has not come, so the thread's run is still there.
+    yield* sql`
+      INSERT INTO orchestration_v2_projection_runs
+        (run_id, thread_id, ordinal, provider, status, requested_at, payload_json)
+      VALUES
+        ('run:renamed', 'renamed', 1, 'antigravity', 'completed', '2026-01-01T00:00:00.000Z', '{}')
+    `;
+    // The living thread's agent started this one itself and resumes it with its own session.
+    yield* sql`
+      INSERT INTO orchestration_v2_projection_subagents (
+        subagent_id, thread_id, parent_node_id, provider, child_thread_id, origin, status,
+        updated_at, payload_json
+      )
+      VALUES (
+        'subagent:worker', 'living', 'node', 'antigravity', 'worker', 'provider_native',
+        'completed', '2026-01-01T00:00:00.000Z', '{}'
+      )
+    `;
+    const kept = [living, shared, recent, mailbox, renamed, worker, unreferenced];
+    const profile = yield* writeProfile([current, earlier, ...kept]);
     // The agent wrote to this session an hour ago.
     yield* fs.utimes(
       path.join(profile.acp, "conversations", `${recent}.db-wal`),
       seconds(NOW),
       seconds(ago({ hours: 1 })),
     );
-    // A link in the profile must not lead the pass to a file outside it.
-    const outside = path.join(yield* fs.makeTempDirectoryScoped(), "outside.db");
-    yield* fs.writeFileString(outside, "outside");
-    yield* fs.symlink(outside, path.join(profile.acp, "conversations", `${linked}.db`));
+    // A parent left its subagent a message, which changes no folder or file above it.
+    yield* fs.utimes(
+      path.join(profile.acp, "brain", mailbox, ".system_generated", "logs", "transcript.jsonl"),
+      seconds(NOW),
+      seconds(ago({ hours: 1 })),
+    );
+    // A linked folder must not lead the pass out of the profile: the session is found through
+    // its brain folder, and its database sits behind a link.
+    const outside = yield* fs.makeTempDirectoryScoped();
+    yield* fs.writeFileString(path.join(outside, `${linked}.db`), "outside");
+    yield* fs.utimes(
+      path.join(outside, `${linked}.db`),
+      seconds(ago({ days: 3 })),
+      seconds(ago({ days: 3 })),
+    );
+    const linkedAcp = path.join(profile.acp, "..", "..", "linked", "antigravity-acp");
+    yield* fs.makeDirectory(path.join(linkedAcp, "brain", linked), { recursive: true });
+    yield* fs.utimes(
+      path.join(linkedAcp, "brain", linked),
+      seconds(ago({ days: 3 })),
+      seconds(ago({ days: 3 })),
+    );
+    yield* fs.symlink(outside, path.join(linkedAcp, "conversations"));
 
     const pass = yield* SessionFiles.makePass;
     const summary = yield* pass;
 
     assert.deepEqual(summary, {
-      sessions: 2,
-      // Four files of ten bytes for each session.
+      // Two whole sessions and the empty brain folder of the linked one.
+      sessions: 3,
+      // Four files of ten bytes for each whole session.
       bytes: 80,
-      recentSessions: 1,
+      recentSessions: 2,
       failedSessions: 0,
       unreferencedSessions: 1,
     });
+    assert.deepEqual(yield* Effect.forEach([current, earlier], profile.left), [0, 0]);
     assert.deepEqual(
-      yield* Effect.forEach([current, earlier, living, shared, recent, unreferenced], profile.left),
-      [0, 0, 4, 4, 4, 4],
+      yield* Effect.forEach(kept, profile.left),
+      kept.map(() => 4),
     );
     assert.isFalse(yield* fs.exists(path.join(profile.acp, "brain", current)));
-    assert.equal(yield* fs.readFileString(outside), "outside");
+    assert.isFalse(yield* fs.exists(path.join(linkedAcp, "brain", linked)));
+    assert.equal(yield* fs.readFileString(path.join(outside, `${linked}.db`)), "outside");
     assert.equal(yield* fs.readFileString(profile.token), "secret");
     const { logsDir } = yield* ServerConfig.ServerConfig;
     const line: unknown = JSON.parse(
       yield* fs.readFileString(path.join(logsDir, "antigravity-session-files.ndjson")),
     );
-    assert.deepInclude(line, { sessions: 2, bytes: 80, unreferencedSessions: 1 });
+    assert.deepInclude(line, { sessions: 3, bytes: 80, unreferencedSessions: 1 });
 
-    assert.deepInclude(yield* pass, { sessions: 0, recentSessions: 1 });
+    assert.deepInclude(yield* pass, { sessions: 0, recentSessions: 2 });
   }).pipe(Effect.provide(layerTest(true))),
 );
 

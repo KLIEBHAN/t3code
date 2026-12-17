@@ -3,6 +3,7 @@ import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
+import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
@@ -34,6 +35,10 @@ export interface ReferencingThread {
   readonly threadId: string;
   readonly title: string;
   readonly deletedAt: string | null;
+  /** The thread still has runs, which the purge removes. */
+  readonly hasRuns: boolean;
+  /** A thread that still has its content started this one as its agent's own subagent. */
+  readonly nativeChild: boolean;
 }
 
 /**
@@ -51,7 +56,11 @@ export function releasedSessions(
     if (
       thread.deletedAt !== null &&
       Date.parse(thread.deletedAt) < beforeMs &&
-      thread.title === DELETED_THREAD_TITLE
+      thread.title === DELETED_THREAD_TITLE &&
+      // A user can give a thread that title too.
+      !thread.hasRuns &&
+      // The agent resumes its own subagents with the parent's session.
+      !thread.nativeChild
     ) {
       purged.add(thread.threadId);
     }
@@ -87,6 +96,9 @@ export const makePass = Effect.gen(function* () {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const { stateDir, logsDir } = yield* ServerConfig.ServerConfig;
+  const enabled = settings.getSettings.pipe(
+    Effect.map((current) => current.antigravitySessionFilesOnDelete === true),
+  );
 
   // No json_valid guard: a row that cannot be read fails the pass, so its session stays.
   const readReferences = sql<SessionReference>`
@@ -102,10 +114,39 @@ export const makePass = Effect.gen(function* () {
     WHERE json_extract(payload_json, '$.nativeThreadId') IS NOT NULL
   `.pipe(NodeSqliteClient.readOnly);
 
-  const readThreads = sql<ReferencingThread>`
-    SELECT thread_id AS "threadId", title, deleted_at AS "deletedAt"
-    FROM orchestration_v2_projection_threads
-  `.pipe(NodeSqliteClient.readOnly);
+  // Living threads are left out: a session one of them names is needed whatever else holds.
+  const readDeletedThreads = sql<{
+    readonly threadId: string;
+    readonly title: string;
+    readonly deletedAt: string;
+    readonly hasRuns: number;
+    readonly nativeChild: number;
+  }>`
+    SELECT
+      thread_id AS "threadId",
+      title,
+      deleted_at AS "deletedAt",
+      EXISTS (
+        SELECT 1 FROM orchestration_v2_projection_runs AS run
+        WHERE run.thread_id = thread.thread_id
+      ) AS "hasRuns",
+      -- The row belongs to the parent and goes with the parent's purge.
+      EXISTS (
+        SELECT 1 FROM orchestration_v2_projection_subagents AS task
+        WHERE task.child_thread_id = thread.thread_id AND task.origin = 'provider_native'
+      ) AS "nativeChild"
+    FROM orchestration_v2_projection_threads AS thread
+    WHERE deleted_at IS NOT NULL
+  `.pipe(
+    NodeSqliteClient.readOnly,
+    Effect.map((rows) =>
+      rows.map((row) => ({
+        ...row,
+        hasRuns: row.hasRuns === 1,
+        nativeChild: row.nativeChild === 1,
+      })),
+    ),
+  );
 
   /** The session ids with an entry in a profile's `conversations` or `brain` folder. */
   const sessionsOnDisk = Effect.fnUntraced(function* (profilesRoot: string, profile: string) {
@@ -153,17 +194,26 @@ export const makePass = Effect.gen(function* () {
     }
     const brain = yield* managed(["brain", sessionId], "directory");
     if (files.length === 0 && brain === undefined) return undefined;
-    if ([...files, brain].some((entry) => entry !== undefined && entry.info.mtimeMs >= beforeMs)) {
-      return "recent" as const;
-    }
     let bytes = files.reduce((sum, file) => sum + file.info.size, 0);
+    let writtenMs = Math.max(brain?.info.mtimeMs ?? 0, ...files.map((file) => file.info.mtimeMs));
     if (brain !== undefined) {
+      // A parent writes to its subagent's folders without touching the folder above them.
       for (const entry of yield* fs.readDirectory(brain.path, { recursive: true })) {
         const info = yield* fs.stat(path.join(brain.path, entry)).pipe(Effect.option);
-        if (info._tag === "Some" && info.value.type === "File") bytes += Number(info.value.size);
+        // A link whose target is gone cannot be read, and nothing was written through it.
+        if (Option.isNone(info)) continue;
+        if (info.value.type === "File") bytes += Number(info.value.size);
+        writtenMs = Math.max(
+          writtenMs,
+          Option.match(info.value.mtime, {
+            onNone: () => Number.POSITIVE_INFINITY,
+            onSome: (mtime) => mtime.getTime(),
+          }),
+        );
       }
-      yield* fs.remove(brain.path, { recursive: true });
     }
+    if (writtenMs >= beforeMs) return "recent" as const;
+    if (brain !== undefined) yield* fs.remove(brain.path, { recursive: true });
     for (const file of files) yield* fs.remove(file.path);
     return bytes;
   });
@@ -183,11 +233,13 @@ export const makePass = Effect.gen(function* () {
     const beforeMs = (yield* Clock.currentTimeMillis) - RELEASED_FOR_MS;
     const references = yield* readReferences;
     const referenced = new Set(references.map((reference) => reference.sessionId));
-    const released = releasedSessions(references, yield* readThreads, beforeMs);
+    const released = releasedSessions(references, yield* readDeletedThreads, beforeMs);
     for (const profile of yield* fs.readDirectory(profilesRoot)) {
       for (const sessionId of yield* sessionsOnDisk(profilesRoot, profile)) {
         if (!referenced.has(sessionId)) summary.unreferencedSessions += 1;
         if (!released.has(sessionId)) continue;
+        // Turning the setting off stops a pass that is under way.
+        if (!(yield* enabled)) return summary;
         const removed = yield* removeSession(profilesRoot, profile, sessionId, beforeMs).pipe(
           // One session that cannot be removed must not keep the rest.
           Effect.catchCause((cause) =>
@@ -210,7 +262,7 @@ export const makePass = Effect.gen(function* () {
   });
 
   return Effect.gen(function* () {
-    if ((yield* settings.getSettings).antigravitySessionFilesOnDelete !== true) return undefined;
+    if (!(yield* enabled)) return undefined;
     const startedAt = yield* DateTime.now;
     const exit = yield* Effect.exit(pass());
     yield* appendPassLog({ fs, path, logsDir, file: PASS_LOG_FILE }, startedAt, exit);
