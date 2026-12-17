@@ -369,16 +369,57 @@ start_app() {
   env -i "${environment[@]}" open -g -a "$FORK_APP_PATH"
 }
 
-# Brings back an app this run quit. Also the exit handler, so a step that fails
-# after the quit cannot leave the app closed.
+# Brings back an app and any profile LaunchAgents this run stopped. Also the
+# exit handler, so a step that fails after stopping cannot leave them down.
 quit_home=""
+stopped_profile_plists=()
+
+stop_profile_agents() {
+  local plist uid
+  uid="$(id -u)"
+  for plist in "$@"; do
+    stopped_profile_plists+=("$plist")
+    launchctl bootout "gui/$uid" "$plist" >/dev/null 2>&1 || true
+  done
+}
+
+start_profile_agents() {
+  local plist label uid attempt
+  uid="$(id -u)"
+  for plist in "$@"; do
+    label="$(plutil -extract Label raw "$plist" 2>/dev/null || true)"
+    if [ -n "$label" ] && launchctl print "gui/$uid/$label" >/dev/null 2>&1; then
+      continue
+    fi
+    for attempt in 1 2 3 4 5; do
+      if launchctl bootstrap "gui/$uid" "$plist" >/dev/null 2>&1; then
+        break
+      fi
+      if [ -n "$label" ] && launchctl print "gui/$uid/$label" >/dev/null 2>&1; then
+        break
+      fi
+      sleep 1
+    done
+    if [ -n "$label" ] && ! launchctl print "gui/$uid/$label" >/dev/null 2>&1; then
+      echo "update: could not start profile agent $label again" >&2
+      alert "Das Profil $label ließ sich nach dem Update nicht wieder starten."
+    fi
+  done
+}
+
 relaunch() {
-  [ -n "$quit_home" ] || return 0
-  local home="$quit_home"
-  quit_home=""
-  if ! start_app "$home"; then
-    echo "update: could not start $FORK_APP_NAME again" >&2
-    alert "Die App ließ sich nach dem Update nicht wieder starten."
+  if [ -n "$quit_home" ]; then
+    local home="$quit_home"
+    quit_home=""
+    if ! start_app "$home"; then
+      echo "update: could not start $FORK_APP_NAME again" >&2
+      alert "Die App ließ sich nach dem Update nicht wieder starten."
+    fi
+  fi
+  if [ "${#stopped_profile_plists[@]}" -gt 0 ]; then
+    local plists=("${stopped_profile_plists[@]}")
+    stopped_profile_plists=()
+    start_profile_agents "${plists[@]}"
   fi
 }
 trap relaunch EXIT
@@ -391,25 +432,57 @@ if [ -n "$staged" ] && [ "$staged" != "$(fork_app_commit "$FORK_APP_PATH")" ]; t
   pids="$(fork_app_pids)"
   pid_count=0
   [ -z "$pids" ] || pid_count="$(wc -l <<<"$pids" | tr -d ' ')"
+  profile_plists=()
+  while IFS= read -r plist; do
+    [ -n "$plist" ] && profile_plists+=("$plist")
+  done < <(fork_loaded_profile_plists)
+  profiles_idle=1
+  if [ "${#profile_plists[@]}" -gt 0 ]; then
+    for plist in "${profile_plists[@]}"; do
+      profile_home="$(fork_profile_plist_home "$plist")"
+      if [ -z "$profile_home" ] || [ "$(fork_active_runs "$profile_home")" != 0 ]; then
+        profiles_idle=0
+        break
+      fi
+    done
+  fi
+  can_restart=0
+  if [ "$restart_now" = 1 ] ||
+    { [ "$hour" -ge "$FORK_RESTART_FROM_HOUR" ] && [ "$hour" -lt "$FORK_RESTART_BEFORE_HOUR" ]; }; then
+    can_restart=1
+  fi
   stop_attempted=0
   restart_error=""
   # One app only: with two, the homes and their threads cannot be told apart by one check.
-  if [ "$pid_count" = 1 ] && {
-    [ "$restart_now" = 1 ] ||
-      { [ "$hour" -ge "$FORK_RESTART_FROM_HOUR" ] && [ "$hour" -lt "$FORK_RESTART_BEFORE_HOUR" ]; }
-  }; then
+  if [ "$pid_count" = 1 ] && [ "$can_restart" = 1 ]; then
     app_home="$(fork_app_home "$pids")"
-    if [ "$restart_now" = 1 ] || [ "$(fork_active_runs "$app_home")" = 0 ]; then
+    if [ "$restart_now" = 1 ] || { [ "$(fork_active_runs "$app_home")" = 0 ] && [ "$profiles_idle" = 1 ]; }; then
       echo "update: restarting $FORK_APP_NAME on $app_home for the update"
       stop_attempted=1
       # Set first: a run stopped while the app quits must still bring it back.
       quit_home="$app_home"
+      if [ "${#profile_plists[@]}" -gt 0 ]; then
+        stop_profile_agents "${profile_plists[@]}"
+      fi
       if ! stop_app "$pids"; then
         if kill -0 "$pids" 2>/dev/null; then
           restart_error="update: could not restart $FORK_APP_NAME: app did not quit"
         else
           restart_error="update: could not install $FORK_APP_NAME: another process still uses the app bundle"
         fi
+      fi
+    fi
+  elif [ "$pid_count" = 0 ] && [ "${#profile_plists[@]}" -gt 0 ] && [ "$can_restart" = 1 ]; then
+    if [ "$restart_now" = 1 ] || [ "$profiles_idle" = 1 ]; then
+      echo "update: restarting ${#profile_plists[@]} profile agent(s) for the update"
+      stop_attempted=1
+      stop_profile_agents "${profile_plists[@]}"
+      for ((wait = 0; wait < 30; wait++)); do
+        fork_app_running || break
+        sleep 1
+      done
+      if fork_app_running; then
+        restart_error="update: could not install $FORK_APP_NAME: another process still uses the app bundle"
       fi
     fi
   elif [ "$restart_now" = 1 ] && fork_app_running; then
@@ -435,7 +508,7 @@ if [ -n "$staged" ] && [ "$staged" != "$(fork_app_commit "$FORK_APP_PATH")" ]; t
   if [ "$copied" = 0 ] || fork_app_running; then
     rm -rf "$incoming"
     if [ "$stop_attempted" = 1 ]; then
-      if kill -0 "$pids" 2>/dev/null; then
+      if [ -n "$pids" ] && kill -0 "$pids" 2>/dev/null; then
         quit_home=""
         restart_error="update: could not restart $FORK_APP_NAME: app did not quit"
       elif [ -n "$(fork_app_pids)" ]; then

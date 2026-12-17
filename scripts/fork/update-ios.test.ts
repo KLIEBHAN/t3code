@@ -272,6 +272,7 @@ function runForkScript(
         FORK_IOS_DEVICE: "",
         FORK_IOS_AUTO_UPDATE: "1",
         FORK_PI_NPM_DIR: NodePath.join(fixture.root, "pi-npm"),
+        FORK_PROFILE_AGENTS_DIR: NodePath.join(fixture.root, "launch-agents"),
         ...extraEnv,
       },
       encoding: "utf8",
@@ -2475,5 +2476,221 @@ PLIST
     );
     expect(NodeFS.readFileSync(generatedAbs, "utf8")).toBe(originalContent);
     expect(runGit("status", "--porcelain", "--", generatedRel)).toBe("");
+  });
+
+  it("coordinates loaded profile LaunchAgents during update.sh and manual-update.sh", () => {
+    const fixture = createFixture({ realUpdateScript: true });
+    writeExecutable(
+      NodePath.join(fixture.repo, "scripts/fork/manual-update.sh"),
+      NodeFS.readFileSync(MANUAL_UPDATE_SH, "utf8"),
+    );
+    writeExecutable(NodePath.join(fixture.repo, "scripts/fork/install-applet.sh"), "#!/usr/bin/env bash\nexit 0\n");
+
+    const appPath = NodePath.join(fixture.root, "installed/T3 Code (Fork).app");
+    const stagedPath = NodePath.join(fixture.stateDir, "staged/T3 Code (Fork).app");
+    const exe = `${appPath}/Contents/MacOS/T3 Code (Nightly)`;
+    const mainHome = NodePath.join(fixture.root, "home-main");
+    const profileHome = NodePath.join(fixture.root, "home-sina");
+    const agentsDir = NodePath.join(fixture.root, "launch-agents");
+    const profileLabel = "com.kliebhan.t3code-profile-sina";
+    const profilePlist = NodePath.join(agentsDir, `${profileLabel}.plist`);
+    const launchctlState = NodePath.join(fixture.root, "profile-loaded");
+    const launchctlLog = NodePath.join(fixture.root, "launchctl.log");
+    const relaunchLog = NodePath.join(fixture.root, "relaunch.log");
+    const mainActiveFile = NodePath.join(fixture.root, "main-active");
+    const profileActiveFile = NodePath.join(fixture.root, "profile-active");
+
+    NodeFS.mkdirSync(agentsDir, { recursive: true });
+    NodeFS.mkdirSync(NodePath.join(mainHome, "userdata"), { recursive: true });
+    NodeFS.mkdirSync(NodePath.join(profileHome, "userdata"), { recursive: true });
+    NodeFS.writeFileSync(launchctlState, "1\n");
+    NodeFS.writeFileSync(mainActiveFile, "0\n");
+    NodeFS.writeFileSync(profileActiveFile, "1\n");
+    NodeFS.writeFileSync(
+      profilePlist,
+      `<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>${profileLabel}</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>${exe}</string>
+    <string>serve</string>
+  </array>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>T3CODE_HOME</key>
+    <string>${profileHome}</string>
+  </dict>
+</dict>
+</plist>
+`,
+    );
+
+    writeFakeMacAppBundle(appPath, "1111111111111111111111111111111111111111", "0.1.17-nightly.20261216.1");
+    writeFakeMacAppBundle(stagedPath, "2222222222222222222222222222222222222222", "0.1.17-nightly.20261217.2");
+
+    writeExecutable(
+      NodePath.join(fixture.binDir, "sqlite3"),
+      `#!/usr/bin/env bash
+case "$1" in
+  *"${mainHome}"*) cat "${mainActiveFile}" ;;
+  *"${profileHome}"*) cat "${profileActiveFile}" ;;
+  *) echo "0" ;;
+esac
+`,
+    );
+    writeExecutable(
+      NodePath.join(fixture.binDir, "env"),
+      `#!/usr/bin/env bash
+if [[ " $* " == *" open -g -a "* ]]; then
+  echo "$*" >> "${relaunchLog}"
+  exit 0
+fi
+exec /usr/bin/env "$@"
+`,
+    );
+    writeExecutable(
+      NodePath.join(fixture.binDir, "launchctl"),
+      `#!/usr/bin/env bash
+printf '%s\\n' "$*" >> "${launchctlLog}"
+case "$1" in
+  print)
+    [ -f "${launchctlState}" ] && exit 0
+    exit 1
+    ;;
+  bootout)
+    rm -f "${launchctlState}"
+    exit 0
+    ;;
+  bootstrap)
+    echo 1 > "${launchctlState}"
+    exit 0
+    ;;
+esac
+exit 0
+`,
+    );
+
+    const appPid = NodeChildProcess.execFileSync(
+      "/bin/sh",
+      ["-c", "/bin/sleep 60 </dev/null >/dev/null 2>&1 & echo $!"],
+      { encoding: "utf8" },
+    ).trim();
+    try {
+      writeExecutable(
+        NodePath.join(fixture.binDir, "ps"),
+        `#!/usr/bin/env bash
+if [ "$1" = "-axo" ] && [ "$2" = "comm=" ]; then
+  if kill -0 ${appPid} 2>/dev/null; then
+    printf '%s\\n' "${exe}"
+  fi
+  if [ -f "${launchctlState}" ]; then
+    printf '%s\\n' "${exe}"
+  fi
+  exit 0
+fi
+if [ "$1" = "-axo" ] && [ "$2" = "pid=,ppid=,comm=" ]; then
+  if kill -0 ${appPid} 2>/dev/null; then
+    printf '%s 1 %s\\n' "${appPid}" "${exe}"
+  fi
+  if [ -f "${launchctlState}" ]; then
+    printf '888888 1 %s\\n' "${exe}"
+  fi
+  exit 0
+fi
+if [ "$1" = "eww" ] && [ "$2" = "-o" ] && [ "$3" = "command=" ] && [ "$4" = "-p" ]; then
+  case "$5" in
+    ${appPid}) printf '%s T3CODE_HOME=%s USER=fabi\\n' "${exe}" "${mainHome}" ;;
+    888888) printf '%s serve ELECTRON_RUN_AS_NODE=1 T3CODE_HOME=%s\\n' "${exe}" "${profileHome}" ;;
+  esac
+  exit 0
+fi
+exec /bin/ps "$@"
+`,
+      );
+
+      // 1. Active run in profile blocks scheduled nightly restart even when main app is idle.
+      const blocked = runForkScript(fixture, "scripts/fork/update.sh", ["--install-only"], {
+        FORK_RESTART_FROM_HOUR: "0",
+        FORK_RESTART_BEFORE_HOUR: "24",
+      });
+      expect(blocked.exitCode).toBe(0);
+      expect(NodeFS.existsSync(stagedPath)).toBe(true);
+      expect(NodeFS.existsSync(launchctlState)).toBe(true);
+
+      // 2. manual-update.sh sums active runs from main app (2) + profile (1) = 3.
+      NodeFS.writeFileSync(mainActiveFile, "2\n");
+      const manualWait = runForkScript(fixture, "scripts/fork/manual-update.sh", [], {
+        MANUAL_RUN_ID: "profile-wait",
+        FORK_RESTART_FROM_HOUR: "25",
+        FORK_RESTART_BEFORE_HOUR: "25",
+      });
+      expect(manualWait.exitCode).toBe(0);
+      expect(manualWait.output).toContain("status=waiting");
+      expect(manualWait.output).toContain("runs=3");
+
+      // 3. When idle during restart window, update.sh stops both GUI app and profile, swaps, and restarts both.
+      NodeFS.writeFileSync(mainActiveFile, "0\n");
+      NodeFS.writeFileSync(profileActiveFile, "0\n");
+      const installedBoth = runForkScript(fixture, "scripts/fork/update.sh", ["--install-only"], {
+        FORK_RESTART_FROM_HOUR: "0",
+        FORK_RESTART_BEFORE_HOUR: "24",
+      });
+      expect(installedBoth.exitCode).toBe(0);
+      expect(NodeFS.existsSync(stagedPath)).toBe(false);
+      expect(NodeFS.existsSync(launchctlState)).toBe(true);
+      expect(readLines(relaunchLog)).toHaveLength(1);
+      expect(readLines(launchctlLog).some((line) => line.startsWith("bootout "))).toBe(true);
+      expect(readLines(launchctlLog).some((line) => line.startsWith("bootstrap "))).toBe(true);
+
+      // 4. With GUI app closed and only the profile agent running, --install-only --restart updates and restarts it.
+      writeFakeMacAppBundle(stagedPath, "3333333333333333333333333333333333333333", "0.1.17-nightly.20261218.3");
+      const profileOnly = runForkScript(fixture, "scripts/fork/update.sh", [
+        "--install-only",
+        "--restart",
+      ]);
+      expect(profileOnly.exitCode).toBe(0);
+      expect(profileOnly.output).toContain("update: restarting 1 profile agent(s) for the update");
+      expect(NodeFS.existsSync(stagedPath)).toBe(false);
+      expect(NodeFS.existsSync(launchctlState)).toBe(true);
+
+      // 5. Under macOS /bin/bash (3.2) with set -u and zero loaded profile agents, empty arrays must not fail.
+      NodeFS.rmSync(launchctlState, { force: true });
+      writeFakeMacAppBundle(stagedPath, "4444444444444444444444444444444444444444", "0.1.17-nightly.20261219.4");
+      const bash32Output = NodeChildProcess.execFileSync(
+        "/bin/bash",
+        ["scripts/fork/update.sh", "--install-only"],
+        {
+          cwd: fixture.repo,
+          env: {
+            ...process.env,
+            FORK_UPDATE_LOCKED: "",
+            FORK_IOS_UPDATE_LOCKED: "",
+            FORK_IOS_BUILD_LOCKED: "",
+            FORK_SYNC_LOCKED: "",
+            PATH: `${fixture.binDir}:/usr/bin:/bin:/usr/sbin:/sbin`,
+            VP_ENV: NodePath.join(fixture.root, "vp-env.sh"),
+            FORK_STATE_DIR: fixture.stateDir,
+            FORK_APP_PATH: appPath,
+            FORK_BUILD_HOST: "",
+            FORK_PI_NPM_DIR: NodePath.join(fixture.root, "pi-npm"),
+            FORK_PROFILE_AGENTS_DIR: agentsDir,
+          },
+          encoding: "utf8",
+          stdio: ["ignore", "pipe", "pipe"],
+        },
+      );
+      expect(bash32Output).toContain("update: installed 0.1.17-nightly.20261219.4");
+      expect(NodeFS.existsSync(stagedPath)).toBe(false);
+    } finally {
+      try {
+        process.kill(Number(appPid), "SIGKILL");
+      } catch {
+        // already exited on SIGTERM
+      }
+    }
   });
 });
