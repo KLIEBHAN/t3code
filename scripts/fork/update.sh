@@ -437,13 +437,15 @@ if [ -n "$staged" ] && [ "$staged" != "$(fork_app_commit "$FORK_APP_PATH")" ]; t
     [ -n "$plist" ] && profile_plists+=("$plist")
   done < <(fork_loaded_profile_plists)
   profiles_idle=1
-  for plist in "${profile_plists[@]}"; do
-    profile_home="$(fork_profile_plist_home "$plist")"
-    if [ -z "$profile_home" ] || [ "$(fork_active_runs "$profile_home")" != 0 ]; then
-      profiles_idle=0
-      break
-    fi
-  done
+  if [ "${#profile_plists[@]}" -gt 0 ]; then
+    for plist in "${profile_plists[@]}"; do
+      profile_home="$(fork_profile_plist_home "$plist")"
+      if [ -z "$profile_home" ] || [ "$(fork_active_runs "$profile_home")" != 0 ]; then
+        profiles_idle=0
+        break
+      fi
+    done
+  fi
   can_restart=0
   if [ "$restart_now" = 1 ] ||
     { [ "$hour" -ge "$FORK_RESTART_FROM_HOUR" ] && [ "$hour" -lt "$FORK_RESTART_BEFORE_HOUR" ]; }; then

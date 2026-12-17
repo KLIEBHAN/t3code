@@ -2656,6 +2656,35 @@ exec /bin/ps "$@"
       expect(profileOnly.output).toContain("update: restarting 1 profile agent(s) for the update");
       expect(NodeFS.existsSync(stagedPath)).toBe(false);
       expect(NodeFS.existsSync(launchctlState)).toBe(true);
+
+      // 5. Under macOS /bin/bash (3.2) with set -u and zero loaded profile agents, empty arrays must not fail.
+      NodeFS.rmSync(launchctlState, { force: true });
+      writeFakeMacAppBundle(stagedPath, "4444444444444444444444444444444444444444", "0.1.17-nightly.20261219.4");
+      const bash32Output = NodeChildProcess.execFileSync(
+        "/bin/bash",
+        ["scripts/fork/update.sh", "--install-only"],
+        {
+          cwd: fixture.repo,
+          env: {
+            ...process.env,
+            FORK_UPDATE_LOCKED: "",
+            FORK_IOS_UPDATE_LOCKED: "",
+            FORK_IOS_BUILD_LOCKED: "",
+            FORK_SYNC_LOCKED: "",
+            PATH: `${fixture.binDir}:/usr/bin:/bin:/usr/sbin:/sbin`,
+            VP_ENV: NodePath.join(fixture.root, "vp-env.sh"),
+            FORK_STATE_DIR: fixture.stateDir,
+            FORK_APP_PATH: appPath,
+            FORK_BUILD_HOST: "",
+            FORK_PI_NPM_DIR: NodePath.join(fixture.root, "pi-npm"),
+            FORK_PROFILE_AGENTS_DIR: agentsDir,
+          },
+          encoding: "utf8",
+          stdio: ["ignore", "pipe", "pipe"],
+        },
+      );
+      expect(bash32Output).toContain("update: installed 0.1.17-nightly.20261219.4");
+      expect(NodeFS.existsSync(stagedPath)).toBe(false);
     } finally {
       try {
         process.kill(Number(appPid), "SIGKILL");
