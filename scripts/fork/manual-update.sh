@@ -82,8 +82,27 @@ installed="$(fork_app_commit "$FORK_APP_PATH")"
 staged="$(fork_app_commit "$FORK_STAGED_APP")"
 runs=""
 pids="$(fork_app_pids)"
+run_homes=()
 if [ -n "$pids" ] && [ "$(wc -l <<<"$pids" | tr -d ' ')" = 1 ]; then
-  runs="$(fork_active_runs "$(fork_app_home "$pids")")"
+  run_homes+=("$(fork_app_home "$pids")")
+fi
+while IFS= read -r plist; do
+  [ -n "$plist" ] && run_homes+=("$(fork_profile_plist_home "$plist")")
+done < <(fork_loaded_profile_plists)
+if [ "${#run_homes[@]}" -gt 0 ]; then
+  total_runs=0
+  runs_ok=1
+  for home in "${run_homes[@]}"; do
+    count=""
+    [ -n "$home" ] && count="$(fork_active_runs "$home")"
+    if [[ "$count" =~ ^[0-9]+$ ]]; then
+      total_runs=$((total_runs + count))
+    else
+      runs_ok=0
+      break
+    fi
+  done
+  [ "$runs_ok" = 1 ] && runs="$total_runs"
 fi
 
 if [ "$busy" = 1 ]; then

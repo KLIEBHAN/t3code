@@ -27,6 +27,9 @@ FORK_PUSH_DIR="$FORK_STATE_DIR/push"
 # and privacy grants to its team, so they survive every rebuild.
 FORK_SIGN_IDENTITY="${FORK_SIGN_IDENTITY:-Apple Development: fabian.kliebhan@gmail.com (7VHQ3DW64R)}"
 FORK_LAUNCHD_LABEL=com.kliebhan.t3code-fork.update
+# Additional standalone T3 profile LaunchAgents running out of $FORK_APP_PATH.
+FORK_PROFILE_AGENTS_DIR="${FORK_PROFILE_AGENTS_DIR:-$HOME/Library/LaunchAgents}"
+FORK_PROFILE_AGENT_GLOB="${FORK_PROFILE_AGENT_GLOB:-com.kliebhan.t3code-profile-*.plist}"
 # update.sh restarts a running app for an update only between these hours, and
 # only while no thread runs.
 FORK_RESTART_FROM_HOUR="${FORK_RESTART_FROM_HOUR:-2}"
@@ -97,6 +100,33 @@ fork_app_home() {
 fork_active_runs() {
   sqlite3 "file:$1/userdata/statev2.sqlite?mode=ro" \
     "select count(*) from orchestration_v2_projection_runs where status in ('preparing','queued','starting','running','waiting');" 2>/dev/null || true
+}
+
+# Loaded profile LaunchAgent plist paths (one per line) whose executable lives
+# inside $FORK_APP_PATH.
+fork_loaded_profile_plists() {
+  local plist label program uid
+  uid="$(id -u)"
+  shopt -s nullglob
+  for plist in "$FORK_PROFILE_AGENTS_DIR"/$FORK_PROFILE_AGENT_GLOB; do
+    [ -f "$plist" ] || continue
+    program="$(plutil -extract ProgramArguments.0 raw "$plist" 2>/dev/null || true)"
+    case "$program" in
+      "$FORK_APP_PATH/Contents/"*) ;;
+      *) continue ;;
+    esac
+    label="$(plutil -extract Label raw "$plist" 2>/dev/null || true)"
+    [ -n "$label" ] || continue
+    if launchctl print "gui/$uid/$label" >/dev/null 2>&1; then
+      printf '%s\n' "$plist"
+    fi
+  done
+  shopt -u nullglob
+}
+
+# The T3CODE_HOME configured in a profile LaunchAgent plist.
+fork_profile_plist_home() {
+  plutil -extract EnvironmentVariables.T3CODE_HOME raw "$1" 2>/dev/null || true
 }
 
 # Sends $3 with this Mac's name to the phone through the copied Bark/ntfy senders.
