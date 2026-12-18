@@ -110,7 +110,9 @@ import {
 import { useThreadListScrollAnchor } from "./thread-list-scroll-anchor";
 import { useSelectWorkspaceDetail } from "../layout/workspace/useSelectWorkspaceDetail";
 import { NativeScrollView } from "../../native/NativeScrollViewMarker";
-import { useThreadSearchHistory } from "../home/useThreadSearchHistory";
+import { RecentSearchChips } from "../home/HomeScreen";
+import { RecentSearchList } from "../home/RecentSearchList";
+import { useRememberThreadSearch } from "../home/useThreadSearchHistory";
 import { NativeWorkspaceTabActivityContext } from "../../native/v5-workspace-context";
 import { useThreadListSelection } from "./ThreadListSelectionBar";
 
@@ -157,7 +159,8 @@ export function ThreadNavigationSidebar(props: ThreadNavigationSidebarProps) {
 
 function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
   const gt = useGT();
-  const searchHistory = useThreadSearchHistory(props.onSearchQueryChange);
+  const rememberSearch = useRememberThreadSearch();
+  const [searchActive, setSearchActive] = useState(false);
   const rowLayout = useThreadRowLayout();
   const threadSwipes = useThreadSwipes();
   const messages = useMessages();
@@ -172,8 +175,8 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
   const listRef = useRef<LegendListRef>(null);
   const projects = useProjects();
   const tabActive = use(NativeWorkspaceTabActivityContext)?.active ?? true;
-  const [searchActive, setSearchActive] = useState(false);
-  const searching = props.searchQuery.trim().length > 0 || searchActive;
+  const hasSearchQuery = props.searchQuery.trim().length > 0;
+  const searching = hasSearchQuery || searchActive;
   // The workspace keeps a hidden sidebar mounted. Search results read live rows, so the held
   // list is off screen and catches up meanwhile.
   useThreadListOnScreen(tabActive && props.visible && !searching);
@@ -487,7 +490,7 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
     if (messageId) {
       requestThreadMessageJump(scopedThreadKey(thread.environmentId, thread.id), messageId);
     }
-    searchHistory.remember(searchQuery);
+    rememberSearch(searchQuery);
     onSelectThread(thread);
     openSwipeableRef.current?.close();
   };
@@ -806,7 +809,7 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
           ? gt`Loading threads…`
           : showAddEnvironment
             ? gt`No environments connected`
-            : props.searchQuery.trim().length > 0
+            : hasSearchQuery
               ? threadSearch.isPending
                 ? gt`Searching thread messages…`
                 : threadSearch.failed
@@ -828,6 +831,25 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
         </View>
       ) : null}
     </View>
+  );
+
+  // Fork: leave the recent threads (or fallback shelves) visible below saved queries.
+  const showSearchHistory = searchActive && !hasSearchQuery;
+  const searchHeader =
+    showSearchHistory && listItems.length > 0 ? (
+      <RecentSearchChips onSelect={props.onSearchQueryChange} />
+    ) : null;
+  const recentSearchesOverlay = (
+    <RecentSearchList
+      active={showSearchHistory && listItems.length === 0}
+      onSelect={props.onSearchQueryChange}
+      surface="drawer"
+      contentInsetAdjustmentBehavior={Platform.OS === "ios" ? "automatic" : "never"}
+      contentContainerStyle={{
+        paddingTop: 6,
+        paddingBottom: Platform.OS === "ios" ? iosListPaddingBottom : androidListPaddingBottom,
+      }}
+    />
   );
 
   if (Platform.OS === "ios") {
@@ -854,6 +876,7 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
                 itemsAreEqual={sidebarItemsAreEqual}
                 keyExtractor={(item) => item.key}
                 renderItem={renderListItem}
+                ListHeaderComponent={searchHeader}
                 automaticallyAdjustsScrollIndicatorInsets
                 // The column lays the list under its bar, glass or solid; UIKit insets it past both.
                 contentInsetAdjustmentBehavior="automatic"
@@ -875,6 +898,7 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
               />
             </GestureDetector>
           </SwipeableScrollGateProvider>
+          {recentSearchesOverlay}
           <ThreadUndoNotice
             visible={props.visible}
             onOpenThread={props.onOpenThread}
@@ -923,6 +947,7 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
                 itemsAreEqual={sidebarItemsAreEqual}
                 keyExtractor={(item) => item.key}
                 renderItem={renderListItem}
+                ListHeaderComponent={searchHeader}
                 contentContainerStyle={{
                   paddingBottom: androidListPaddingBottom,
                   paddingTop: 6,
@@ -939,6 +964,7 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
             </GestureDetector>
           </SwipeableScrollGateProvider>
         )}
+        {recentSearchesOverlay}
       </View>
       {header}
       <ThreadUndoNotice
