@@ -938,12 +938,10 @@ export const makeWithSource = Effect.fn("PullRequestWatchReactor.makeWithSource"
       !group.targets.some(({ watch }) => watch.checksPending)
     )
       return;
-    // GitLab's fingerprint sees pipeline changes before its cached detail and checks expire.
-    if (last.status !== null) {
-      const fingerprint = yield* fingerprintOf(group);
-      if (fingerprint === "paused" || fingerprint?.status === last.status) return;
-      if (fingerprint !== null) return yield* readGroup(group, fingerprint);
-    }
+    // A seeded watch has no fingerprint yet. Let planRead decide whether it covers every job.
+    const fingerprint = yield* fingerprintOf(group);
+    if (fingerprint === "paused") return;
+    if (fingerprint !== null) return yield* readGroup(group, fingerprint);
     const reference = referenceOf(group);
     const result = yield* pullRequests.checks(reference);
     if (

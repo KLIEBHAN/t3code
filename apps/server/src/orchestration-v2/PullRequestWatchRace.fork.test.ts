@@ -185,14 +185,25 @@ const emptyActivity: PullRequestActivity = {
 const forgejo = (
   detail: () => ReturnType<typeof makeDetail>,
   activity: () => PullRequestActivity,
+  partialFingerprint = false,
 ) =>
   makePullRequestServiceHarness({
     projects: [forgejoProject],
     providers: [
       fakePullRequestProvider("forgejo", {
         getChangeRequest: () => Effect.sync(() => ({ ...detail(), reviewRequestLogins: [] })),
+        ...(partialFingerprint && {
+          getChangeRequestWatchFingerprint: () =>
+            Effect.succeed({ status: "running", remarks: "review", coversDetail: false }),
+        }),
         getChangeRequestChecks: () =>
           Effect.sync(() => {
+            // Like GitLab, this host can serve the start read for a full minute.
+            if (partialFingerprint)
+              return {
+                state: "open" as const,
+                checks: [{ name: "ci", status: "pending" as const, description: null, url: null }],
+              };
             const { state, checks } = detail();
             return { state, checks };
           }),
@@ -401,44 +412,52 @@ describe("pull request watch race fixes", () => {
       }).pipe(Effect.provide(makeLayer())),
   );
 
-  it.effect("polls CI after an MCP watch seeds an existing review between sweeps", () =>
-    Effect.gen(function* () {
-      const threadId = ThreadId.make("race-seeded-checks");
-      yield* createThread(threadId);
-      const orchestrator = yield* Orchestrator.OrchestratorV2;
-      let status: "pending" | "success" = "pending";
-      let detailReads = 0;
-      const { layer } = yield* forgejo(
-        () => {
-          detailReads++;
-          return makeDetail({ checks: [{ name: "ci", status, description: null, url: null }] });
-        },
-        () => ({
-          ...emptyActivity,
-          commentCount: 1,
-          comments: [
-            makeComment("55900", "reviewer", "2026-11-22T17:45:38Z", "Approved", "approved"),
-          ],
-        }),
-      );
-      const deps = Layer.mergeAll(NodeServices.layer, NodeCrypto.layer, layer);
-      const reactor = yield* PullRequestWatchReactor.make.pipe(Effect.provide(deps));
-      yield* reactor.start();
-      yield* TestClock.adjust("10 seconds");
-      const watches = yield* PullRequestWatchService.PullRequestWatchService.pipe(
-        Effect.provide(PullRequestWatchService.layer.pipe(Layer.provide(deps))),
-      );
-      yield* watches.setWatching({ threadId, target: watchTarget, watching: true });
-      yield* TestClock.adjust("13 seconds");
-      assert.equal(detailReads, 1);
-      status = "success";
-      yield* TestClock.adjust("7 seconds");
-      const { messages } = yield* orchestrator.getThreadRecords(threadId, ["messages"]);
-      assert.deepEqual(
-        messages.flatMap((message) => message.notification?.summary ?? []),
-        ["#39: checks passed"],
-      );
-    }).pipe(Effect.provide(makeLayer())),
+  it.effect.each([false, true])(
+    "polls CI after MCP seeds a watch between sweeps (partial fingerprint: %s)",
+    (partialFingerprint) =>
+      Effect.gen(function* () {
+        const threadId = ThreadId.make("race-seeded-checks");
+        yield* createThread(threadId);
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        let status: "pending" | "success" = "pending";
+        let detailReads = 0;
+        const { layer } = yield* forgejo(
+          () => {
+            detailReads++;
+            return makeDetail({ checks: [{ name: "ci", status, description: null, url: null }] });
+          },
+          () => ({
+            ...emptyActivity,
+            commentCount: 1,
+            comments: [
+              makeComment("55900", "reviewer", "2026-11-22T17:45:38Z", "Approved", "approved"),
+            ],
+          }),
+          partialFingerprint,
+        );
+        const deps = Layer.mergeAll(NodeServices.layer, NodeCrypto.layer, layer);
+        const reactor = yield* PullRequestWatchReactor.make.pipe(Effect.provide(deps));
+        yield* reactor.start();
+        yield* TestClock.adjust("10 seconds");
+        const watches = yield* PullRequestWatchService.PullRequestWatchService.pipe(
+          Effect.provide(PullRequestWatchService.layer.pipe(Layer.provide(deps))),
+        );
+        yield* watches.setWatching({ threadId, target: watchTarget, watching: true });
+        yield* TestClock.adjust("13 seconds");
+        assert.equal(detailReads, 1);
+        if (partialFingerprint) {
+          // The first probe discovers the fingerprint. A later job can finish without changing it.
+          yield* TestClock.adjust("30 seconds");
+          assert.equal(detailReads, 2);
+        }
+        status = "success";
+        yield* TestClock.adjust("7 seconds");
+        const { messages } = yield* orchestrator.getThreadRecords(threadId, ["messages"]);
+        assert.deepEqual(
+          messages.flatMap((message) => message.notification?.summary ?? []),
+          ["#39: checks passed"],
+        );
+      }).pipe(Effect.provide(makeLayer())),
   );
 
   it("Gap 2: evaluatePullRequestWatch reports checks-passed and checks-awaiting-approval on baseline when checksPending is true", () => {
