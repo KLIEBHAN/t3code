@@ -40,26 +40,17 @@ export const isSettledIdle = (
   !thread.title.startsWith(STANDING_THREAD_TITLE_PREFIX) &&
   thread.settledAt !== null;
 
-/**
- * `trim`: threads settled and unchanged since before `beforeMs` that nothing protects. `remove`:
- * their subagent threads, and settled ones of deleted threads, children before parents. FORK.md
- * has the rules.
- */
-export function planRetention<Thread extends RetentionThread>(
-  threads: ReadonlyArray<Thread>,
-  beforeMs: number,
-): { readonly trim: ReadonlyArray<Thread>; readonly remove: ReadonlyArray<Thread> } {
-  const byId = new Map(threads.map((thread) => [thread.threadId, thread]));
-  const known = (threadId: string | null) => (threadId === null ? undefined : byId.get(threadId));
-  const settledLongAgo = (thread: RetentionThread) =>
-    isSettledIdle(thread) &&
-    Date.parse(thread.settledAt ?? "") < beforeMs &&
-    // Auto-settle dates a settlement back to the thread's last activity, so a thread settled
-    // today can carry a date from weeks ago. Settling changes the row.
-    Date.parse(thread.updatedAt) < beforeMs;
+const settledLongAgo = (thread: RetentionThread, beforeMs: number) =>
+  isSettledIdle(thread) &&
+  Date.parse(thread.settledAt ?? "") < beforeMs &&
+  // Auto-settle dates a settlement back to the thread's last activity, so a thread settled
+  // today can carry a date from weeks ago. Settling changes the row.
+  Date.parse(thread.updatedAt) < beforeMs;
+
+const buildAncestors = <Thread extends RetentionThread>(byId: ReadonlyMap<string, Thread>) => {
   // The main thread and every parent on the way to it: a fork carries its source's main thread,
   // so a thread under a fork has the fork above it too. A deleted thread protects nothing.
-  const ancestorsOf = (thread: RetentionThread) => {
+  return (thread: Thread) => {
     const above = new Set<string>();
     if (thread.rootThreadId !== null) above.add(thread.rootThreadId);
     let parentThreadId = thread.parentThreadId;
@@ -68,19 +59,32 @@ export function planRetention<Thread extends RetentionThread>(
       parentThreadId = byId.get(parentThreadId)?.parentThreadId ?? null;
     }
     above.delete(thread.threadId);
-    const ancestors: Array<RetentionThread> = [];
+    const ancestors: Array<Thread> = [];
     for (const threadId of above) {
       const ancestor = byId.get(threadId);
       if (ancestor !== undefined) ancestors.push(ancestor);
     }
     return ancestors;
   };
-  const waitsForOneAbove = (thread: RetentionThread) =>
-    ancestorsOf(thread).some((ancestor) => !ancestor.deleted && !settledLongAgo(ancestor));
+};
 
+/**
+ * Threads settled and unchanged since before `beforeMs` that no living ancestor or remaining run
+ * fork protects. Shared by history trimming and settled Antigravity session cleanup.
+ */
+export function settledPastRetention<Thread extends RetentionThread>(
+  threads: ReadonlyArray<Thread>,
+  beforeMs: number,
+): ReadonlySet<string> {
+  const byId = new Map(threads.map((thread) => [thread.threadId, thread]));
+  const ancestorsOf = buildAncestors(byId);
+  const waitsForOneAbove = (thread: Thread) =>
+    ancestorsOf(thread).some(
+      (ancestor) => !ancestor.deleted && !settledLongAgo(ancestor, beforeMs),
+    );
   const past = new Set<string>();
   for (const thread of threads) {
-    if (settledLongAgo(thread) && !waitsForOneAbove(thread)) past.add(thread.threadId);
+    if (settledLongAgo(thread, beforeMs) && !waitsForOneAbove(thread)) past.add(thread.threadId);
   }
   // Each round moves one step up a chain of forks.
   for (let changed = true; changed;) {
@@ -92,6 +96,22 @@ export function planRetention<Thread extends RetentionThread>(
       changed = past.delete(thread.forkSourceThreadId) || changed;
     }
   }
+  return past;
+}
+
+/**
+ * `trim`: threads settled and unchanged since before `beforeMs` that nothing protects. `remove`:
+ * their subagent threads, and settled ones of deleted threads, children before parents. FORK.md
+ * has the rules.
+ */
+export function planRetention<Thread extends RetentionThread>(
+  threads: ReadonlyArray<Thread>,
+  beforeMs: number,
+): { readonly trim: ReadonlyArray<Thread>; readonly remove: ReadonlyArray<Thread> } {
+  const byId = new Map(threads.map((thread) => [thread.threadId, thread]));
+  const known = (threadId: string | null) => (threadId === null ? undefined : byId.get(threadId));
+  const ancestorsOf = buildAncestors(byId);
+  const past = settledPastRetention(threads, beforeMs);
 
   const removable = new Set<string>();
   for (const thread of threads) {

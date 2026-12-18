@@ -247,6 +247,31 @@ function AntigravitySessionFilesRow() {
     />
   );
 }
+
+/** Turns on the pass that removes the Antigravity session files of long-settled threads. */
+function AntigravitySettledSessionFilesRow() {
+  const settings = useScopedSettings();
+  const updateSettings = useUpdateScopedSettings();
+  return (
+    <SettingsRow
+      serverScoped
+      id="antigravity-settled-session-files"
+      title="Delete Antigravity session files of settled threads"
+      settingKeys={["antigravitySessionFilesOnSettle"]}
+      description="Frees disk space: after the history trim age, a settled thread's Antigravity session is removed for good. Its database stays while usage counts it. Off when trim is Never."
+      control={
+        <ScopedSwitch
+          settingKeys={["antigravitySessionFilesOnSettle"]}
+          checked={settings.antigravitySessionFilesOnSettle === true}
+          onCheckedChange={(checked) =>
+            updateSettings({ antigravitySessionFilesOnSettle: Boolean(checked) })
+          }
+          aria-label="Delete Antigravity session files of settled threads"
+        />
+      }
+    />
+  );
+}
 /* oxlint-enable t3code/no-untranslated-copy */
 
 export function ForkLabsSettingsRows() {
@@ -257,6 +282,7 @@ export function ForkLabsSettingsRows() {
       <SuggestionKeysRow />
       <SettledHistoryRetentionRow />
       <AntigravitySessionFilesRow />
+      <AntigravitySettledSessionFilesRow />
     </>
   );
 }
