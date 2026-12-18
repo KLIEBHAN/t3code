@@ -47,6 +47,7 @@ packages/contracts/src/orchestrationV2.ts
 apps/server/src/orchestration-v2/Orchestrator.ts
 apps/server/src/orchestration-v2/pullRequestWatch.ts
 apps/server/src/orchestration-v2/PullRequestWatchReactor.ts
+apps/server/src/orchestration-v2/PullRequestWatchReactor.test.ts
 apps/server/src/orchestration-v2/PullRequestWatchRace.fork.test.ts
 apps/server/src/orchestration-v2/ProviderTurnStartService.ts
 apps/server/src/orchestration-v2/StoppedWatchNote.ts
