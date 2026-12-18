@@ -258,7 +258,7 @@ function AntigravitySettledSessionFilesRow() {
       id="antigravity-settled-session-files"
       title="Delete Antigravity session files of settled threads"
       settingKeys={["antigravitySessionFilesOnSettle"]}
-      description="Frees disk space: after the history trim age, a settled thread's Antigravity session is removed for good. Its database stays while usage counts it. Off when trim is Never."
+      description="Frees disk space: after the trim age, a settled thread loses its Antigravity brain and subagent details; its database stays while usage counts it. Off when trim is Never."
       control={
         <ScopedSwitch
           settingKeys={["antigravitySessionFilesOnSettle"]}

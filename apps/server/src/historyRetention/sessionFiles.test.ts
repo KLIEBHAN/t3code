@@ -31,16 +31,19 @@ const layerTest = (
     readonly usageHistoryRetentionDays?: number | "unlimited";
     readonly liveProviderSessionIds?: ReadonlySet<string>;
     readonly isLive?: (providerSessionId: string) => boolean;
+    readonly onIsLive?: (providerSessionId: string) => Effect.Effect<boolean>;
   } = {},
 ) => {
   const liveIds = options.liveProviderSessionIds ?? new Set<string>();
   const providerSessions = Layer.succeed(ProviderSessionManager.ProviderSessionManagerV2, {
     isLive: (providerSessionId: ProviderSessionId) =>
-      Effect.succeed(
-        options.isLive
-          ? options.isLive(String(providerSessionId))
-          : liveIds.has(String(providerSessionId)),
-      ),
+      options.onIsLive
+        ? options.onIsLive(String(providerSessionId))
+        : Effect.succeed(
+            options.isLive
+              ? options.isLive(String(providerSessionId))
+              : liveIds.has(String(providerSessionId)),
+          ),
   } as ProviderSessionManager.ProviderSessionManagerV2Shape);
   return Layer.mergeAll(
     SqlitePersistence.layerMemory,
@@ -144,7 +147,7 @@ const writeSessions = (
     }
   });
 
-const writeProviderSession = (providerSessionId: string, threadId: string, status: string) =>
+const writeProviderSession = (providerSessionId: string, threadId: string | null, status: string) =>
   Effect.flatMap(
     SqlClient.SqlClient,
     (sql) => sql`
@@ -293,6 +296,13 @@ it("releases settled threads only past retention and protects live, family, and 
     }),
     baseThread("settled-parent", old),
     baseThread("settled-native-child", { ...old, parentThreadId: "settled-parent" }),
+    baseThread("settled-parent-with-purged-child", old),
+    baseThread("purged-native-child", {
+      deleted: true,
+      title: DELETED_THREAD_TITLE,
+      deletedAt: "2026-12-10T12:00:00.000Z",
+      parentThreadId: "settled-parent-with-purged-child",
+    }),
   ];
   const released = SessionFiles.releasedSessions(
     threads.map((thread) => ({
@@ -302,17 +312,27 @@ it("releases settled threads only past retention and protects live, family, and 
     })),
     threads,
     {
-      deletedBeforeMs: null,
+      deletedBeforeMs: DateTime.toEpochMillis(ago({ days: 1 })),
       settledBeforeMs: DateTime.toEpochMillis(ago({ days: 14 })),
       liveProviderSessionIds: new Set(["provider-session:live"]),
       liveThreadIds: new Set(["live-thread"]),
       nativeSubagents: [
         { parentThreadId: "parent-with-pinned-child", childThreadId: "pinned-native-child" },
         { parentThreadId: "settled-parent", childThreadId: "settled-native-child" },
+        {
+          parentThreadId: "settled-parent-with-purged-child",
+          childThreadId: "purged-native-child",
+        },
       ],
     },
   );
-  assert.deepEqual([...released].sort(), ["old-settled", "settled-native-child", "settled-parent"]);
+  // A purged native child stays while its parent still exists; its settled parent still frees its own session.
+  assert.deepEqual([...released].sort(), [
+    "old-settled",
+    "settled-native-child",
+    "settled-parent",
+    "settled-parent-with-purged-child",
+  ]);
 });
 
 it.effect("removes the session files of deleted threads and nothing else", () =>
@@ -452,6 +472,8 @@ it.effect(
       const recentSettled = session(8);
       const standing = session(9);
       const pendingSubagent = hexSession("c");
+      const boundLiveError = hexSession("d");
+      const scheduled = hexSession("e");
       const deletedOnly = hexSession("b");
 
       yield* writeThread({
@@ -515,6 +537,18 @@ it.effect(
         payload: settledPayload(ago({ days: 20 })),
       });
       yield* writeThread({
+        threadId: "bound-live-error",
+        title: "Error session bound via bindings table",
+        updatedAt: ago({ days: 20 }),
+        payload: settledPayload(ago({ days: 20 })),
+      });
+      yield* writeThread({
+        threadId: "scheduled",
+        title: "Settled with enabled scheduled task",
+        updatedAt: ago({ days: 20 }),
+        payload: settledPayload(ago({ days: 20 })),
+      });
+      yield* writeThread({
         threadId: "deleted-only",
         title: DELETED_THREAD_TITLE,
         deletedAt: ago({ days: 3 }),
@@ -532,22 +566,43 @@ it.effect(
       yield* writeSessions("recent-settled", recentSettled);
       yield* writeSessions("standing", standing);
       yield* writeSessions("pending-subagent", pendingSubagent);
+      yield* writeSessions("bound-live-error", boundLiveError);
+      yield* writeSessions("scheduled", scheduled);
       yield* writeSessions("deleted-only", deletedOnly);
 
       yield* writeProviderSession("ps:idle-ready", "idle-ready", "ready");
       yield* writeProviderSession("ps:live-ready", "live-ready", "ready");
       yield* writeProviderSession("ps:starting", "starting-db", "starting");
+      yield* writeProviderSession("ps:bound-error", null, "error");
+      yield* sql`
+        INSERT INTO orchestration_v2_projection_provider_session_bindings (
+          provider_session_id, thread_id
+        )
+        VALUES ('ps:bound-error', 'bound-live-error')
+      `;
       // Unfinished subagent task also protects a settled parent.
       yield* sql`
-      INSERT INTO orchestration_v2_projection_subagents (
-        subagent_id, thread_id, parent_node_id, provider, child_thread_id, origin, status,
-        updated_at, payload_json
-      )
-      VALUES (
-        'sub:active', 'pending-subagent', 'node', 'antigravity', null, 'delegated', 'running',
-        '2026-01-01T00:00:00.000Z', '{}'
-      )
-    `;
+        INSERT INTO orchestration_v2_projection_subagents (
+          subagent_id, thread_id, parent_node_id, provider, child_thread_id, origin, status,
+          updated_at, payload_json
+        )
+        VALUES (
+          'sub:active', 'pending-subagent', 'node', 'antigravity', null, 'app_owned', 'running',
+          '2026-01-01T00:00:00.000Z', '{}'
+        )
+      `;
+      yield* sql`
+        INSERT INTO scheduled_tasks (
+          task_id, title, prompt, enabled, schedule_json, project_id, thread_id,
+          workspace_strategy_json, model_selection_json, runtime_mode, interaction_mode,
+          created_by, creation_source, created_at, updated_at, last_run_status, run_count
+        )
+        VALUES (
+          'task:monthly', 'Monthly check', 'check', 1, '{}', 'project', 'scheduled',
+          '{}', '{}', 'full-access', 'default', 'user', 'user',
+          '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z', 'never', 0
+        )
+      `;
 
       const profile = yield* writeProfile(
         [
@@ -559,6 +614,8 @@ it.effect(
           recentSettled,
           standing,
           pendingSubagent,
+          boundLiveError,
+          scheduled,
           deletedOnly,
         ],
         ago({ days: 100 }),
@@ -590,6 +647,8 @@ it.effect(
         recentSettled,
         standing,
         pendingSubagent,
+        boundLiveError,
+        scheduled,
         deletedOnly,
       ]) {
         assert.equal(yield* profile.left(kept), 4);
@@ -600,7 +659,7 @@ it.effect(
           onDelete: false,
           onSettle: true,
           settledHistoryRetentionDays: 14,
-          liveProviderSessionIds: new Set(["ps:live-ready"]),
+          liveProviderSessionIds: new Set(["ps:live-ready", "ps:bound-error"]),
         }),
       ),
     ),
@@ -702,7 +761,7 @@ it.effect("skips a settled session whose runtime becomes live before removal", (
 
     const summary = yield* yield* SessionFiles.makePass;
 
-    assert.deepInclude(summary, { sessions: 0, recentSessions: 1 });
+    assert.deepInclude(summary, { sessions: 0, recentSessions: 0 });
     assert.equal(yield* profile.left(reopened), 4);
   }).pipe(
     Effect.provide(
@@ -713,6 +772,156 @@ it.effect("skips a settled session whose runtime becomes live before removal", (
         isLive: () => {
           checks += 1;
           return checks > 1;
+        },
+      }),
+    ),
+  );
+});
+
+it.effect(
+  "re-plans the family right before removal when a parent is pinned or a run fork appears mid-pass",
+  () => {
+    let probeCount = 0;
+    let mutateMidPass: (() => Effect.Effect<void>) | undefined;
+    return Effect.gen(function* () {
+      yield* TestClock.setTime(DateTime.toEpochMillis(NOW));
+      const sql = yield* SqlClient.SqlClient;
+      const childSession = session(1);
+      const forkedSourceSession = session(2);
+
+      // Family 1: parent pinned mid-pass must protect its settled child.
+      yield* writeThread({
+        threadId: "root-1",
+        title: "Parent",
+        updatedAt: ago({ days: 20 }),
+        payload: settledPayload(ago({ days: 20 }), {
+          lineage: { parentThreadId: null, rootThreadId: "root-1", relationshipToParent: null },
+        }),
+      });
+      yield* writeThread({
+        threadId: "child-1",
+        title: "Child",
+        updatedAt: ago({ days: 20 }),
+        payload: settledPayload(ago({ days: 20 }), {
+          lineage: {
+            parentThreadId: "root-1",
+            rootThreadId: "root-1",
+            relationshipToParent: "subagent",
+          },
+        }),
+      });
+      // Family 2: a new run fork created mid-pass must protect its settled source.
+      yield* writeThread({
+        threadId: "source-2",
+        title: "Fork source",
+        updatedAt: ago({ days: 20 }),
+        payload: settledPayload(ago({ days: 20 }), {
+          lineage: { parentThreadId: null, rootThreadId: "source-2", relationshipToParent: null },
+        }),
+      });
+
+      yield* writeSessions("child-1", childSession, [], { providerSessionId: "ps:child-1" });
+      yield* writeSessions("source-2", forkedSourceSession, [], {
+        providerSessionId: "ps:source-2",
+      });
+      yield* writeProviderSession("ps:child-1", "child-1", "ready");
+      yield* writeProviderSession("ps:source-2", "source-2", "ready");
+
+      const profile = yield* writeProfile([childSession, forkedSourceSession], ago({ days: 100 }));
+
+      mutateMidPass = () =>
+        Effect.gen(function* () {
+          yield* sql`
+            UPDATE orchestration_v2_projection_threads
+            SET payload_json = json_set(payload_json, '$.pinnedAt', ${iso(NOW)}),
+                updated_at = ${iso(NOW)}
+            WHERE thread_id = 'root-1'
+          `;
+          yield* sql`
+            INSERT INTO orchestration_v2_projection_threads (
+              thread_id, project_id, title, default_provider, runtime_mode, interaction_mode,
+              created_at, updated_at, archived_at, deleted_at, payload_json
+            )
+            VALUES (
+              'fork-2', 'project', 'Live fork', 'antigravity', 'full-access', 'default',
+              '2026-01-01T00:00:00.000Z', ${iso(NOW)}, null, null,
+              ${JSON.stringify({
+                lineage: {
+                  parentThreadId: "source-2",
+                  rootThreadId: "source-2",
+                  relationshipToParent: "fork",
+                },
+                forkedFrom: { type: "run", threadId: "source-2" },
+              })}
+            )
+          `;
+        }).pipe(Effect.ignore);
+
+      const summary = yield* yield* SessionFiles.makePass;
+
+      assert.deepInclude(summary, { sessions: 0, recentSessions: 0 });
+      assert.equal(yield* profile.left(childSession), 4);
+      assert.equal(yield* profile.left(forkedSourceSession), 4);
+    }).pipe(
+      Effect.provide(
+        layerTest({
+          onDelete: false,
+          onSettle: true,
+          settledHistoryRetentionDays: 14,
+          onIsLive: () => {
+            probeCount += 1;
+            // First 2 probes belong to the initial snapshot; trigger mid-pass edits on probe 3.
+            if (probeCount === 3 && mutateMidPass !== undefined) {
+              const run = mutateMidPass;
+              mutateMidPass = undefined;
+              return run().pipe(Effect.as(false));
+            }
+            return Effect.succeed(false);
+          },
+        }),
+      ),
+    );
+  },
+);
+
+it.effect("skips settled sessions when the trim age is raised mid-pass", () => {
+  let probeCount = 0;
+  let raiseAge: (() => Effect.Effect<void>) | undefined;
+  return Effect.gen(function* () {
+    yield* TestClock.setTime(DateTime.toEpochMillis(NOW));
+    const settingsService = yield* Settings.ServerSettingsService;
+    const aged = session(1);
+    yield* writeThread({
+      threadId: "aged",
+      title: "Settled 20d",
+      updatedAt: ago({ days: 20 }),
+      payload: settledPayload(ago({ days: 20 })),
+    });
+    yield* writeSessions("aged", aged, [], { providerSessionId: "ps:aged" });
+    yield* writeProviderSession("ps:aged", "aged", "ready");
+    const profile = yield* writeProfile([aged], ago({ days: 100 }));
+    raiseAge = () =>
+      settingsService.updateSettings({ settledHistoryRetentionDays: 30 }).pipe(Effect.ignore);
+
+    const summary = yield* yield* SessionFiles.makePass;
+
+    assert.deepInclude(summary, { sessions: 0, recentSessions: 0 });
+    assert.equal(yield* profile.left(aged), 4);
+  }).pipe(
+    Effect.provide(
+      layerTest({
+        onDelete: false,
+        onSettle: true,
+        settledHistoryRetentionDays: 14,
+        onIsLive: () => {
+          probeCount += 1;
+          // Probe 1 runs during the initial snapshot, so the age rises before confirmBeforeRemove.
+          if (probeCount === 1 && raiseAge !== undefined) {
+            const run = raiseAge;
+            raiseAge = undefined;
+            return run().pipe(Effect.as(false));
+          }
+          return Effect.succeed(false);
         },
       }),
     ),
