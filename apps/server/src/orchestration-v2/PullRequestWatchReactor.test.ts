@@ -1212,13 +1212,14 @@ it.layer(layerTest)("PullRequestWatchReactor", (it) => {
   const createWatchedThread = Effect.fnUntraced(function* (name: string, reopened = false) {
     const orchestrator = yield* Orchestrator.OrchestratorV2;
     const threadId = ThreadId.make(`pr-wake-${name}`);
+    const projectId = ProjectId.make(`${threadId}-project`);
     yield* orchestrator.dispatch({
       type: "thread.create",
       createdBy: "user",
       creationSource: "web",
       commandId: CommandId.make(`${threadId}-create`),
       threadId,
-      projectId: ProjectId.make(`${threadId}-project`),
+      projectId,
       title: "Watch wake",
       modelSelection,
       runtimeMode: "full-access",
@@ -1260,8 +1261,142 @@ it.layer(layerTest)("PullRequestWatchReactor", (it) => {
       watch = (yield* orchestrator.getThreadShell(threadId))?.pullRequests?.[0]?.watch;
       assert.isDefined(watch);
     }
-    return { threadId, key, watch, snapshotSyncedAt };
+    return { threadId, projectId, key, watch, snapshotSyncedAt };
   });
+
+  const watchWithoutFingerprint = Effect.fnUntraced(function* (name: string) {
+    const { threadId, projectId, key, snapshotSyncedAt } = yield* createWatchedThread(name);
+    const following = yield* Deferred.make<void>();
+    const host = {
+      detail: watchedPullRequestDetail({ projectId, number: key.number, at: snapshotSyncedAt }),
+      reads: 0,
+    };
+    const source = layerWatchSource({
+      detail: (ref) =>
+        Effect.sync(() => {
+          if (ref.projectId === projectId) host.reads++;
+          return host.detail;
+        }),
+      changes: () => Effect.succeed(Stream.fromEffectDrain(Deferred.succeed(following, undefined))),
+    });
+    const reactor = yield* PullRequestWatchReactor.makeFromSource.pipe(
+      Effect.provide(Layer.merge(NodeCrypto.layer, source)),
+    );
+    return { threadId, key, host, reactor, following };
+  });
+
+  it.effect("keeps polling an empty check list after a push without a host fingerprint", () =>
+    Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const { threadId, host, reactor } = yield* watchWithoutFingerprint("late-ci");
+      const watch = Effect.map(
+        orchestrator.getThreadShell(threadId),
+        (thread) => thread?.pullRequests?.[0]?.watch,
+      );
+      yield* reactor.sweep;
+      yield* orchestrator.dispatch({
+        type: "thread.pull-request-watch.checks-reopen",
+        commandId: CommandId.make(`${threadId}-push`),
+        threadId,
+        afterPush: true,
+      });
+      host.detail = { ...host.detail, headSha: "bbbbbbbbbb", checks: [] };
+      yield* reactor.sweep;
+      assert.isTrue((yield* watch)?.checksPending);
+      host.detail = {
+        ...host.detail,
+        checks: [{ name: "lint", status: "success", description: null, url: null }],
+      };
+      yield* TestClock.adjust("2 minutes");
+      yield* reactor.sweep;
+      assert.isTrue((yield* watch)?.passed);
+      yield* reactor.sweep;
+      assert.equal(host.reads, 3);
+    }),
+  );
+
+  it.effect.each(["link", "thread"] as const)(
+    "wakes on a changed %s snapshot without waiting for a sweep",
+    (mode) =>
+      Effect.gen(function* () {
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const sink = yield* EventSink.EventSinkV2;
+        const { threadId, key, host, reactor, following } = yield* watchWithoutFingerprint(
+          `snapshot-${mode}`,
+        );
+        const snapshot = {
+          state: "open" as const,
+          title: host.detail.title,
+          headBranch: "feature",
+          baseBranch: "main",
+          isDraft: false,
+          updatedAt: null,
+          syncedAt: host.detail.updatedAt,
+        };
+        const sync = (title: string, checksState: "pending" | "passing") =>
+          orchestrator.dispatch({
+            type: "thread.pull-request-link.sync",
+            commandId: CommandId.make(`${threadId}-${title}`),
+            threadId,
+            ...key,
+            snapshot: { ...snapshot, title, checksState },
+            stack: null,
+          });
+        host.detail = {
+          ...host.detail,
+          checks: [{ name: "lint", status: "pending", description: null, url: null }],
+        };
+        yield* sync("initial", "pending");
+        yield* reactor.start();
+        yield* Deferred.await(following);
+        yield* sync("renamed", "pending");
+        const afterSequence = yield* sink.latestSequence({ threadId });
+        host.detail = {
+          ...host.detail,
+          checks: [{ name: "lint", status: "success", description: null, url: null }],
+        };
+        if (mode === "link") {
+          yield* sync("green", "passing");
+        } else {
+          const projections = yield* ProjectionStore.ProjectionStoreV2;
+          const thread = yield* projections.getThread(threadId);
+          const now = yield* DateTime.now;
+          yield* sink.commitCommand({
+            commandId: CommandId.make(`${threadId}-green`),
+            threadId,
+            commandType: "thread.pull-request.sync",
+            acceptedAt: now,
+            events: [
+              {
+                id: EventId.make(`${threadId}-green`),
+                type: "thread.pull-request-synced",
+                threadId,
+                occurredAt: now,
+                payload: {
+                  ...thread,
+                  pullRequests: (thread.pullRequests ?? []).map((link) => ({
+                    ...link,
+                    snapshot: { ...snapshot, checksState: "passing" as const },
+                  })),
+                },
+              },
+            ],
+            effects: [],
+          });
+        }
+        yield* sink.stream({ threadId, afterSequence }).pipe(
+          Stream.filter(({ event }) => event.type === "message.updated"),
+          Stream.take(1),
+          Stream.runDrain,
+        );
+        const { messages } = yield* orchestrator.getThreadRecords(threadId, ["messages"]);
+        assert.deepEqual(
+          messages.map((message) => message.notification?.summary),
+          ["#7: checks passed"],
+        );
+        assert.equal(host.reads, 2);
+      }),
+  );
 
   it.effect("holds a wake queued before a push until the watch reads the new head", () =>
     Effect.gen(function* () {

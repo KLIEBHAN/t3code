@@ -113,6 +113,7 @@ interface WatchTarget {
   readonly thread: ProjectionStore.ProjectionThreadPullRequests;
   readonly link: ThreadPullRequestLink;
   readonly watch: ThreadPullRequestWatch;
+  readonly snapshot: string;
 }
 
 interface WatchGroup {
@@ -138,7 +139,7 @@ interface LastRead {
   readonly fingerprint: string;
   readonly inFlight: boolean;
   readonly remarksComplete: boolean;
-  readonly watches: ReadonlySet<string>;
+  readonly watches: ReadonlyMap<string, string>;
   readonly status: string | null;
   readonly remarks: string | null;
 }
@@ -164,8 +165,6 @@ interface HeldWake {
   readonly reason?: WatchEndReason;
 }
 
-const watchKey = ({ thread, watch }: WatchTarget) => `${thread.id} ${watch.startedAt}`;
-
 type WatchEndReason =
   | "merged"
   | "closed"
@@ -177,6 +176,7 @@ type WatchEndReason =
   | "stopped";
 
 interface WatchLife {
+  readonly groupKey: string;
   readonly threadId: string;
   readonly pullRequest: string;
   readonly startedAt: number;
@@ -193,8 +193,7 @@ const lifeKey = ({ thread, link, watch }: WatchTarget) => lifeKeyOf(thread.id, l
 
 const minutes = (ms: number) => Math.max(0, Math.round(ms / 60_000));
 
-const snapshotFingerprint = ({ link }: WatchTarget) => {
-  const snapshot = link.snapshot;
+const snapshotFingerprint = ({ snapshot }: ThreadPullRequestLink) => {
   return snapshot === null
     ? ""
     : [
@@ -214,7 +213,7 @@ function planRead(
   fingerprint: ProviderChangeRequestWatchFingerprint | null,
   now: number,
 ): ReadPlan {
-  if (last === undefined || group.targets.some((target) => !last.watches.has(watchKey(target)))) {
+  if (last === undefined || group.targets.some((target) => !last.watches.has(lifeKey(target)))) {
     return { detail: true, activity: true };
   }
   // Nothing on the host changes when the no-checks deadline passes, or when a push to another
@@ -313,9 +312,11 @@ export const makeWithSource = Effect.fn("PullRequestWatchReactor.makeWithSource"
     const existing = lives.get(lifeKey(target));
     if (existing !== undefined) return existing;
     const startedAt = Date.parse(target.watch.startedAt);
+    const pullRequest = threadPullRequestKeyOf(target.link);
     const life: WatchLife = {
+      groupKey: `${target.thread.projectId} ${pullRequest}`,
       threadId: target.thread.id,
-      pullRequest: threadPullRequestKeyOf(target.link),
+      pullRequest,
       startedAt,
       headSha: target.watch.headSha,
       pushedAt: startedAt,
@@ -694,7 +695,7 @@ export const makeWithSource = Effect.fn("PullRequestWatchReactor.makeWithSource"
     const plan = planRead(group, last, fingerprint, now);
     if (!plan.detail) return;
     const newWatch =
-      last === undefined || group.targets.some((target) => !last.watches.has(watchKey(target)));
+      last === undefined || group.targets.some((target) => !last.watches.has(lifeKey(target)));
     let pending = newWatch ? undefined : last.pending;
     const restart = last?.remarksComplete === false && !pending;
     if (newWatch || restart || (fingerprint !== null && last.remarks !== fingerprint.remarks)) {
@@ -853,7 +854,7 @@ export const makeWithSource = Effect.fn("PullRequestWatchReactor.makeWithSource"
         (detail.headSha !== undefined && detail.headSha !== watch.headSha) ||
         now - Date.parse(watch.pushedAt) >= PUSH_GRACE_MS,
     );
-    lastReads.set(group.key, {
+    const read = {
       ...(pending && { pending }),
       ...(deferredThrough !== undefined && { deferredThrough }),
       at:
@@ -867,12 +868,15 @@ export const makeWithSource = Effect.fn("PullRequestWatchReactor.makeWithSource"
       remarksComplete: plan.activity
         ? remarks !== null && !reread
         : (last?.remarksComplete ?? false),
-      watches: new Set(targets.map(watchKey)),
+      watches: new Map(targets.map((target) => [lifeKey(target), target.snapshot])),
       status: fingerprint?.status ?? null,
       remarks: fingerprint?.remarks ?? null,
-    });
+    };
+    lastReads.set(group.key, read);
     yield* eachTarget({ ...group, targets }, (target) => {
       const report = evaluatePullRequestWatch(target.watch, detail, remarks, now);
+      // Fork: CI may not have registered any checks yet on a newly pushed head.
+      read.inFlight ||= !report.exhausted && report.next.checksPending === true;
       if (report.changes.length > 0) {
         const wake = {
           ...pullRequestWatchMessage({
@@ -912,7 +916,7 @@ export const makeWithSource = Effect.fn("PullRequestWatchReactor.makeWithSource"
         link.watch === undefined ||
         (changed !== undefined && threadPullRequestKeyOf(link) !== changed)
           ? []
-          : [{ thread, link, watch: link.watch }],
+          : [{ thread, link, watch: link.watch, snapshot: snapshotFingerprint(link) }],
       ),
     );
     if (changed === undefined) {
@@ -923,10 +927,10 @@ export const makeWithSource = Effect.fn("PullRequestWatchReactor.makeWithSource"
         { discard: true },
       );
     }
-    for (const target of targets) lifeOf(target);
     const byPullRequest = new Map<string, Array<WatchTarget>>();
     const ending: Array<readonly [WatchTarget, WatchEndReason]> = [];
     for (const target of targets) {
+      const { groupKey } = lifeOf(target);
       const reason = endsWithoutRead(target);
       if (reason !== undefined) {
         ending.push([target, reason]);
@@ -935,13 +939,12 @@ export const makeWithSource = Effect.fn("PullRequestWatchReactor.makeWithSource"
       // The watch must survive a failed handoff, but it cannot wake the source during the move.
       if (target.thread.handoff?.state === "departing") continue;
       // Group by project because checkout access differs; one failure must not end another project's watches.
-      const key = `${target.thread.projectId} ${threadPullRequestKeyOf(target.link)}`;
-      byPullRequest.set(key, [...(byPullRequest.get(key) ?? []), target]);
+      byPullRequest.set(groupKey, [...(byPullRequest.get(groupKey) ?? []), target]);
     }
     const groups = [...byPullRequest].map(([key, members]): WatchGroup => ({
       key,
       targets: members,
-      fingerprint: [...new Set(members.map(snapshotFingerprint))].toSorted().join("\n"),
+      fingerprint: [...new Set(members.map((target) => target.snapshot))].toSorted().join("\n"),
     }));
     if (changed === undefined) {
       currentGroups = groups;
@@ -1135,16 +1138,29 @@ export const makeWithSource = Effect.fn("PullRequestWatchReactor.makeWithSource"
     // clears a watch's checks answer, and its queued wakes wait for the read that sets it again.
     yield* forkParked(
       Stream.runForEach(engine.streamDomainEvents, (event) => {
-        if (event.type !== "thread.pull-request-synced") return Effect.void;
-        const unread = visibleThreadPullRequests(event.payload.pullRequests ?? []).flatMap((link) =>
-          link.watch === undefined ||
-          // Fork: a pre-seeded watch needs no first read, but a push or rerun still clears its answer.
-          (link.watch.checksPending !== undefined &&
-            (link.watch.awaitingBaseline === undefined ||
-              lives.has(lifeKeyOf(event.threadId, link, link.watch))))
-            ? []
-            : [threadPullRequestKeyOf(link)],
-        );
+        if (
+          event.type !== "thread.pull-request-synced" &&
+          event.type !== "thread.pull-request-link-updated"
+        ) {
+          return Effect.void;
+        }
+        // Fork: the sync reactor and our own watch writes both update individual links.
+        const links =
+          event.type === "thread.pull-request-link-updated"
+            ? [event.payload]
+            : (event.payload.pullRequests ?? []);
+        const unread = visibleThreadPullRequests(links).flatMap((link) => {
+          if (!link.watch) return [];
+          const key = lifeKeyOf(event.threadId, link, link.watch);
+          const life = lives.get(key);
+          const prior = life && lastReads.get(life.groupKey)?.watches.get(key);
+          const needsBaseline = link.watch.awaitingBaseline !== undefined && !life;
+          return (event.type === "thread.pull-request-synced" &&
+            (link.watch.checksPending === undefined || needsBaseline)) ||
+            (prior !== undefined && prior !== snapshotFingerprint(link))
+            ? [threadPullRequestKeyOf(link)]
+            : [];
+        });
         return Effect.forEach(new Set(unread), readOnChange, { discard: true });
       }).pipe(Effect.catchCause(logFailure("pull request watch event stream failed", {}))),
     );
