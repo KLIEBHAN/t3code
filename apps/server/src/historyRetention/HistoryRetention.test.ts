@@ -1,4 +1,3 @@
-import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
 import {
@@ -25,64 +24,26 @@ import * as Statement from "effect/sql/Statement";
 import * as TestClock from "effect/testing/TestClock";
 
 import * as ServerConfig from "../config.ts";
+import * as CommandReceiptStore from "../orchestration-v2/CommandReceiptStore.ts";
+import * as EffectWorker from "../orchestration-v2/EffectWorker.ts";
 import * as EventSink from "../orchestration-v2/EventSink.ts";
-import * as EventStore from "../orchestration-v2/EventStore.ts";
-import * as ProjectionMaintenance from "../orchestration-v2/ProjectionMaintenance.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
+import * as ProviderAdapterRegistry from "../orchestration-v2/ProviderAdapterRegistry.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
 import * as OrchestrationEventStore from "../persistence/OrchestrationEventStore.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import { ServerActivation } from "../serverActivation.ts";
 import * as Settings from "../serverSettings.ts";
+import * as ProviderReplayHarness from "../../testkit/ProviderReplayHarness.ts";
 import * as HistoryRetention from "./HistoryRetention.ts";
 import { KEPT_OUTPUT_CHARACTERS } from "./trimToolOutput.ts";
 
 const database = SqlitePersistence.layerMemory;
-const stores = Layer.mergeAll(
-  database,
-  EventStore.layer.pipe(Layer.provideMerge(database)),
-  ProjectionStore.layer.pipe(Layer.provide(NodeCrypto.layerDigest), Layer.provideMerge(database)),
+const runtime = ProviderReplayHarness.layerWithRegistry(
+  { name: "history-retention" },
+  ProviderAdapterRegistry.layerFromAdapters([]),
+  { databaseLayer: database, runEffectWorker: false },
 );
-const eventSink = EventSink.layer.pipe(Layer.provide(stores));
-const maintenance = ProjectionMaintenance.layer.pipe(Layer.provide(stores));
-// What a delete does to the projections: the orchestrator's check of onlyIfSettledAt, the
-// tombstone event, then the purge the delete queues.
-const threadDeletion = Layer.unwrap(
-  Effect.gen(function* () {
-    const sink = yield* EventSink.EventSinkV2;
-    const projections = yield* ProjectionStore.ProjectionStoreV2;
-    const { purgeDeletedThread } = yield* ProjectionMaintenance.ProjectionMaintenanceV2;
-    return Layer.mock(ThreadManagementService.ThreadManagementService)({
-      dispatch: (command) =>
-        Effect.gen(function* () {
-          if (command.type !== "thread.delete") return yield* Effect.die(command.type);
-          const { thread } = yield* projections.getThreadProjection(command.threadId);
-          if (
-            command.onlyIfSettledAt === undefined ||
-            thread.settledAt === null ||
-            DateTime.toEpochMillis(command.onlyIfSettledAt) !==
-              DateTime.toEpochMillis(thread.settledAt)
-          ) {
-            return { sequence: 0, storedEvents: [] };
-          }
-          const storedEvents = yield* sink.write({
-            events: [
-              {
-                id: EventId.make(`event:${command.commandId}`),
-                type: "thread.deleted",
-                threadId: thread.id,
-                providerInstanceId,
-                occurredAt: NOW,
-                payload: { ...thread, deletedAt: NOW, updatedAt: NOW },
-              },
-            ],
-          });
-          yield* purgeDeletedThread(thread.id);
-          return { sequence: storedEvents.at(-1)?.sequence ?? 0, storedEvents };
-        }).pipe(Effect.orDie),
-    });
-  }),
-).pipe(Layer.provide(Layer.mergeAll(stores, eventSink, maintenance)));
 const layerTest = (settledHistoryRetentionDays: number | null | undefined) => {
   const settings = Settings.ServerSettingsService.layerTest(
     settledHistoryRetentionDays === undefined ? {} : { settledHistoryRetentionDays },
@@ -91,14 +52,16 @@ const layerTest = (settledHistoryRetentionDays: number | null | undefined) => {
     Layer.provideMerge(NodeServices.layer),
   );
   return Layer.mergeAll(
-    stores,
+    database,
+    runtime,
     settings,
     config,
     OrchestrationEventStore.layer.pipe(Layer.provide(database)),
-    eventSink,
     HistoryRetention.layer.pipe(
       Layer.provide(database),
-      Layer.provide(threadDeletion),
+      Layer.provide(ThreadManagementService.layer),
+      Layer.provide(runtime),
+      Layer.provide(CommandReceiptStore.layer.pipe(Layer.provide(database))),
       Layer.provide(settings),
       Layer.provide(config),
       // The schedule stays parked: setting the test clock would start a pass beside the test's own.
@@ -730,6 +693,8 @@ it.effect("deletes the subagent threads of long-settled and of deleted main thre
     const recentBefore = yield* storedItems(recentChild.id);
 
     const summary = yield* retention.run;
+    const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+    yield* worker.drain();
 
     assert.deepInclude(summary, { deletedThreads: 3, threads: 1, items: 3, failedThreads: 0 });
     assert.deepEqual(yield* deletedThreadIds, [child.id, goneMain.id, grandchild.id, orphan.id]);

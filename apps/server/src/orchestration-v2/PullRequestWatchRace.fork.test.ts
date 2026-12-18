@@ -16,13 +16,13 @@ import {
   type ThreadPullRequestWatch,
 } from "@t3tools/contracts";
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
+import { fakePullRequestProvider } from "@t3tools/source-control-testing/fakeSourceControlDriver";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as TestClock from "effect/testing/TestClock";
 
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
-import * as PullRequestService from "../pullRequest/PullRequestService.ts";
 import * as PullRequestWatchService from "../pullRequest/PullRequestWatchService.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import { CodexProviderCapabilities } from "./Adapters/CodexAdapterSupport.ts";
@@ -37,6 +37,7 @@ import * as ThreadManagementService from "./ThreadManagementService.ts";
 import { evaluatePullRequestWatch } from "./pullRequestWatch.ts";
 import * as ProjectionReplay from "../../testkit/ProjectionReplay.ts";
 import * as ProviderReplayHarness from "../../testkit/ProviderReplayHarness.ts";
+import { makePullRequestServiceHarness } from "../../testkit/PullRequestServiceHarness.ts";
 
 const instanceId = ProviderInstanceId.make("codex");
 const modelSelection = { instanceId, model: "gpt-5.1-codex" };
@@ -101,7 +102,7 @@ const makeLayer = () => {
   );
 };
 
-const makeDetail = (overrides: Partial<PullRequestDetail> = {}): PullRequestDetail => ({
+const detailFixture = {
   provider: SourceControlProviderKind.make("forgejo"),
   capabilities: {
     diff: true,
@@ -147,6 +148,12 @@ const makeDetail = (overrides: Partial<PullRequestDetail> = {}): PullRequestDeta
   checks: [],
   mergeCapabilities: { merge: true, squash: true, rebase: false },
   viewer: "fabi",
+} satisfies PullRequestDetail;
+
+const makeDetail = (
+  overrides: { headSha?: string; checks?: ReadonlyArray<PullRequestCheck> } = {},
+) => ({
+  ...detailFixture,
   ...overrides,
 });
 
@@ -174,6 +181,20 @@ const emptyActivity: PullRequestActivity = {
   reviewThreads: [],
   commits: [],
 };
+
+const forgejo = (
+  detail: () => ReturnType<typeof makeDetail>,
+  activity: () => PullRequestActivity,
+) =>
+  makePullRequestServiceHarness({
+    projects: [forgejoProject],
+    providers: [
+      fakePullRequestProvider("forgejo", {
+        getChangeRequest: () => Effect.sync(() => ({ ...detail(), reviewRequestLogins: [] })),
+        getChangeRequestActivity: () => Effect.sync(activity),
+      }),
+    ],
+  });
 
 const createThread = (threadId: ThreadId) =>
   Effect.gen(function* () {
@@ -209,7 +230,7 @@ describe("pull request watch race fixes", () => {
         const orchestrator = yield* Orchestrator.OrchestratorV2;
         const replay = yield* ProjectionReplay.ProjectionReplay;
 
-        let currentDetail = makeDetail({
+        const currentDetail = makeDetail({
           checks: [
             {
               name: "pytest",
@@ -235,28 +256,10 @@ describe("pull request watch race fixes", () => {
           commentCount: 2,
         };
 
-        const pullRequestLayer = Layer.mock(PullRequestService.PullRequestService)({
-          withSharedProjectReads: (effect) => effect,
-          addressedProject: () => Effect.succeed(forgejoProject),
-          invalidate: () => Effect.void,
-          watchFingerprint: () => Effect.succeed(null),
-          summary: () =>
-            Effect.sync(() => ({
-              projectId: PROJECT_ID,
-              provider: SourceControlProviderKind.make("forgejo"),
-              host: "forgejo.internal",
-              repository: "fabi/docker-proxy",
-              number: 39,
-              title: currentDetail.title,
-              url: currentDetail.url,
-              state: currentDetail.state,
-              headBranch: currentDetail.headBranch,
-              baseBranch: currentDetail.baseBranch,
-              updatedAt: currentDetail.updatedAt,
-            })),
-          detail: () => Effect.sync(() => currentDetail),
-          activity: () => Effect.sync(() => currentActivity),
-        });
+        const { layer: pullRequestLayer } = yield* forgejo(
+          () => currentDetail,
+          () => currentActivity,
+        );
 
         const serviceLayer = PullRequestWatchService.layer.pipe(
           Layer.provide(Layer.mergeAll(pullRequestLayer, NodeCrypto.layer)),
@@ -341,33 +344,10 @@ describe("pull request watch race fixes", () => {
         ];
         let comments: ReadonlyArray<PullRequestComment> = [];
 
-        const pullRequestLayer = Layer.mock(PullRequestService.PullRequestService)({
-          withSharedProjectReads: (effect) => effect,
-          addressedProject: () => Effect.succeed(forgejoProject),
-          invalidate: () => Effect.void,
-          watchFingerprint: () => Effect.succeed(null),
-          summary: () =>
-            Effect.sync(() => ({
-              projectId: PROJECT_ID,
-              provider: SourceControlProviderKind.make("forgejo"),
-              host: "forgejo.internal",
-              repository: "fabi/docker-proxy",
-              number: 39,
-              title: "PR 39",
-              url: watchTarget.url,
-              state: "open",
-              headBranch: "feat/job-id",
-              baseBranch: "main",
-              updatedAt: "2026-11-22T17:45:44Z",
-            })),
-          detail: () => Effect.sync(() => makeDetail({ checks })),
-          activity: () =>
-            Effect.sync(() => ({
-              ...emptyActivity,
-              comments,
-              commentCount: comments.length,
-            })),
-        });
+        const { layer: pullRequestLayer, service } = yield* forgejo(
+          () => makeDetail({ checks }),
+          () => ({ ...emptyActivity, comments, commentCount: comments.length }),
+        );
 
         const serviceLayer = PullRequestWatchService.layer.pipe(
           Layer.provide(Layer.mergeAll(pullRequestLayer, NodeCrypto.layer)),
@@ -396,6 +376,14 @@ describe("pull request watch race fixes", () => {
         comments = [
           makeComment("55900", "codex-reviewer", "2026-11-22T17:45:38Z", "Approved", "approved"),
         ];
+        yield* service.invalidate({
+          reference: {
+            projectId: PROJECT_ID,
+            host: "forgejo.internal",
+            repository: "fabi/docker-proxy",
+            number: 39,
+          },
+        });
         const reactor = yield* PullRequestWatchReactor.make.pipe(
           Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer, pullRequestLayer)),
         );
@@ -503,18 +491,10 @@ describe("pull request watch race fixes", () => {
         ];
         let comments: ReadonlyArray<PullRequestComment> = [];
 
-        const pullRequestLayer = Layer.mock(PullRequestService.PullRequestService)({
-          withSharedProjectReads: (effect) => effect,
-          invalidate: () => Effect.void,
-          watchFingerprint: () => Effect.succeed(null),
-          detail: () => Effect.sync(() => makeDetail({ headSha, checks })),
-          activity: () =>
-            Effect.sync(() => ({
-              ...emptyActivity,
-              comments,
-              commentCount: comments.length,
-            })),
-        });
+        const { layer: pullRequestLayer } = yield* forgejo(
+          () => makeDetail({ headSha, checks }),
+          () => ({ ...emptyActivity, comments, commentCount: comments.length }),
+        );
 
         const reactor = yield* PullRequestWatchReactor.make.pipe(
           Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer, pullRequestLayer)),
