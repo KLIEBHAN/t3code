@@ -78,8 +78,9 @@ const changeRequestsMergedByTool = (
     : "any";
 };
 
-/** Checks take minutes; faster sweeps waste the account's shared host quota. */
+/** Full sweeps spend the account's shared host quota on reviews as well as CI. */
 const SWEEP_MINUTES = 2;
+const CHECKS_INTERVAL = "30 seconds";
 /** A push can target another branch, so an unchanged head cannot hold the thread forever. */
 const PUSH_GRACE_MS = 30_000;
 const READ_FAILURE_LIMIT = 8;
@@ -138,6 +139,7 @@ interface LastRead {
   readonly at: number;
   readonly fingerprint: string;
   readonly inFlight: boolean;
+  readonly pendingChecks?: string;
   readonly remarksComplete: boolean;
   readonly watches: ReadonlyMap<string, string>;
   readonly status: string | null;
@@ -206,6 +208,12 @@ const snapshotFingerprint = ({ snapshot }: ThreadPullRequestLink) => {
         snapshot.isDraft,
       ].join(" ");
 };
+
+const checksFingerprint = (checks: PullRequestDetail["checks"]) =>
+  checks
+    .map(({ name, status, required }) => JSON.stringify([name, status, required]))
+    .sort()
+    .join("\n");
 
 function planRead(
   group: WatchGroup,
@@ -291,6 +299,8 @@ export class PullRequestWatchSource extends Context.Service<
     | "detail"
     | "activity"
     | "threadComments"
+    | "checks"
+    | "pollsChecks"
     | "watchFingerprint"
     | "invalidate"
     | "changes"
@@ -697,10 +707,14 @@ export const makeWithSource = Effect.fn("PullRequestWatchReactor.makeWithSource"
   const readGroup = Effect.fn("PullRequestWatchReactor.readGroup")(function* (
     group: WatchGroup,
     fingerprint: ProviderChangeRequestWatchFingerprint | null,
+    seeded = false,
   ) {
     const now = yield* Clock.currentTimeMillis;
     const last = lastReads.get(group.key);
-    const plan = planRead(group, last, fingerprint, now);
+    // Fork: the MCP start already read the reviews. Reuse its cached detail to track running CI.
+    const plan = seeded
+      ? { detail: true, activity: false }
+      : planRead(group, last, fingerprint, now);
     if (!plan.detail) return;
     const newWatch =
       last === undefined || group.targets.some((target) => !last.watches.has(lifeKey(target)));
@@ -862,6 +876,7 @@ export const makeWithSource = Effect.fn("PullRequestWatchReactor.makeWithSource"
         (detail.headSha !== undefined && detail.headSha !== watch.headSha) ||
         now - Date.parse(watch.pushedAt) >= PUSH_GRACE_MS,
     );
+    const running = detail.checks.some((check) => check.status === "pending");
     const read = {
       ...(pending && { pending }),
       ...(deferredThrough !== undefined && { deferredThrough }),
@@ -870,9 +885,11 @@ export const makeWithSource = Effect.fn("PullRequestWatchReactor.makeWithSource"
           ? (threadTails.get(group.key)?.fetchedAt ?? now)
           : last.at,
       fingerprint: group.fingerprint,
-      inFlight:
-        detail.mergeability === "unknown" ||
-        detail.checks.some((check) => check.status === "pending"),
+      inFlight: detail.mergeability === "unknown" || running,
+      ...(running &&
+        pullRequests.pollsChecks(detail.provider) && {
+          pendingChecks: checksFingerprint(detail.checks),
+        }),
       remarksComplete: plan.activity
         ? remarks !== null && !reread
         : (last?.remarksComplete ?? false),
@@ -914,12 +931,42 @@ export const makeWithSource = Effect.fn("PullRequestWatchReactor.makeWithSource"
     });
   });
 
-  /** Every watch, or with `changed`, only that pull request's after its host reported a change. */
-  // The sweep and change reads each name their own span.
+  const pollChecks = Effect.fn("PullRequestWatchReactor.pollChecks")(function* (group: WatchGroup) {
+    const last = lastReads.get(group.key);
+    if (
+      last?.pendingChecks === undefined ||
+      !group.targets.some(({ watch }) => watch.checksPending)
+    )
+      return;
+    // GitLab's fingerprint sees pipeline changes before its cached detail and checks expire.
+    if (last.status !== null) {
+      const fingerprint = yield* fingerprintOf(group);
+      if (fingerprint === "paused" || fingerprint?.status === last.status) return;
+      if (fingerprint !== null) return yield* readGroup(group, fingerprint);
+    }
+    const reference = referenceOf(group);
+    const result = yield* pullRequests.checks(reference);
+    if (
+      !result ||
+      (result.state === "open" && checksFingerprint(result.checks) === last.pendingChecks)
+    )
+      return;
+    // Check results carry no head SHA. Confirm the transition against fresh detail before waking.
+    yield* pullRequests.invalidate({ reference });
+    yield* readGroup(group, null);
+  });
+
+  // Each trigger names its own span.
   const pass = Effect.fnUntraced(function* (
-    changed: string | undefined,
+    trigger: "sweep" | "checks" | { pullRequest: string; seeded: boolean },
     sourceThreadId?: ThreadId,
   ) {
+    if (
+      trigger === "checks" &&
+      !lastReads.values().some((read) => read.pendingChecks !== undefined)
+    ) {
+      return;
+    }
     held = [];
     const threads = yield* projections.getThreadsWithPullRequests();
     // Host feeds are shared, but a thread sync must not spend another project's retries.
@@ -931,12 +978,12 @@ export const makeWithSource = Effect.fn("PullRequestWatchReactor.makeWithSource"
       if (sourceThreadId !== undefined && thread.projectId !== projectId) return [];
       return visibleThreadPullRequests(thread.pullRequests ?? []).flatMap((link) =>
         link.watch === undefined ||
-        (changed !== undefined && threadPullRequestKeyOf(link) !== changed)
+        (typeof trigger === "object" && threadPullRequestKeyOf(link) !== trigger.pullRequest)
           ? []
           : [{ thread, link, watch: link.watch, snapshot: snapshotFingerprint(link) }],
       );
     });
-    if (changed === undefined) {
+    if (trigger === "sweep") {
       const present = new Set(targets.map(lifeKey));
       yield* Effect.forEach(
         [...lives].filter(([key]) => !present.has(key)),
@@ -947,6 +994,12 @@ export const makeWithSource = Effect.fn("PullRequestWatchReactor.makeWithSource"
     const byPullRequest = new Map<string, Array<WatchTarget>>();
     const ending: Array<readonly [WatchTarget, WatchEndReason]> = [];
     for (const target of targets) {
+      if (trigger === "checks") {
+        const last = lastReads.get(
+          `${target.thread.projectId} ${threadPullRequestKeyOf(target.link)}`,
+        );
+        if (last?.pendingChecks === undefined || !last.watches.has(lifeKey(target))) continue;
+      }
       const { groupKey } = lifeOf(target);
       const reason = endsWithoutRead(target);
       if (reason !== undefined) {
@@ -963,7 +1016,7 @@ export const makeWithSource = Effect.fn("PullRequestWatchReactor.makeWithSource"
       targets: members,
       fingerprint: [...new Set(members.map((target) => target.snapshot))].toSorted().join("\n"),
     }));
-    if (changed === undefined) {
+    if (trigger === "sweep") {
       currentGroups = groups;
       for (const cache of [readFailures, lastReads, threadTails]) {
         for (const key of cache.keys()) if (!byPullRequest.has(key)) cache.delete(key);
@@ -983,6 +1036,19 @@ export const makeWithSource = Effect.fn("PullRequestWatchReactor.makeWithSource"
         ),
       { discard: true },
     );
+    if (trigger === "checks" || (trigger !== "sweep" && trigger.seeded)) {
+      yield* Effect.forEach(
+        groups,
+        (group) =>
+          (trigger === "checks" ? pollChecks(group) : readGroup(group, null, true)).pipe(
+            Effect.catchCause(
+              logFailure("pull request watch checks failed", { pullRequest: group.key }),
+            ),
+          ),
+        { concurrency: GROUP_READS, discard: true },
+      );
+      return yield* sendHeld;
+    }
     // Every fingerprint is asked for at once so the host can batch them, and each group reads
     // as soon as its own answer lands rather than waiting on the slowest host.
     const reads = yield* Semaphore.make(GROUP_READS);
@@ -990,7 +1056,7 @@ export const makeWithSource = Effect.fn("PullRequestWatchReactor.makeWithSource"
       groups,
       (group) =>
         // The host just reported a change, so a cached fingerprint may predate it.
-        (changed === undefined
+        (trigger === "sweep"
           ? Effect.void
           : pullRequests.invalidate({ reference: referenceOf(group) })
         ).pipe(
@@ -998,7 +1064,7 @@ export const makeWithSource = Effect.fn("PullRequestWatchReactor.makeWithSource"
           Effect.tap((fingerprint) => {
             const last = lastReads.get(group.key);
             // Open pull request views refresh only when the host state moved.
-            return changed !== undefined &&
+            return trigger !== "sweep" &&
               fingerprint !== null &&
               fingerprint !== "paused" &&
               (last === undefined ||
@@ -1024,7 +1090,7 @@ export const makeWithSource = Effect.fn("PullRequestWatchReactor.makeWithSource"
     yield* sendHeld;
   }, passes.withPermit);
 
-  const sweepPass = pass(undefined).pipe(
+  const sweepPass = pass("sweep").pipe(
     Effect.catchCause(logFailure("pull request watch sweep failed", {})),
     Effect.withSpan("PullRequestWatchReactor.sweep"),
   );
@@ -1033,8 +1099,8 @@ export const makeWithSource = Effect.fn("PullRequestWatchReactor.makeWithSource"
 
   const pullRequestOf = (group: WatchGroup) => threadPullRequestKeyOf(group.targets[0]!.link);
 
-  const readOnChange = (pullRequest: string, sourceThreadId?: ThreadId) =>
-    pass(pullRequest, sourceThreadId).pipe(
+  const readOnChange = (pullRequest: string, sourceThreadId?: ThreadId, seeded = false) =>
+    pass({ pullRequest, seeded }, sourceThreadId).pipe(
       Effect.catchCause(logFailure("pull request watch change read failed", { pullRequest })),
       Effect.withSpan("PullRequestWatchReactor.readOnChange"),
     );
@@ -1166,22 +1232,47 @@ export const makeWithSource = Effect.fn("PullRequestWatchReactor.makeWithSource"
           event.type === "thread.pull-request-link-updated"
             ? [event.payload]
             : (event.payload.pullRequests ?? []);
+        const seeded = new Set<string>();
         const unread = visibleThreadPullRequests(links).flatMap((link) => {
           if (!link.watch) return [];
           const key = lifeKeyOf(event.threadId, link, link.watch);
           const life = lives.get(key);
           const prior = life && lastReads.get(life.groupKey)?.watches.get(key);
           const needsBaseline = link.watch.awaitingBaseline !== undefined && !life;
+          if (
+            !life &&
+            !needsBaseline &&
+            link.watch.checksPending &&
+            link.watch.checksAwaitedSince == null
+          ) {
+            const pullRequest = threadPullRequestKeyOf(link);
+            seeded.add(pullRequest);
+            return [pullRequest];
+          }
           return (event.type === "thread.pull-request-synced" &&
             (link.watch.checksPending === undefined || needsBaseline)) ||
             (prior !== undefined && prior !== snapshotFingerprint(link))
             ? [threadPullRequestKeyOf(link)]
             : [];
         });
-        return Effect.forEach(new Set(unread), (key) => readOnChange(key, event.threadId), {
-          discard: true,
-        });
+        return Effect.forEach(
+          new Set(unread),
+          (key) => readOnChange(key, event.threadId, seeded.has(key)),
+          {
+            discard: true,
+          },
+        );
       }).pipe(Effect.catchCause(logFailure("pull request watch event stream failed", {}))),
+    );
+    yield* forkParked(
+      pullRequests
+        .withSharedProjectReads(pass("checks"))
+        .pipe(
+          Effect.catchCause(logFailure("pull request watch checks pass failed", {})),
+          Effect.withSpan("PullRequestWatchReactor.checks"),
+          Effect.delay(CHECKS_INTERVAL),
+          Effect.forever,
+        ),
     );
     yield* forkParked(
       // Feeds resolve their projects inside the sweep's shared reads, before they fork.

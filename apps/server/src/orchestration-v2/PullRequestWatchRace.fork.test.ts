@@ -191,6 +191,11 @@ const forgejo = (
     providers: [
       fakePullRequestProvider("forgejo", {
         getChangeRequest: () => Effect.sync(() => ({ ...detail(), reviewRequestLogins: [] })),
+        getChangeRequestChecks: () =>
+          Effect.sync(() => {
+            const { state, checks } = detail();
+            return { state, checks };
+          }),
         getChangeRequestActivity: () => Effect.sync(activity),
       }),
     ],
@@ -394,6 +399,46 @@ describe("pull request watch race fixes", () => {
         assert.lengthOf(wakes, 1);
         assert.equal(wakes[0]?.notification?.summary, "#39: checks passed, new comments");
       }).pipe(Effect.provide(makeLayer())),
+  );
+
+  it.effect("polls CI after an MCP watch seeds an existing review between sweeps", () =>
+    Effect.gen(function* () {
+      const threadId = ThreadId.make("race-seeded-checks");
+      yield* createThread(threadId);
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      let status: "pending" | "success" = "pending";
+      let detailReads = 0;
+      const { layer } = yield* forgejo(
+        () => {
+          detailReads++;
+          return makeDetail({ checks: [{ name: "ci", status, description: null, url: null }] });
+        },
+        () => ({
+          ...emptyActivity,
+          commentCount: 1,
+          comments: [
+            makeComment("55900", "reviewer", "2026-11-22T17:45:38Z", "Approved", "approved"),
+          ],
+        }),
+      );
+      const deps = Layer.mergeAll(NodeServices.layer, NodeCrypto.layer, layer);
+      const reactor = yield* PullRequestWatchReactor.make.pipe(Effect.provide(deps));
+      yield* reactor.start();
+      yield* TestClock.adjust("10 seconds");
+      const watches = yield* PullRequestWatchService.PullRequestWatchService.pipe(
+        Effect.provide(PullRequestWatchService.layer.pipe(Layer.provide(deps))),
+      );
+      yield* watches.setWatching({ threadId, target: watchTarget, watching: true });
+      yield* TestClock.adjust("13 seconds");
+      assert.equal(detailReads, 1);
+      status = "success";
+      yield* TestClock.adjust("7 seconds");
+      const { messages } = yield* orchestrator.getThreadRecords(threadId, ["messages"]);
+      assert.deepEqual(
+        messages.flatMap((message) => message.notification?.summary ?? []),
+        ["#39: checks passed"],
+      );
+    }).pipe(Effect.provide(makeLayer())),
   );
 
   it("Gap 2: evaluatePullRequestWatch reports checks-passed and checks-awaiting-approval on baseline when checksPending is true", () => {
