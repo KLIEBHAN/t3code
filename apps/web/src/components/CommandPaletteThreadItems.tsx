@@ -1,10 +1,7 @@
 import { scopedThreadKey, scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { findForMessageMatch, openThreadFindOnQuery } from "./chat/threadFindStore";
 import {
-  claimThreadOpen,
-  getLocalThreadOpensVersion,
   nextShownOrder,
-  subscribeLocalThreadOpens,
   type EnvironmentThreadSearchMatch,
   type ShownOrder,
 } from "@t3tools/client-runtime/state/thread-search";
@@ -47,6 +44,7 @@ import {
   ThreadRowTrailingStatus,
   ThreadSearchPullRequestNumber,
 } from "./ThreadStatusIndicators";
+import { threadOpens } from "~/state/threadOpens";
 
 type PaletteProviderEntry = Pick<
   ProviderInstanceEntry,
@@ -159,10 +157,7 @@ function useThreadActionItems(input: {
   const messages = useMessages();
   const gt = useGT();
   const rawThreads = usePaletteThreadShells();
-  const localOpensVersion = useSyncExternalStore(
-    subscribeLocalThreadOpens,
-    getLocalThreadOpensVersion,
-  );
+  const localOpensVersion = useSyncExternalStore(threadOpens.subscribe, threadOpens.getVersion);
   const threads = withLocalOpensVersion(rawThreads, localOpensVersion);
   const { environments } = useEnvironments();
   const { projectEnvironmentLocationById } = useEnvironmentLookups();
@@ -249,7 +244,7 @@ export function useCommandPaletteThreadItems(input: {
     const isOpen =
       activeThread?.environmentId === thread.environmentId && activeThread.id === thread.id;
     if (threadSearchQuery.trim().length > 0 && !threadSearchQuery.startsWith(">") && !isOpen) {
-      claimThreadOpen(thread.environmentId, thread.id, Date.now());
+      threadOpens.claim(thread.environmentId, thread.id, Date.now());
     }
     if (
       threadSearchQuery.trim().length > 0 &&
