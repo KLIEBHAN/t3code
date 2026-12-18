@@ -1269,20 +1269,20 @@ it.layer(layerTest)("PullRequestWatchReactor", (it) => {
     const following = yield* Deferred.make<void>();
     const host = {
       detail: watchedPullRequestDetail({ projectId, number: key.number, at: snapshotSyncedAt }),
-      reads: 0,
+      reads: new Array<ProjectId>(),
     };
     const source = layerWatchSource({
       detail: (ref) =>
         Effect.sync(() => {
-          if (ref.projectId === projectId) host.reads++;
-          return host.detail;
+          host.reads.push(ref.projectId);
+          return { ...host.detail, projectId: ref.projectId };
         }),
       changes: () => Effect.succeed(Stream.fromEffectDrain(Deferred.succeed(following, undefined))),
     });
     const reactor = yield* PullRequestWatchReactor.makeFromSource.pipe(
       Effect.provide(Layer.merge(NodeCrypto.layer, source)),
     );
-    return { threadId, key, host, reactor, following };
+    return { threadId, projectId, key, host, reactor, following };
   });
 
   it.effect("reads a quiet watch through its new project after a workspace move", () =>
@@ -1331,7 +1331,7 @@ it.layer(layerTest)("PullRequestWatchReactor", (it) => {
   it.effect("keeps polling an empty check list after a push without a host fingerprint", () =>
     Effect.gen(function* () {
       const orchestrator = yield* Orchestrator.OrchestratorV2;
-      const { threadId, host, reactor } = yield* watchWithoutFingerprint("late-ci");
+      const { threadId, projectId, host, reactor } = yield* watchWithoutFingerprint("late-ci");
       const watch = Effect.map(
         orchestrator.getThreadShell(threadId),
         (thread) => thread?.pullRequests?.[0]?.watch,
@@ -1354,7 +1354,10 @@ it.layer(layerTest)("PullRequestWatchReactor", (it) => {
       yield* reactor.sweep;
       assert.isTrue((yield* watch)?.passed);
       yield* reactor.sweep;
-      assert.equal(host.reads, 3);
+      assert.lengthOf(
+        host.reads.filter((id) => id === projectId),
+        3,
+      );
     }),
   );
 
@@ -1364,9 +1367,9 @@ it.layer(layerTest)("PullRequestWatchReactor", (it) => {
       Effect.gen(function* () {
         const orchestrator = yield* Orchestrator.OrchestratorV2;
         const sink = yield* EventSink.EventSinkV2;
-        const { threadId, key, host, reactor, following } = yield* watchWithoutFingerprint(
-          `snapshot-${mode}`,
-        );
+        const { threadId, projectId, key, host, reactor, following } =
+          yield* watchWithoutFingerprint(`snapshot-${mode}`);
+        const other = yield* createWatchedThread(`other-${mode}`);
         const snapshot = {
           state: "open" as const,
           title: host.detail.title,
@@ -1392,6 +1395,8 @@ it.layer(layerTest)("PullRequestWatchReactor", (it) => {
         yield* sync("initial", "pending");
         yield* reactor.start();
         yield* Deferred.await(following);
+        assert.include(host.reads, other.projectId);
+        host.reads.length = 0;
         yield* sync("renamed", "pending");
         const afterSequence = yield* sink.latestSequence({ threadId });
         host.detail = {
@@ -1437,7 +1442,7 @@ it.layer(layerTest)("PullRequestWatchReactor", (it) => {
           messages.map((message) => message.notification?.summary),
           ["#7: checks passed"],
         );
-        assert.equal(host.reads, 2);
+        assert.deepEqual(host.reads, [projectId]);
       }),
   );
 
