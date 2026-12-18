@@ -309,12 +309,20 @@ export const makeWithSource = Effect.fn("PullRequestWatchReactor.makeWithSource"
   const lives = new Map<string, WatchLife>();
 
   const lifeOf = (target: WatchTarget): WatchLife => {
-    const existing = lives.get(lifeKey(target));
-    if (existing !== undefined) return existing;
-    const startedAt = Date.parse(target.watch.startedAt);
+    const key = lifeKey(target);
+    const existing = lives.get(key);
     const pullRequest = threadPullRequestKeyOf(target.link);
+    const groupKey = `${target.thread.projectId} ${pullRequest}`;
+    if (existing !== undefined) {
+      if (existing.groupKey === groupKey) return existing;
+      // Moving a thread preserves the watch, but checkout access belongs to the new project.
+      const moved = { ...existing, groupKey };
+      lives.set(key, moved);
+      return moved;
+    }
+    const startedAt = Date.parse(target.watch.startedAt);
     const life: WatchLife = {
-      groupKey: `${target.thread.projectId} ${pullRequest}`,
+      groupKey,
       threadId: target.thread.id,
       pullRequest,
       startedAt,
@@ -324,7 +332,7 @@ export const makeWithSource = Effect.fn("PullRequestWatchReactor.makeWithSource"
       wakes: 0,
       reads: 0,
     };
-    lives.set(lifeKey(target), life);
+    lives.set(key, life);
     return life;
   };
   const woke = (target: WatchTarget) =>

@@ -1285,6 +1285,49 @@ it.layer(layerTest)("PullRequestWatchReactor", (it) => {
     return { threadId, key, host, reactor, following };
   });
 
+  it.effect("reads a quiet watch through its new project after a workspace move", () =>
+    Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const { threadId, projectId, key, snapshotSyncedAt } = yield* createWatchedThread("move");
+      const destination = ProjectId.make("pr-watch-move-destination");
+      yield* seedProject({
+        projectId: destination,
+        title: "Destination",
+        workspaceRoot: process.cwd(),
+        defaultModelSelection: null,
+        createdAt: snapshotSyncedAt,
+      });
+      const reads: Array<ProjectId> = [];
+      const source = layerWatchSource({
+        detail: (ref) =>
+          Effect.sync(() => {
+            if (ref.projectId === projectId || ref.projectId === destination)
+              reads.push(ref.projectId);
+            return watchedPullRequestDetail({
+              projectId: ref.projectId,
+              number: key.number,
+              at: snapshotSyncedAt,
+            });
+          }),
+      });
+      const reactor = yield* PullRequestWatchReactor.makeFromSource.pipe(
+        Effect.provide(Layer.merge(NodeCrypto.layer, source)),
+      );
+      yield* reactor.sweep;
+      yield* orchestrator.dispatch({
+        type: "thread.workspace.move",
+        commandId: CommandId.make(`${threadId}-move`),
+        threadId,
+        expectedProjectId: projectId,
+        expectedWorktreePath: process.cwd(),
+        projectId: destination,
+        worktreePath: null,
+      });
+      yield* reactor.sweep;
+      assert.deepEqual(reads, [projectId, destination]);
+    }),
+  );
+
   it.effect("keeps polling an empty check list after a push without a host fingerprint", () =>
     Effect.gen(function* () {
       const orchestrator = yield* Orchestrator.OrchestratorV2;
