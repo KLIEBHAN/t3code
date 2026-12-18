@@ -164,7 +164,7 @@ function useThreadActionItems(input: {
   const providerEntryByEnvironmentAndInstanceId = useAtomValue(
     providerEntryByEnvironmentAndInstanceIdAtom,
   );
-  const { projectByKey } = useProjectLookups();
+  const { projectByKey, projectIconFallbacksByKey } = useProjectLookups();
   return buildThreadActionItems(
     {
       threads,
@@ -185,6 +185,7 @@ function useThreadActionItems(input: {
         </>
       ),
       renderDescription: (thread, { projectTitle }) => {
+        const projectKey = `${thread.environmentId}:${thread.projectId}`;
         const modelInstanceId =
           thread.runtime?.providerInstanceId ?? thread.modelSelection.instanceId;
         const providerEntry =
@@ -193,7 +194,8 @@ function useThreadActionItems(input: {
           ) ?? null;
         return (
           <ThreadCommandSubtitle
-            project={projectByKey.get(`${thread.environmentId}:${thread.projectId}`) ?? null}
+            project={projectByKey.get(projectKey) ?? null}
+            projectIconFallbacks={projectIconFallbacksByKey.get(projectKey) ?? []}
             projectTitle={projectTitle ?? null}
             environmentLabel={
               projectEnvironmentLocationById.get(thread.environmentId)?.label ??
