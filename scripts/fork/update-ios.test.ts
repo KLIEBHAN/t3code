@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Runs the fork's shell scripts as child processes against temporary directories.
+// oxlint-disable effecttsgo/node-builtin-import -- Synchronous shell fixtures use execFileSync and inspect the resulting files before teardown.
 // Fork: behavioral tests for iOS update scheduling, renewal, branch guards, locking, and warnings.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
@@ -2484,7 +2484,10 @@ PLIST
       NodePath.join(fixture.repo, "scripts/fork/manual-update.sh"),
       NodeFS.readFileSync(MANUAL_UPDATE_SH, "utf8"),
     );
-    writeExecutable(NodePath.join(fixture.repo, "scripts/fork/install-applet.sh"), "#!/usr/bin/env bash\nexit 0\n");
+    writeExecutable(
+      NodePath.join(fixture.repo, "scripts/fork/install-applet.sh"),
+      "#!/usr/bin/env bash\nexit 0\n",
+    );
 
     const appPath = NodePath.join(fixture.root, "installed/T3 Code (Fork).app");
     const stagedPath = NodePath.join(fixture.stateDir, "staged/T3 Code (Fork).app");
@@ -2529,8 +2532,16 @@ PLIST
 `,
     );
 
-    writeFakeMacAppBundle(appPath, "1111111111111111111111111111111111111111", "0.1.17-nightly.20261216.1");
-    writeFakeMacAppBundle(stagedPath, "2222222222222222222222222222222222222222", "0.1.17-nightly.20261217.2");
+    writeFakeMacAppBundle(
+      appPath,
+      "1111111111111111111111111111111111111111",
+      "0.1.17-nightly.20261216.1",
+    );
+    writeFakeMacAppBundle(
+      stagedPath,
+      "2222222222222222222222222222222222222222",
+      "0.1.17-nightly.20261217.2",
+    );
 
     writeExecutable(
       NodePath.join(fixture.binDir, "sqlite3"),
@@ -2647,7 +2658,11 @@ exec /bin/ps "$@"
       expect(readLines(launchctlLog).some((line) => line.startsWith("bootstrap "))).toBe(true);
 
       // 4. With GUI app closed and only the profile agent running, --install-only --restart updates and restarts it.
-      writeFakeMacAppBundle(stagedPath, "3333333333333333333333333333333333333333", "0.1.17-nightly.20261218.3");
+      writeFakeMacAppBundle(
+        stagedPath,
+        "3333333333333333333333333333333333333333",
+        "0.1.17-nightly.20261218.3",
+      );
       const profileOnly = runForkScript(fixture, "scripts/fork/update.sh", [
         "--install-only",
         "--restart",
@@ -2659,7 +2674,11 @@ exec /bin/ps "$@"
 
       // 5. Under macOS /bin/bash (3.2) with set -u and zero loaded profile agents, empty arrays must not fail.
       NodeFS.rmSync(launchctlState, { force: true });
-      writeFakeMacAppBundle(stagedPath, "4444444444444444444444444444444444444444", "0.1.17-nightly.20261219.4");
+      writeFakeMacAppBundle(
+        stagedPath,
+        "4444444444444444444444444444444444444444",
+        "0.1.17-nightly.20261219.4",
+      );
       const bash32Output = NodeChildProcess.execFileSync(
         "/bin/bash",
         ["scripts/fork/update.sh", "--install-only"],
