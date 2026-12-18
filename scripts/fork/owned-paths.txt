@@ -57,6 +57,9 @@ apps/server/src/orchestration-v2/ThreadManagementService.ts
 apps/server/src/orchestration-v2/ThreadManagementService.fork.test.ts
 apps/server/src/orchestration-v2/ThreadStop.fork.test.ts
 apps/server/src/orchestration-v2/runtimeLayer.fork.test.ts
+apps/server/src/pullRequest/PullRequestService.ts
+apps/server/testkit/PullRequestFixtures.ts
+docs/user/source-control.md
 apps/server/src/pullRequest/PullRequestWatchService.ts
 apps/server/src/pullRequest/PullRequestWatchService.test.ts
 apps/server/src/pullRequest/pullRequestWatchSeed.ts
