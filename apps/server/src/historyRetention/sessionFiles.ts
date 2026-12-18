@@ -525,6 +525,7 @@ export const makePass = Effect.gen(function* () {
     plan: ReleasedSessionPlan,
     passStartedAt: number,
     initialSettledBeforeMs: number | null,
+    initialDatabaseBeforeMs: number,
     nowIso: string,
     beforeMs: number,
   ) {
@@ -565,6 +566,15 @@ export const makePass = Effect.gen(function* () {
       }
     }
     if (writtenMs >= beforeMs) return "recent" as const;
+    // A session whose brain and annotation are already gone and whose database still waits for
+    // the usage window has nothing to remove; skip the per-session database re-check.
+    if (
+      brain === undefined &&
+      annotation === undefined &&
+      databaseWrittenMs >= initialDatabaseBeforeMs
+    ) {
+      return { bytes: 0, keepsDatabase: true, removed: false };
+    }
     const databaseBeforeMs = yield* confirmBeforeRemove(
       sessionId,
       plan,
@@ -610,6 +620,7 @@ export const makePass = Effect.gen(function* () {
     );
     if (profilesRoot === undefined) return summary;
     const beforeMs = passStartedAt - RELEASED_FOR_MS;
+    const initialDatabaseBeforeMs = databaseCutoff(passStartedAt, initialMode.usageDays);
     const nowIso = DateTime.formatIso(DateTime.makeUnsafe(passStartedAt));
     const references = yield* readReferences;
     const referenced = new Set(references.map((reference) => reference.sessionId));
@@ -633,6 +644,7 @@ export const makePass = Effect.gen(function* () {
           plan,
           passStartedAt,
           initialMode.settledBeforeMs,
+          initialDatabaseBeforeMs,
           nowIso,
           beforeMs,
         ).pipe(
