@@ -62,6 +62,8 @@ export interface ReleasePolicy {
   readonly deletedBeforeMs: number | null;
   /** Settled idle threads unchanged since before this epoch ms may release; null when off. */
   readonly settledBeforeMs: number | null;
+  /** Quiet-period cutoff (epoch ms) for deleted `provider_native` children awaiting upstream purge. */
+  readonly quietBeforeMs?: number | null;
   /** Provider sessions currently live or starting/running in the server. */
   readonly liveProviderSessionIds?: ReadonlySet<string>;
   /** Threads with a provider session that is currently live or starting/running. */
@@ -112,6 +114,38 @@ function planReleasedSessions(
   }
 
   const byId = new Map(threads.map((thread) => [thread.threadId, thread]));
+  const quietBeforeMs = policy.quietBeforeMs ?? policy.deletedBeforeMs ?? policy.settledBeforeMs;
+  const shownByLiveFork = new Set<string>();
+  for (const thread of threads) {
+    if (!thread.deleted && thread.forkSourceThreadId !== null) {
+      shownByLiveFork.add(thread.forkSourceThreadId);
+    }
+  }
+  for (let changed = true; changed;) {
+    changed = false;
+    for (const threadId of shownByLiveFork) {
+      const source = byId.get(threadId)?.forkSourceThreadId ?? null;
+      if (source !== null && !shownByLiveFork.has(source)) {
+        shownByLiveFork.add(source);
+        changed = true;
+      }
+    }
+  }
+  // Antigravity leaves finished native subagents in `idle`, which keeps upstream's purge from
+  // setting the placeholder title while the parent exists; once the child has been deleted past
+  // the quiet window with no runs, pending work, live session, or living fork, it no longer
+  // needs the settled parent's brain folder.
+  const isDeletedNativeChildDone = (child: ReferencingThread) =>
+    isPurgedDeleted(child) ||
+    (child.deleted &&
+      child.deletedAt !== null &&
+      quietBeforeMs !== null &&
+      Date.parse(child.deletedAt) < quietBeforeMs &&
+      !child.hasRuns &&
+      !child.hasPendingWork &&
+      !liveThreads.has(child.threadId) &&
+      !shownByLiveFork.has(child.threadId));
+
   const nativeLinks = policy.nativeSubagents ?? [];
   for (let changed = true; changed;) {
     changed = false;
@@ -125,13 +159,13 @@ function planReleasedSessions(
       if (!purged.has(link.parentThreadId) && !settled.has(link.parentThreadId)) {
         changed = settled.delete(link.childThreadId) || changed;
       }
-      // A living or unpurged native subagent still reads records under its parent's brain folder.
+      // A living or still-referenced native subagent reads records under its parent's brain folder.
       if (settled.has(link.parentThreadId)) {
         const child = byId.get(link.childThreadId);
         if (
           !settled.has(link.childThreadId) &&
           !purged.has(link.childThreadId) &&
-          (child === undefined || !isPurgedDeleted(child))
+          (child === undefined || !isDeletedNativeChildDone(child))
         ) {
           changed = settled.delete(link.parentThreadId) || changed;
         }
@@ -484,6 +518,7 @@ export const makePass = Effect.gen(function* () {
       const freshPlan = planReleasedSessions(plan.references, familyThreads, {
         deletedBeforeMs: currentMode.deletedBeforeMs,
         settledBeforeMs: currentMode.settledBeforeMs,
+        quietBeforeMs: passStartedAt - RELEASED_FOR_MS,
         liveProviderSessionIds: live.providerSessionIds,
         liveThreadIds: live.threadIds,
         nativeSubagents: yield* readNativeSubagents,
@@ -628,6 +663,7 @@ export const makePass = Effect.gen(function* () {
     const released = planReleasedSessions(references, yield* readThreads(nowIso), {
       deletedBeforeMs: initialMode.deletedBeforeMs,
       settledBeforeMs: initialMode.settledBeforeMs,
+      quietBeforeMs: beforeMs,
       liveProviderSessionIds: live.providerSessionIds,
       liveThreadIds: live.threadIds,
       nativeSubagents: yield* readNativeSubagents,
