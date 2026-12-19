@@ -335,6 +335,62 @@ it("releases settled threads only past retention and protects live, family, and 
   ]);
 });
 
+it("lets a settled parent release when its deleted native subagent only awaits idle purge", () => {
+  const old = { settledAt: "2026-11-20T12:00:00.000Z", updatedAt: "2026-11-20T12:00:00.000Z" };
+  const deletedOld = {
+    deleted: true,
+    title: "Original subagent title",
+    deletedAt: "2026-12-10T12:00:00.000Z",
+  };
+  const threads = [
+    baseThread("parent-idle-child", old),
+    baseThread("child-idle-deleted", { ...deletedOld, parentThreadId: "parent-idle-child" }),
+    baseThread("parent-recent-child", old),
+    baseThread("child-recent-deleted", {
+      ...deletedOld,
+      deletedAt: "2026-12-17T06:00:00.000Z",
+      parentThreadId: "parent-recent-child",
+    }),
+    baseThread("parent-child-with-runs", old),
+    baseThread("child-with-runs", {
+      ...deletedOld,
+      hasRuns: true,
+      parentThreadId: "parent-child-with-runs",
+    }),
+    baseThread("parent-child-forked", old),
+    baseThread("child-forked", { ...deletedOld, parentThreadId: "parent-child-forked" }),
+    baseThread("deleted-mid-fork", { ...deletedOld, forkSourceThreadId: "child-forked" }),
+    baseThread("live-chain-fork", { forkSourceThreadId: "deleted-mid-fork" }),
+    baseThread("parent-child-pending", old),
+    baseThread("child-pending", {
+      ...deletedOld,
+      hasPendingWork: true,
+      parentThreadId: "parent-child-pending",
+    }),
+    baseThread("parent-child-live", old),
+    baseThread("child-live", { ...deletedOld, parentThreadId: "parent-child-live" }),
+  ];
+  const released = SessionFiles.releasedSessions(
+    threads.map((thread) => ({ sessionId: thread.threadId, threadId: thread.threadId })),
+    threads,
+    {
+      deletedBeforeMs: null,
+      settledBeforeMs: DateTime.toEpochMillis(ago({ days: 14 })),
+      quietBeforeMs: DateTime.toEpochMillis(ago({ days: 1 })),
+      liveThreadIds: new Set(["child-live"]),
+      nativeSubagents: [
+        { parentThreadId: "parent-idle-child", childThreadId: "child-idle-deleted" },
+        { parentThreadId: "parent-recent-child", childThreadId: "child-recent-deleted" },
+        { parentThreadId: "parent-child-with-runs", childThreadId: "child-with-runs" },
+        { parentThreadId: "parent-child-forked", childThreadId: "child-forked" },
+        { parentThreadId: "parent-child-pending", childThreadId: "child-pending" },
+        { parentThreadId: "parent-child-live", childThreadId: "child-live" },
+      ],
+    },
+  );
+  assert.deepEqual([...released], ["parent-idle-child"]);
+});
+
 it.effect("removes the session files of deleted threads and nothing else", () =>
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem;
@@ -927,6 +983,78 @@ it.effect("skips settled sessions when the trim age is raised mid-pass", () => {
     ),
   );
 });
+
+it.effect(
+  "removes a settled parent's brain even when its deleted native subagent stays idle and unpurged",
+  () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      yield* TestClock.setTime(DateTime.toEpochMillis(NOW));
+      const sql = yield* SqlClient.SqlClient;
+      const parentSession = session(1);
+      const childSession = session(2);
+
+      yield* writeThread({
+        threadId: "parent-idle",
+        title: "Settled parent",
+        updatedAt: ago({ days: 20 }),
+        payload: settledPayload(ago({ days: 20 }), {
+          lineage: {
+            parentThreadId: null,
+            rootThreadId: "parent-idle",
+            relationshipToParent: null,
+          },
+        }),
+      });
+      // Deleted >24h ago with no runs, but upstream's purge skips it while its native row is `idle`.
+      yield* writeThread({
+        threadId: "child-idle",
+        title: "Original subagent title",
+        deletedAt: ago({ days: 3 }),
+        updatedAt: ago({ days: 3 }),
+        payload: {
+          lineage: {
+            parentThreadId: "parent-idle",
+            rootThreadId: "parent-idle",
+            relationshipToParent: "subagent",
+          },
+        },
+      });
+      yield* writeSessions("parent-idle", parentSession);
+      yield* writeSessions("child-idle", childSession);
+      yield* sql`
+        INSERT INTO orchestration_v2_projection_subagents (
+          subagent_id, thread_id, parent_node_id, provider, child_thread_id, origin, status,
+          updated_at, payload_json
+        )
+        VALUES (
+          'sub:idle-native', 'parent-idle', 'node', 'antigravity', 'child-idle',
+          'provider_native', 'idle', '2026-11-20T12:00:00.000Z', '{}'
+        )
+      `;
+
+      const profile = yield* writeProfile([parentSession, childSession], ago({ days: 20 }));
+
+      const summary = yield* yield* SessionFiles.makePass;
+
+      assert.deepInclude(summary, { sessions: 1, bytes: 20, usageSessions: 1, failedSessions: 0 });
+      assert.equal(yield* profile.left(parentSession), 2);
+      assert.isFalse(yield* fs.exists(path.join(profile.acp, "brain", parentSession)));
+      assert.isTrue(
+        yield* fs.exists(path.join(profile.acp, "conversations", `${parentSession}.db`)),
+      );
+      assert.equal(yield* profile.left(childSession), 4);
+    }).pipe(
+      Effect.provide(
+        layerTest({
+          onDelete: false,
+          onSettle: true,
+          settledHistoryRetentionDays: 14,
+        }),
+      ),
+    ),
+);
 
 it.effect("leaves every session file while both settings are off", () =>
   Effect.gen(function* () {
