@@ -394,7 +394,7 @@ const make = Effect.gen(function* () {
   );
   const scheduledSessionFilesPass = sessionFilesPass.pipe(
     Effect.catchCause((cause) =>
-      Effect.logWarning("Removing the session files of deleted threads failed", { cause }),
+      Effect.logWarning("Removing Antigravity session files failed", { cause }),
     ),
   );
 

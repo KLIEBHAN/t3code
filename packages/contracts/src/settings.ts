@@ -1629,6 +1629,8 @@ export const ServerSettings = Schema.Struct({
   settledHistoryRetentionDays: Schema.optionalKey(StorageRetentionDays),
   /** Fork: the server removes the Antigravity session files of deleted threads; absent is off. */
   antigravitySessionFilesOnDelete: Schema.optionalKey(Schema.Boolean),
+  /** Fork: the server removes the Antigravity session files of settled threads past the trim age; absent is off. */
+  antigravitySessionFilesOnSettle: Schema.optionalKey(Schema.Boolean),
   /** Beta: harnesses compact a thread's context beside the turn. Codex threads follow a change at their next turn. */
   backgroundCompactionEnabled: Schema.Boolean.pipe(
     Schema.withDecodingDefault(Effect.succeed(false)),
@@ -2418,6 +2420,7 @@ export const ServerSettingsPatch = Schema.Struct({
   draftCompletionThinking: Schema.optionalKey(DraftCompletionThinking),
   settledHistoryRetentionDays: Schema.optionalKey(StorageRetentionDays),
   antigravitySessionFilesOnDelete: Schema.optionalKey(Schema.Boolean),
+  antigravitySessionFilesOnSettle: Schema.optionalKey(Schema.Boolean),
   backgroundCompactionEnabled: Schema.optionalKey(Schema.Boolean),
   mcpGatewayEnabled: Schema.optionalKey(Schema.Boolean),
   dismissedMcpSignIns: Schema.optionalKey(Schema.Array(Schema.String)),
