@@ -626,6 +626,7 @@ echo "build-ios: compiling Release arm64 bundle (team $team_id; log: $xcode_log)
 export NODE_BINARY="${NODE_BINARY:-$(command -v node)}"
 # Redirect xcodebuild to a regular file so resident Xcode daemons (SWBBuildService) never inherit
 # a caller's log pipe and block exit, and to keep update.log free of compiler warning noise.
+# Skip standalone dSYM generation: only the .app bundle is staged and installed.
 if ! xcodebuild \
   -quiet \
   -workspace "$workspace" \
@@ -635,6 +636,7 @@ if ! xcodebuild \
   -derivedDataPath "$FORK_IOS_DERIVED_DATA" \
   DEVELOPMENT_TEAM="$team_id" \
   CODE_SIGN_STYLE=Automatic \
+  DEBUG_INFORMATION_FORMAT=dwarf \
   -allowProvisioningUpdates \
   -allowProvisioningDeviceRegistration \
   build </dev/null >"$xcode_log" 2>&1; then

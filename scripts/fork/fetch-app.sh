@@ -93,7 +93,9 @@ echo "fetch: ${commit:0:10} from $FORK_BUILD_HOST"
 incoming="$FORK_STATE_DIR/incoming/$FORK_APP_NAME.app"
 rm -rf "$incoming"
 mkdir -p "$incoming"
-rsync_options=(-a --delete -e "ssh ${ssh_options[*]}")
+# Match unchanged files by content checksum: every build rewrites mtimes across
+# the app bundle, which otherwise defeats --copy-dest reuse of Electron frameworks.
+rsync_options=(-a --checksum --delete -e "ssh ${ssh_options[*]}")
 # What the installed app already has is taken from it, not from the network.
 [ ! -d "$FORK_APP_PATH" ] || rsync_options+=(--copy-dest="$FORK_APP_PATH")
 
