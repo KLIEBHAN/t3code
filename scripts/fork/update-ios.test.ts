@@ -909,11 +909,15 @@ PLIST
     NodeFS.rmSync(mutatePodfileFlag, { force: true });
 
     // 5. Adding a new Swift source file or editing a native patch invalidates the Pods tier (--clean).
+    const beforeNewFile = readLines(prebuildLog).length;
     NodeFS.writeFileSync(NodePath.join(moduleIosDir, "ExtraHelper.swift"), "struct Extra {}\n");
     const afterNewFile = runForkScript(fixture, "scripts/fork/build-ios.sh", ["--stage"], buildEnv);
     expect(afterNewFile.exitCode).toBe(0);
-    expect(readLines(prebuildLog).at(-1)).toBe("exec expo prebuild --clean --platform ios");
+    expect(readLines(prebuildLog).slice(beforeNewFile)).toEqual([
+      "exec expo prebuild --clean --platform ios",
+    ]);
 
+    const beforePatchEdit = readLines(prebuildLog).length;
     NodeFS.writeFileSync(patchFile, "--- a/a\n+++ b/a\n+changed\n");
     const afterPatchEdit = runForkScript(
       fixture,
@@ -922,7 +926,9 @@ PLIST
       buildEnv,
     );
     expect(afterPatchEdit.exitCode).toBe(0);
-    expect(readLines(prebuildLog).at(-1)).toBe("exec expo prebuild --clean --platform ios");
+    expect(readLines(prebuildLog).slice(beforePatchEdit)).toEqual([
+      "exec expo prebuild --clean --platform ios",
+    ]);
 
     // 6. A directory symlink loop under a fingerprinted root must not fail the build.
     NodeFS.symlinkSync("..", NodePath.join(moduleIosDir, "zzz-loop"));

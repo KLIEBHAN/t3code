@@ -409,6 +409,11 @@ def is_native_or_plugin(name: str) -> bool:
             return True
     return False
 
+NATIVE_SOURCE_EXTS = {
+    ".swift", ".m", ".mm", ".h", ".hh", ".hpp", ".hxx",
+    ".c", ".cc", ".cpp", ".cxx", ".inc",
+}
+
 def hash_local_ref(ref: str, base_dirs: list[str]) -> None:
     rel = ref[5:] if ref.startswith("file:") else ref
     if not rel:
@@ -426,10 +431,17 @@ def hash_local_ref(ref: str, base_dirs: list[str]) -> None:
         print(f"native-local-file:{resolved}:{sha256_file(resolved)}")
     elif os.path.isdir(resolved):
         for root_dir, dirnames, filenames in os.walk(resolved):
-            dirnames[:] = sorted(d for d in dirnames if d not in ("node_modules", "build", ".build", "Pods"))
+            dirnames[:] = sorted(
+                d for d in dirnames if d not in ("android", "tests", "__tests__", "node_modules", "build", ".build", "Pods")
+            )
             for fname in sorted(filenames):
                 fpath = os.path.join(root_dir, fname)
-                if os.path.isfile(fpath):
+                if not os.path.isfile(fpath):
+                    continue
+                if os.path.splitext(fname)[1].lower() in NATIVE_SOURCE_EXTS:
+                    target = os.readlink(fpath) if os.path.islink(fpath) else ""
+                    print(f"native-local-src:{fpath}:{target}")
+                else:
                     print(f"native-local-dir:{fpath}:{sha256_file(fpath)}")
 
 # Include every native/plugin/prebuild-asset package plus its transitive dependency closure
@@ -715,6 +727,8 @@ elif [ "$clean_prebuild" = 0 ] && [ -d "$workspace" ] && [ -f "apps/mobile/ios/P
   [ "$(cat "$pods_stamp_file" 2>/dev/null || true)" = "$pods_fingerprint" ]; then
   echo "build-ios: updating iOS config without reinstalling Pods (${fingerprint:0:12})"
   before_podfile="$(podfile_inputs_digest)"
+  # Invalidate before --no-install so an interrupted run after mutating Podfile forces --clean on retry.
+  rm -f "$pods_stamp_file"
   (cd apps/mobile && T3CODE_IOS_TEAM_ID="" vp exec expo prebuild --no-install --platform ios)
   after_podfile="$(podfile_inputs_digest)"
   if [ "$before_podfile" != "$after_podfile" ]; then
