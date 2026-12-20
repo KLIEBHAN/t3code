@@ -300,6 +300,8 @@ if os.path.isdir("apps/mobile/plugins"):
     for root_dir, dirnames, filenames in os.walk("apps/mobile/plugins"):
         dirnames[:] = sorted(d for d in dirnames if d != "node_modules")
         for fname in sorted(filenames):
+            if fname.startswith("withAndroid"):
+                continue
             fpath = os.path.join(root_dir, fname)
             if os.path.isfile(fpath):
                 with open(fpath, encoding="utf-8", errors="replace") as f:
@@ -489,47 +491,165 @@ if os.path.isdir("patches"):
 PY
 }
 
-prebuild_fingerprint() {
-  local extra_files=() roots=()
-  local candidate
-  for candidate in apps/mobile/app.config.fork.ts apps/mobile/fingerprint.config.js apps/mobile/clerk-theme.json scripts/lib/brand-assets.ts scripts/lib/public-config.ts .env .env.local; do
-    [ -f "$candidate" ] && extra_files+=("$candidate")
-  done
-  for candidate in apps/mobile/plugins apps/mobile/modules apps/mobile/assets assets/dev; do
-    [ -d "$candidate" ] && roots+=("$candidate")
-  done
+# Fingerprints iOS-relevant local plugins and native modules for CocoaPods/prebuild caching.
+# Skips Android-only plugins/dirs and test/JS files. For native source files (.swift/.h/.m/.cpp/...),
+# fingerprints paths and symlink targets rather than contents because CocoaPods mounts local modules
+# as Development Pods whose existing sources xcodebuild recompiles incrementally.
+ios_modules_and_plugins_digest() {
+  python3 - <<'PY'
+import hashlib, os
+
+SOURCE_EXTS = {
+    ".swift", ".m", ".mm", ".h", ".hh", ".hpp", ".hxx",
+    ".c", ".cc", ".cpp", ".cxx", ".inc",
+}
+PRUNE_DIRS = {"android", "tests", "__tests__", "src", "node_modules", "build", ".build", "Pods"}
+SKIP_FILES = {"LICENSE", "README.md", "CHANGELOG.md"}
+
+def sha256_file(path: str) -> str:
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(65536), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+if os.path.isdir("apps/mobile/plugins"):
+    for root_dir, dirnames, filenames in os.walk("apps/mobile/plugins"):
+        dirnames[:] = sorted(d for d in dirnames if d != "node_modules")
+        for fname in sorted(filenames):
+            if fname.startswith("withAndroid"):
+                continue
+            fpath = os.path.join(root_dir, fname)
+            if os.path.isfile(fpath):
+                print(f"plugin:{fpath}:{sha256_file(fpath)}")
+
+if os.path.isdir("apps/mobile/modules"):
+    for root_dir, dirnames, filenames in os.walk("apps/mobile/modules"):
+        dirnames[:] = sorted(d for d in dirnames if d not in PRUNE_DIRS)
+        for fname in sorted(filenames):
+            if fname in SKIP_FILES or fname.endswith(".md"):
+                continue
+            fpath = os.path.join(root_dir, fname)
+            # Match regular files and file symlinks; ignore directory symlinks (avoids loops).
+            if not os.path.isfile(fpath):
+                continue
+            ext = os.path.splitext(fname)[1].lower()
+            if ext in SOURCE_EXTS:
+                target = os.readlink(fpath) if os.path.islink(fpath) else ""
+                print(f"module-src:{fpath}:{target}")
+            else:
+                print(f"module-meta:{fpath}:{sha256_file(fpath)}")
+PY
+}
+
+# Fingerprints only assets consumed by iOS expo prebuild (fonts, splash, widget, dev icons,
+# plus any non-Android ./assets/... paths referenced by app.config / iOS plugins) so runtime
+# Metro assets (e.g. file-icons, welcome-motion) do not invalidate prebuild.
+ios_prebuild_assets_digest() {
+  python3 - <<'PY'
+import hashlib, os, posixpath, re
+
+def sha256_file(path: str) -> str:
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(65536), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+seen: set[str] = set()
+asset_roots = [
+    "apps/mobile/assets/fonts",
+    "apps/mobile/assets/splash",
+    "apps/mobile/assets/widget",
+    "assets/dev",
+]
+for root in asset_roots:
+    if not os.path.isdir(root):
+        continue
+    for root_dir, dirnames, filenames in os.walk(root):
+        dirnames[:] = sorted(d for d in dirnames if d != "node_modules")
+        for fname in sorted(filenames):
+            fpath = posixpath.normpath(os.path.join(root_dir, fname))
+            if os.path.isfile(fpath):
+                seen.add(fpath)
+
+cfg_files = ["apps/mobile/app.config.ts", "apps/mobile/app.config.fork.ts"]
+if os.path.isdir("apps/mobile/plugins"):
+    for root_dir, dirnames, filenames in os.walk("apps/mobile/plugins"):
+        dirnames[:] = sorted(d for d in dirnames if d != "node_modules")
+        for fname in sorted(filenames):
+            if fname.startswith("withAndroid"):
+                continue
+            fpath = os.path.join(root_dir, fname)
+            if os.path.isfile(fpath):
+                cfg_files.append(fpath)
+
+for cfg_path in cfg_files:
+    if not os.path.isfile(cfg_path):
+        continue
+    with open(cfg_path, encoding="utf-8", errors="replace") as f:
+        text = f.read()
+    for match in re.finditer(r"""['"](\.\.?/assets/[^'"]+)['"]""", text):
+        rel = match.group(1)
+        if os.path.basename(rel).startswith("android-"):
+            continue
+        candidate = posixpath.normpath(os.path.join("apps/mobile", rel))
+        if os.path.isfile(candidate):
+            seen.add(candidate)
+
+for fpath in sorted(seen):
+    print(f"asset:{fpath}:{sha256_file(fpath)}")
+PY
+}
+
+# Tier 1: Inputs that require a clean Expo prebuild + CocoaPods reinstall.
+prebuild_pods_fingerprint() {
   {
-    printf 'env:%s:%s:%s:%s:%s:%s:%s:%s:%s:%s:%s\n' \
+    printf 'pods-env:%s:%s:%s:%s:%s:%s:%s\n' \
       "$APP_VARIANT" \
-      "${MOBILE_VERSION_POLICY:-}" \
       "$T3CODE_IOS_PERSONAL_TEAM" \
       "$T3CODE_IOS_PERSONAL_TEAM_BUNDLE_ID" \
       "$T3CODE_MOBILE_APP_NAME" \
       "$T3CODE_MOBILE_SCHEME" \
       "$T3CODE_MOBILE_UPDATES_ENABLED" \
+      "$team_id"
+    mobile_native_deps_digest
+    ios_modules_and_plugins_digest
+  } | shasum -a 256 | awk '{ print $1 }'
+}
+
+# Tier 2 (full): Includes app config, brand/prebuild assets, and public env vars.
+# When only Tier 2 changes, expo prebuild --no-install updates Info.plist/assets without wiping Pods.
+prebuild_fingerprint() {
+  local pods_fp="${1:-$(prebuild_pods_fingerprint)}"
+  local extra_files=()
+  local candidate
+  for candidate in apps/mobile/app.config.fork.ts apps/mobile/fingerprint.config.js apps/mobile/clerk-theme.json scripts/lib/brand-assets.ts scripts/lib/public-config.ts .env .env.local; do
+    [ -f "$candidate" ] && extra_files+=("$candidate")
+  done
+  {
+    printf 'pods:%s\n' "$pods_fp"
+    printf 'cfg-env:%s:%s:%s:%s\n' \
+      "${MOBILE_VERSION_POLICY:-}" \
       "${T3CODE_MOBILE_VERSION:-}" \
       "${T3CODE_RELAY_URL:-}" \
-      "${T3_SHOWCASE_CAPTURE_BUILD:-}" \
-      "$team_id"
+      "${T3_SHOWCASE_CAPTURE_BUILD:-}"
     { env | grep -E '^(EXPO_PUBLIC_|T3CODE_CLERK_|T3CODE_MOBILE_OTLP_|VITE_T3CODE_RELAY_URL=)' || true; } | LC_ALL=C sort
     shasum -a 256 apps/mobile/app.config.ts \
       ${extra_files[@]+"${extra_files[@]}"}
-    mobile_native_deps_digest
-    if [ "${#roots[@]}" -gt 0 ]; then
-      # Match regular files and file symlinks (e.g. AppleSpeechEngine.swift -> native/apple-speech/)
-      # without descending into directory symlinks, avoiding symlink loops.
-      find "${roots[@]}" \
-        -type d \( -name node_modules -o -name build -o -name .build -o -name Pods \) -prune \
-        -o \( -type f -o -type l \) -print \
-        | LC_ALL=C sort \
-        | while IFS= read -r path; do
-          if [ -f "$path" ]; then
-            printf '%s\0' "$path"
-          fi
-        done \
-        | xargs -0 shasum -a 256
-    fi
+    ios_prebuild_assets_digest
   } | shasum -a 256 | awk '{ print $1 }'
+}
+
+podfile_inputs_digest() {
+  local f
+  for f in apps/mobile/ios/Podfile apps/mobile/ios/Podfile.properties.json; do
+    if [ -f "$f" ]; then
+      shasum -a 256 "$f"
+    else
+      printf 'missing:%s\n' "$f"
+    fi
+  done
 }
 
 # Moves cached provisioning profiles for this exact app ID aside so xcodebuild
@@ -583,18 +703,33 @@ if [ ! -f node_modules/.modules.yaml ] || [ pnpm-lock.yaml -nt node_modules/.mod
 fi
 
 commit="$(git rev-parse HEAD)"
-fingerprint="$(prebuild_fingerprint)"
+pods_fingerprint="$(prebuild_pods_fingerprint)"
+fingerprint="$(prebuild_fingerprint "$pods_fingerprint")"
 stamp_file="apps/mobile/ios/.fork-prebuild.sha256"
+pods_stamp_file="apps/mobile/ios/.fork-prebuild-pods.sha256"
 workspace="apps/mobile/ios/T3CodeFork.xcworkspace"
 if [ "$clean_prebuild" = 0 ] && [ -d "$workspace" ] && [ -f "apps/mobile/ios/Pods/Manifest.lock" ] &&
   [ "$(cat "$stamp_file" 2>/dev/null || true)" = "$fingerprint" ]; then
   echo "build-ios: reusing cached prebuild (${fingerprint:0:12})"
+elif [ "$clean_prebuild" = 0 ] && [ -d "$workspace" ] && [ -f "apps/mobile/ios/Pods/Manifest.lock" ] &&
+  [ "$(cat "$pods_stamp_file" 2>/dev/null || true)" = "$pods_fingerprint" ]; then
+  echo "build-ios: updating iOS config without reinstalling Pods (${fingerprint:0:12})"
+  before_podfile="$(podfile_inputs_digest)"
+  (cd apps/mobile && T3CODE_IOS_TEAM_ID="" vp exec expo prebuild --no-install --platform ios)
+  after_podfile="$(podfile_inputs_digest)"
+  if [ "$before_podfile" != "$after_podfile" ]; then
+    echo "build-ios: Podfile inputs changed during config update; running clean prebuild"
+    (cd apps/mobile && T3CODE_IOS_TEAM_ID="" vp exec expo prebuild --clean --platform ios)
+  fi
+  printf '%s\n' "$fingerprint" >"$stamp_file"
+  printf '%s\n' "$pods_fingerprint" >"$pods_stamp_file"
 else
   echo "build-ios: prebuilding $T3CODE_MOBILE_APP_NAME ($T3CODE_IOS_PERSONAL_TEAM_BUNDLE_ID, team ${team_id:-none})"
   # Leave DEVELOPMENT_TEAM unset during prebuild so signing configures cleanly
   # with DEVELOPMENT_TEAM / T3CODE_IOS_TEAM_ID and provisioning updates.
   (cd apps/mobile && T3CODE_IOS_TEAM_ID="" vp exec expo prebuild --clean --platform ios)
   printf '%s\n' "$fingerprint" >"$stamp_file"
+  printf '%s\n' "$pods_fingerprint" >"$pods_stamp_file"
 fi
 
 # Interactive Debug or Simulator runs stay on expo run:ios (supports Metro dev client).
@@ -624,6 +759,11 @@ mkdir -p "$(dirname "$xcode_log")" "$FORK_IOS_DERIVED_DATA"
 echo "build-ios: compiling Release arm64 bundle (team $team_id; log: $xcode_log)"
 # Match Expo's bundle phase expectation so Node resolves in launchd's bare PATH.
 export NODE_BINARY="${NODE_BINARY:-$(command -v node)}"
+# Keep Metro's transform cache warm across incremental Release builds; --clean resets it.
+xcode_extra_args=()
+if [ "$clean_prebuild" = 0 ]; then
+  xcode_extra_args+=("EXTRA_PACKAGER_ARGS=${EXTRA_PACKAGER_ARGS:+${EXTRA_PACKAGER_ARGS} }--reset-cache false")
+fi
 # Redirect xcodebuild to a regular file so resident Xcode daemons (SWBBuildService) never inherit
 # a caller's log pipe and block exit, and to keep update.log free of compiler warning noise.
 # Skip standalone dSYM generation: only the .app bundle is staged and installed.
@@ -637,6 +777,7 @@ if ! xcodebuild \
   DEVELOPMENT_TEAM="$team_id" \
   CODE_SIGN_STYLE=Automatic \
   DEBUG_INFORMATION_FORMAT=dwarf \
+  ${xcode_extra_args[@]+"${xcode_extra_args[@]}"} \
   -allowProvisioningUpdates \
   -allowProvisioningDeviceRegistration \
   build </dev/null >"$xcode_log" 2>&1; then
