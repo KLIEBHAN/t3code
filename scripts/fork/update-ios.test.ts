@@ -14,6 +14,7 @@ const UPDATE_IOS_SH = NodePath.join(REPO_ROOT, "scripts/fork/update-ios.sh");
 const UPDATE_SH = NodePath.join(REPO_ROOT, "scripts/fork/update.sh");
 const MANUAL_UPDATE_SH = NodePath.join(REPO_ROOT, "scripts/fork/manual-update.sh");
 const FETCH_APP_SH = NodePath.join(REPO_ROOT, "scripts/fork/fetch-app.sh");
+const SETUP_SH = NodePath.join(REPO_ROOT, "scripts/fork/setup.sh");
 const SYNC_UPSTREAM_SH = NodePath.join(REPO_ROOT, "scripts/fork/sync-upstream.sh");
 const FIXED_NOW = 1_800_000_000;
 
@@ -1054,10 +1055,12 @@ mkdir -p ios/T3CodeFork.xcworkspace ios/Pods
 touch ios/Pods/Manifest.lock
 `,
     );
+    const xcodeArgsLog = NodePath.join(fixture.root, "xcodebuild-args.log");
     writeExecutable(
       NodePath.join(fixture.binDir, "xcodebuild"),
       `#!/usr/bin/env bash
 set -euo pipefail
+echo "$*" >> "${xcodeArgsLog}"
 echo "XCODE_NOISE_LINE: compiling pods"
 if [ -f "${xcodeFailFlag}" ]; then
   echo "XCODE_FATAL_ERROR: code sign failed" >&2
@@ -1081,6 +1084,7 @@ PLIST
     const first = runForkScript(fixture, "scripts/fork/build-ios.sh", ["--stage"], buildEnv);
     expect(first.exitCode).toBe(0);
     expect(readLines(prebuildLog)).toHaveLength(1);
+    expect(readLines(xcodeArgsLog)[0]).toContain("DEBUG_INFORMATION_FORMAT=dwarf");
     expect(first.output).not.toContain("XCODE_NOISE_LINE");
     expect(NodeFS.readFileSync(xcodeLogPath, "utf8")).toContain("XCODE_NOISE_LINE");
 
@@ -1292,6 +1296,7 @@ echo "update-ios: stub done"
     const binDir = NodePath.join(root, "bin");
     const barrierFifo = NodePath.join(root, "barrier.fifo");
     const parallelFlag = NodePath.join(root, "saw-parallel");
+    const vpCallsLog = NodePath.join(root, "vp-calls.log");
     const failVerifyFlag = NodePath.join(root, "fail-verify");
     const gitEnv = {
       ...process.env,
@@ -1345,6 +1350,7 @@ echo "update-ios: stub done"
       NodePath.join(binDir, "vp"),
       `#!/usr/bin/env bash
 set -euo pipefail
+echo "$*" >> "${vpCallsLog}"
 if [ "\${1:-}" = "i" ]; then
   mkdir -p node_modules
   if [ ! -f node_modules/.warm-marker ]; then
@@ -1438,6 +1444,7 @@ fi
     expect(first.exitCode).toBe(0);
     expect(first.output).toContain("v0.1.0-nightly.20261125.1001");
     expect(NodeFS.existsSync(parallelFlag)).toBe(true);
+    expect(readLines(vpCallsLog)).toContain("test run scripts/fork/update-ios.test.ts");
     const warmMarker = NodePath.join(stateDir, "sync-worktree/node_modules/.warm-marker");
     expect(NodeFS.readFileSync(warmMarker, "utf8").trim()).toBe("seeded-on-first-run");
 
@@ -2108,6 +2115,8 @@ cp -R "\${remote_path%/}/." "\${dst%/}/"
     );
     expect(NodeFS.existsSync(localStagedInfo)).toBe(true);
     expect(NodeFS.readFileSync(localStagedInfo, "utf8")).toContain(stagedCommit);
+    expect(readLines(rsyncLog)[0]).toContain("--checksum");
+    expect(readLines(rsyncLog)[0]).toContain(`--copy-dest=${sharedAppPath}`);
     expect(readLines(rsyncLog)[0]).toContain("Users/fabi/workspace/t3code-fork-build/staged");
   });
 
@@ -2711,5 +2720,42 @@ exec /bin/ps "$@"
         // already exited on SIGTERM
       }
     }
+  });
+
+  it("configures the scheduled launchd agent with Interactive ProcessType to avoid Apple Silicon E-core throttling", () => {
+    const fixture = createFixture();
+    writeExecutable(
+      NodePath.join(fixture.repo, "scripts/fork/setup.sh"),
+      NodeFS.readFileSync(SETUP_SH, "utf8"),
+    );
+    writeExecutable(
+      NodePath.join(fixture.repo, "scripts/fork/install-applet.sh"),
+      "#!/usr/bin/env bash\nexit 0\n",
+    );
+    writeExecutable(
+      NodePath.join(fixture.binDir, "security"),
+      `#!/usr/bin/env bash\necho '"Test Signing Identity"'\n`,
+    );
+    writeExecutable(NodePath.join(fixture.binDir, "launchctl"), "#!/usr/bin/env bash\nexit 0\n");
+
+    const fakeHome = NodePath.join(fixture.root, "home");
+    NodeFS.mkdirSync(fakeHome, { recursive: true });
+    const res = runForkScript(fixture, "scripts/fork/setup.sh", [], {
+      HOME: fakeHome,
+      FORK_SIGN_IDENTITY: "Test Signing Identity",
+      FORK_SKILLS_DIR: NodePath.join(fixture.root, "no-skills"),
+    });
+    expect(res.exitCode).toBe(0);
+
+    const plistPath = NodePath.join(
+      fakeHome,
+      "Library/LaunchAgents/com.kliebhan.t3code-fork.update.plist",
+    );
+    const processType = NodeChildProcess.execFileSync(
+      "plutil",
+      ["-extract", "ProcessType", "raw", plistPath],
+      { encoding: "utf8" },
+    ).trim();
+    expect(processType).toBe("Interactive");
   });
 });

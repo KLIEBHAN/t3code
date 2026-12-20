@@ -107,6 +107,7 @@ if [ "$job" = 1 ]; then
 
   plist="$HOME/Library/LaunchAgents/$FORK_LAUNCHD_LABEL.plist"
   mkdir -p "$FORK_STATE_DIR/logs" "$(dirname "$plist")"
+  # Interactive avoids Apple Silicon E-core clamping and I/O throttling during sync, build, and xcodebuild runs.
   cat >"$plist" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -128,7 +129,7 @@ if [ "$job" = 1 ]; then
     <integer>30</integer>
   </dict>
   <key>ProcessType</key>
-  <string>Background</string>
+  <string>Interactive</string>
   <key>StandardOutPath</key>
   <string>$FORK_STATE_DIR/logs/update.log</string>
   <key>StandardErrorPath</key>
