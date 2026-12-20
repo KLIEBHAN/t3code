@@ -793,9 +793,10 @@ exit 0
     expect(readLines(fixture.buildLog)).toEqual(["--stage", "--stage", "--stage"]);
   });
 
-  it("invalidates build-ios.sh prebuild cache when symlinked native module inputs or patches change", () => {
+  it("reuses prebuild across incremental source, Android, and runtime-asset edits and uses --no-install for config-only updates", () => {
     const fixture = createFixture({ realBuildScript: true });
     const prebuildLog = NodePath.join(fixture.root, "prebuild.log");
+    const mutatePodfileFlag = NodePath.join(fixture.root, "mutate-podfile");
 
     // Seed minimal repo files and the AppleSpeechEngine.swift symlink matching the real repo layout.
     NodeFS.writeFileSync(NodePath.join(fixture.repo, "apps/mobile/app.config.ts"), "export {};\n");
@@ -810,11 +811,24 @@ exit 0
       fixture.repo,
       "apps/mobile/modules/t3-voice-transcription/ios",
     );
+    const moduleAndroidDir = NodePath.join(
+      fixture.repo,
+      "apps/mobile/modules/t3-voice-transcription/android/src",
+    );
     NodeFS.mkdirSync(moduleIosDir, { recursive: true });
+    NodeFS.mkdirSync(moduleAndroidDir, { recursive: true });
     NodeFS.symlinkSync(
       "../../../../../native/apple-speech/AppleSpeechEngine.swift",
       NodePath.join(moduleIosDir, "AppleSpeechEngine.swift"),
     );
+    NodeFS.writeFileSync(
+      NodePath.join(moduleIosDir, "T3VoiceTranscription.podspec"),
+      "Pod::Spec.new {}\n",
+    );
+    NodeFS.mkdirSync(NodePath.join(fixture.repo, "apps/mobile/plugins"), { recursive: true });
+    NodeFS.mkdirSync(NodePath.join(fixture.repo, "apps/mobile/assets/welcome-motion"), {
+      recursive: true,
+    });
     NodeFS.mkdirSync(NodePath.join(fixture.repo, "patches"), { recursive: true });
     const patchFile = NodePath.join(fixture.repo, "patches/expo-audio@58.0.11.patch");
     NodeFS.writeFileSync(patchFile, "--- a/a\n+++ b/a\n");
@@ -826,6 +840,10 @@ set -euo pipefail
 echo "$*" >> "${prebuildLog}"
 mkdir -p ios/T3CodeFork.xcworkspace ios/Pods
 touch ios/Pods/Manifest.lock
+[ -f ios/Podfile ] || echo "pod 'Base'" > ios/Podfile
+if [ -f "${mutatePodfileFlag}" ] && [[ "$*" == *"--no-install"* ]]; then
+  echo "pod 'NewPlugin'" >> ios/Podfile
+fi
 `,
     );
     writeExecutable(
@@ -845,29 +863,61 @@ PLIST
 
     const buildEnv = { FORK_IOS_TEAM_ID: "TEAMTEST01" };
 
-    // 1. First build runs prebuild and records the fingerprint.
+    // 1. First build runs clean prebuild and records both fingerprints.
     const first = runForkScript(fixture, "scripts/fork/build-ios.sh", ["--stage"], buildEnv);
     expect(first.exitCode).toBe(0);
-    expect(readLines(prebuildLog)).toHaveLength(1);
+    expect(readLines(prebuildLog)).toEqual(["exec expo prebuild --clean --platform ios"]);
 
-    // 2. Unchanged inputs reuse the cached prebuild.
+    // 2. Existing Swift source edits, Android files/plugins, and runtime Metro assets reuse cached prebuild.
+    NodeFS.writeFileSync(speechTarget, "struct Engine { let v = 2 }\n");
+    NodeFS.writeFileSync(NodePath.join(moduleAndroidDir, "Recorder.kt"), "class Recorder\n");
+    NodeFS.writeFileSync(
+      NodePath.join(fixture.repo, "apps/mobile/plugins/withAndroidSample.cjs"),
+      "module.exports = (c) => c;\n",
+    );
+    NodeFS.writeFileSync(
+      NodePath.join(fixture.repo, "apps/mobile/assets/welcome-motion/frame.png"),
+      "png-bytes",
+    );
     const cached = runForkScript(fixture, "scripts/fork/build-ios.sh", ["--stage"], buildEnv);
     expect(cached.exitCode).toBe(0);
     expect(cached.output).toContain("reusing cached prebuild");
     expect(readLines(prebuildLog)).toHaveLength(1);
 
-    // 3. Editing the symlink target invalidates the prebuild cache.
-    NodeFS.writeFileSync(speechTarget, "struct Engine { let v = 2 }\n");
-    const afterSymlinkEdit = runForkScript(
-      fixture,
-      "scripts/fork/build-ios.sh",
-      ["--stage"],
-      buildEnv,
+    // 3. Config-only app.config.ts edit runs --no-install without wiping Pods when Podfile stays unchanged.
+    NodeFS.writeFileSync(
+      NodePath.join(fixture.repo, "apps/mobile/app.config.ts"),
+      "export const v = 2;\n",
     );
-    expect(afterSymlinkEdit.exitCode).toBe(0);
-    expect(readLines(prebuildLog)).toHaveLength(2);
+    const configOnly = runForkScript(fixture, "scripts/fork/build-ios.sh", ["--stage"], buildEnv);
+    expect(configOnly.exitCode).toBe(0);
+    expect(configOnly.output).toContain("without reinstalling Pods");
+    expect(readLines(prebuildLog).at(-1)).toBe("exec expo prebuild --no-install --platform ios");
 
-    // 4. Editing a native patch file invalidates the prebuild cache.
+    // 4. If a config-only prebuild mutates Podfile, build-ios.sh escalates to --clean.
+    NodeFS.writeFileSync(mutatePodfileFlag, "1\n");
+    NodeFS.writeFileSync(
+      NodePath.join(fixture.repo, "apps/mobile/app.config.ts"),
+      "export const v = 3;\n",
+    );
+    const escalated = runForkScript(fixture, "scripts/fork/build-ios.sh", ["--stage"], buildEnv);
+    expect(escalated.exitCode).toBe(0);
+    expect(readLines(prebuildLog).slice(-2)).toEqual([
+      "exec expo prebuild --no-install --platform ios",
+      "exec expo prebuild --clean --platform ios",
+    ]);
+    NodeFS.rmSync(mutatePodfileFlag, { force: true });
+
+    // 5. Adding a new Swift source file or editing a native patch invalidates the Pods tier (--clean).
+    const beforeNewFile = readLines(prebuildLog).length;
+    NodeFS.writeFileSync(NodePath.join(moduleIosDir, "ExtraHelper.swift"), "struct Extra {}\n");
+    const afterNewFile = runForkScript(fixture, "scripts/fork/build-ios.sh", ["--stage"], buildEnv);
+    expect(afterNewFile.exitCode).toBe(0);
+    expect(readLines(prebuildLog).slice(beforeNewFile)).toEqual([
+      "exec expo prebuild --clean --platform ios",
+    ]);
+
+    const beforePatchEdit = readLines(prebuildLog).length;
     NodeFS.writeFileSync(patchFile, "--- a/a\n+++ b/a\n+changed\n");
     const afterPatchEdit = runForkScript(
       fixture,
@@ -876,14 +926,15 @@ PLIST
       buildEnv,
     );
     expect(afterPatchEdit.exitCode).toBe(0);
-    expect(readLines(prebuildLog)).toHaveLength(3);
+    expect(readLines(prebuildLog).slice(beforePatchEdit)).toEqual([
+      "exec expo prebuild --clean --platform ios",
+    ]);
 
-    // 5. A directory symlink loop under a fingerprinted root must not fail the build.
+    // 6. A directory symlink loop under a fingerprinted root must not fail the build.
     NodeFS.symlinkSync("..", NodePath.join(moduleIosDir, "zzz-loop"));
     const withLoopLink = runForkScript(fixture, "scripts/fork/build-ios.sh", ["--stage"], buildEnv);
     expect(withLoopLink.exitCode).toBe(0);
     expect(withLoopLink.output).toContain("reusing cached prebuild");
-    expect(readLines(prebuildLog)).toHaveLength(3);
   });
 
   it("scopes build-ios.sh prebuild_fingerprint to apps/mobile native/plugin/asset deps and logs xcodebuild to file", () => {
