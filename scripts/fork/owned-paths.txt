@@ -124,3 +124,10 @@ apps/server/src/orchestration-v2/userQuestion.fork.ts
 apps/server/src/orchestration-v2/Adapters/ClaudeAdapter.ts
 apps/server/src/orchestration-v2/Adapters/ClaudeAdapter.test.ts
 apps/server/src/provider/AgentContextBudget.test.ts
+packages/client-runtime/package.json
+packages/client-runtime/src/state/needsYou.ts
+apps/web/src/state/needsYou.ts
+apps/web/src/components/needsYou/
+apps/web/src/components/LazyRootDialogs.tsx
+apps/web/src/components/chat/ChildThreadApprovals.tsx
+apps/web/src/routes/__root.tsx

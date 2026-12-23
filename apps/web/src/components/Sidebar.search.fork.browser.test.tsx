@@ -1,22 +1,29 @@
+// oxlint-disable t3code/no-mock-soup-in-tests -- renders the whole app on the fake connection, like the allowlisted Sidebar.search.browser.test.tsx
 import { createMemoryHistory } from "@tanstack/react-router";
+import { NodeId, RuntimeRequestId, TurnItemId } from "@t3tools/contracts";
 import { DEFAULT_CLIENT_SETTINGS } from "@t3tools/contracts/settings";
 import type * as Context from "effect/Context";
+import * as DateTime from "effect/DateTime";
 import { expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
 
 import "~/index.css";
 
 import { AppRoot } from "~/AppRoot";
+import { useComposerDraftStore } from "~/composerDraftStore";
 import { __setClientSettingsForTests } from "~/hooks/useSettings";
 import * as primaryAuth from "~/environments/primary/auth";
+import { questionAttachmentDraftId } from "~/questionAttachments";
 import { getRouter } from "~/router";
 import {
+  dispatchedCommands,
   ENVIRONMENT_ID,
   installFakeEnvironment,
+  rejectPendingCommand,
   threadWithHistory,
   type FakeDriver,
 } from "../../test/fakeEnvironment";
-import { render } from "../../test/render";
+import { act, render } from "../../test/render";
 
 vi.mock("~/environments/primary/auth", { spy: true });
 vi.mock("~/components/ThreadRouteView", () => ({ ThreadRouteView: () => null }));
@@ -92,4 +99,131 @@ it("shows recent threads on empty search focus and opens the clicked thread", as
   });
   await expect.element(recentList).not.toBeInTheDocument();
   await expect.element(history).not.toBeInTheDocument();
+});
+
+it("answers another thread's question from the Needs you list and keeps it after a failure", async () => {
+  const asked = DateTime.makeUnsafe("2026-03-17T19:12:28.000Z");
+  const requestId = RuntimeRequestId.make("needs-you-request");
+  const nodeId = NodeId.make("needs-you-node");
+  const history = threadWithHistory("needs-you-asking", 1);
+  const asking = {
+    ...history,
+    items: [
+      ...history.items,
+      {
+        id: TurnItemId.make("needs-you-item"),
+        threadId: history.id,
+        runId: history.runs[0]!.id,
+        nodeId,
+        providerThreadId: null,
+        providerTurnId: null,
+        nativeItemRef: null,
+        parentItemId: null,
+        ordinal: 2,
+        status: "waiting" as const,
+        title: null,
+        startedAt: asked,
+        completedAt: null,
+        updatedAt: asked,
+        type: "user_input_request" as const,
+        requestId,
+        responseMode: "message" as const,
+        questions: [
+          {
+            id: "0",
+            header: "Release",
+            question: "When should it go out?",
+            options: [
+              { label: "Today", description: "Users get it now." },
+              { label: "Monday", description: "Monday" },
+            ],
+          },
+          { id: "1", header: "Tester", question: "Who tests it?", options: [] },
+        ],
+      },
+    ],
+    runtimeRequests: [
+      {
+        id: requestId,
+        nodeId,
+        providerTurnId: null,
+        nativeRequestRef: null,
+        kind: "user_input" as const,
+        status: "pending" as const,
+        responseCapability: { type: "message" as const },
+        createdAt: asked,
+        resolvedAt: null,
+      },
+    ],
+    pendingRuntimeRequest: {
+      id: requestId,
+      kind: "user_input" as const,
+      createdAt: asked,
+      blocking: false,
+    },
+  };
+  const active = threadWithHistory("needs-you-open", 1);
+  using _environment = installFakeEnvironment([asking, active], {
+    holdCommand: (command) => command.type === "runtime-request.respond",
+  });
+  __setClientSettingsForTests({
+    ...DEFAULT_CLIENT_SETTINGS,
+    onboardingCompletedAt: "2026-01-01T00:00:00.000Z",
+  });
+  using _auth = vi
+    .spyOn(primaryAuth, "resolveInitialServerAuthGateState")
+    .mockResolvedValue({ status: "authenticated" });
+  await page.viewport(1400, 900);
+  const router = getRouter(
+    createMemoryHistory({ initialEntries: [`/${ENVIRONMENT_ID}/${active.id}`] }),
+  );
+  await router.load();
+  await using screen = await render(<AppRoot router={router} />, { router: false });
+
+  await screen.getByRole("button", { name: "1 thread needs you" }).click();
+  const dialog = page.getByRole("dialog", { name: "Needs you" });
+  const send = dialog.getByRole("button", { name: "Send answer" });
+  await dialog.getByText("Monday", { exact: true }).click();
+  await expect.element(send).toBeDisabled();
+  await dialog.getByRole("textbox", { name: "Answer", exact: true }).fill("Ada");
+  await expect.element(send).toBeEnabled();
+
+  // This list sends no files, so an answer with one stays with the thread's composer.
+  const { addFiles, clearDraftThread } = useComposerDraftStore.getState();
+  const questionDraft = questionAttachmentDraftId(ENVIRONMENT_ID, asking.id, requestId, "1");
+  await act(() =>
+    addFiles(questionDraft, [
+      {
+        type: "file",
+        id: "needs-you-file",
+        name: "plan.txt",
+        mimeType: "text/plain",
+        sizeBytes: 4,
+        file: new File(["plan"], "plan.txt", { type: "text/plain" }),
+      },
+    ]),
+  );
+  await expect
+    .element(dialog.getByText("This answer has attachments. Open the thread to send it."))
+    .toBeVisible();
+  await expect.element(send).toBeDisabled();
+  await act(() => clearDraftThread(questionDraft));
+
+  await send.click();
+  await vi.waitFor(() =>
+    expect(dispatchedCommands()).toContainEqual(
+      expect.objectContaining({
+        type: "runtime-request.respond",
+        threadId: asking.id,
+        requestId,
+        answers: { "0": "Monday", "1": "Ada" },
+      }),
+    ),
+  );
+  await expect.element(dialog.getByRole("button", { name: "Sending…" })).toBeDisabled();
+
+  await rejectPendingCommand("The provider for this project is disabled.");
+  await expect.element(dialog.getByRole("alert")).toBeVisible();
+  await expect.element(send).toBeEnabled();
+  expect(router.state.location.pathname).toBe(`/${ENVIRONMENT_ID}/${active.id}`);
 });

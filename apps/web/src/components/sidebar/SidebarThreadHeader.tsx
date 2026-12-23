@@ -38,6 +38,8 @@ export interface SidebarThreadHeaderProps {
   searchResultKeys: ReadonlyArray<string>;
   searchHighlight: SearchHighlight;
   onClearSearch: () => void;
+  /** Fork: the list of threads that need the user. */
+  needsYou: ReactNode;
 }
 
 export function SidebarThreadHeader({
@@ -58,6 +60,7 @@ export function SidebarThreadHeader({
   searchResultKeys,
   searchHighlight,
   onClearSearch,
+  needsYou,
 }: SidebarThreadHeaderProps) {
   const gt = useGT();
   const newThreadLabel = newThreadShortcutLabel
@@ -96,6 +99,7 @@ export function SidebarThreadHeader({
         ) : null}
       </div>
       <div className="flex shrink-0 items-center">
+        {needsYou}
         {hasProjects ? projectScope : null}
         <SidebarHeaderIconButton
           label={gt`New thread`}

@@ -74,6 +74,7 @@ import {
   FolderGit2Icon,
   FolderIcon,
   FolderPlusIcon,
+  InboxIcon,
   MessageSquareDashedIcon,
   LinkIcon,
   MessageSquareIcon,
@@ -141,6 +142,7 @@ import { useOrchestrationCommand } from "../state/use-orchestration-command";
 import { useAtomQueryRunner } from "../state/use-atom-query-runner";
 import { useScratchProject } from "../hooks/useScratchProject";
 import { useWorkflowEnvironmentIds } from "./workflows/useWorkflowEnvironmentIds";
+import { setNeedsYouOpen } from "../state/needsYou";
 import { useStartTriage } from "../hooks/useStartTriage";
 import { pickTriageEnvironment } from "@t3tools/client-runtime/state/triage-target";
 import { useNewProject } from "../hooks/useNewProject";
@@ -2101,6 +2103,16 @@ function OpenCommandPaletteDialog(props: {
             : null),
       );
     },
+  });
+
+  actionItems.push({
+    kind: "action",
+    value: "action:needs-you",
+    searchTerms: ["needs you", "questions", "approvals", "inbox", "notifications", "answer"],
+    // oxlint-disable-next-line t3code/no-untranslated-copy -- fork text stays English
+    title: "Open questions and approvals",
+    icon: <InboxIcon className={ITEM_ICON_CLASS} />,
+    run: async () => setNeedsYouOpen(true),
   });
 
   if (workflowsReachable) {
