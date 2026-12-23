@@ -1,16 +1,16 @@
 // Fork: Ctrl+. and Ctrl+, cycle through alternatives of the composer suggestion.
+import {
+  type DraftCompletionContext,
+  type DraftCompletionModel,
+  draftCompletionModelFields,
+  draftCompletionModelKey,
+} from "@t3tools/client-runtime/state/draft-completion";
 import { DRAFT_COMPLETION_MAX_ALTERNATIVES, type EnvironmentId } from "@t3tools/contracts";
 import { useRef, useState } from "react";
 
 import { useStableCallback } from "../../hooks/useStableCallback";
 import { serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
-import {
-  type DraftCompletionContext,
-  type DraftCompletionModel,
-  draftCompletionModelFields,
-  draftCompletionModelKey,
-} from "./useDraftCompletion";
 
 interface Alternatives {
   readonly targetKey: string;

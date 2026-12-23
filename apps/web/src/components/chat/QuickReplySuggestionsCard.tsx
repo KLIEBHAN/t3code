@@ -15,7 +15,7 @@ import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 import { Spinner } from "../ui/spinner";
 import { ComposerBanner } from "./ComposerBanner";
 import type { QuickReplyOption } from "./quickReplySuggestions";
-import type { DraftCompletionModel } from "./useDraftCompletion";
+import type { DraftCompletionModel } from "@t3tools/client-runtime/state/draft-completion";
 import { useQuickReplySuggestions } from "./useQuickReplySuggestions";
 
 // Wait briefly on pointer click 1 so a double-click's second tap hits the stationary row

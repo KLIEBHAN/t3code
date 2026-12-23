@@ -175,6 +175,7 @@
     "./state/thread-execution": "./src/state/threadExecution.ts",
     "./state/pending-user-input": "./src/state/pendingUserInput.ts",
     "./state/needs-you": "./src/state/needsYou.ts",
+    "./state/draft-completion": "./src/state/draftCompletion.ts",
     "./state/thread-requests": "./src/state/threadRequests.ts",
     "./state/thread-workflows": "./src/state/threadWorkflows.ts",
     "./state/composer-dispatch": "./src/state/composerDispatch.ts",

@@ -1,17 +1,16 @@
 /* oxlint-disable t3code/no-untranslated-copy -- fork text stays English */
+import {
+  type CompletionQuestion,
+  questionCompletionContext,
+  resolveDraftCompletionModel,
+} from "@t3tools/client-runtime/state/draft-completion";
 import type { ScopedThreadRef } from "@t3tools/contracts";
 import { type KeyboardEvent, useState } from "react";
 
 import { useQuietThreadShell, useServerConfigs } from "../../state/entities";
 import { useEnvironmentProviders } from "../../state/environments";
 import { composerGhostRemainder, nextComposerGhostWord } from "../composerGhostText";
-import {
-  type CompletionQuestion,
-  questionCompletionContext,
-  readThreadMessages,
-  resolveDraftCompletionModel,
-  useDraftCompletion,
-} from "../chat/useDraftCompletion";
+import { readThreadMessages, useDraftCompletion } from "../chat/useDraftCompletion";
 import { useSuggestionAlternatives } from "../chat/useSuggestionAlternatives";
 import { Kbd } from "../ui/kbd";
 import { Textarea } from "../ui/textarea";

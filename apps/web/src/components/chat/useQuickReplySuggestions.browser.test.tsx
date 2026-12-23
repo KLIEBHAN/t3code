@@ -1,3 +1,4 @@
+// oxlint-disable t3code/no-mock-soup-in-tests -- older than the rule; holds each reply back to test the order they arrive in
 import type {
   DraftCompletionThinking,
   EnvironmentId,
@@ -10,7 +11,7 @@ import { createElement, useEffect } from "react";
 import { describe, expect, it, vi } from "vite-plus/test";
 
 import { act, render } from "../../../test/render";
-import type { DraftCompletionModel } from "./useDraftCompletion";
+import type { DraftCompletionModel } from "@t3tools/client-runtime/state/draft-completion";
 
 const completeDraftCalls: Array<{
   readonly input: {

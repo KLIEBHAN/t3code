@@ -1,5 +1,16 @@
 // Fork: mobile hook combining settled quick-reply options, next-prompt suggestions, debounced draft completion, and alternatives.
 import { useAtomValue } from "@effect/atom-react";
+import {
+  type CompletionQuestion,
+  draftCompletionContext,
+  draftCompletionModelFields,
+  draftCompletionModelKey,
+  latestExchange,
+  questionCompletionContext,
+  resolveDraftCompletionModel,
+  type ThreadCompletionMessage,
+  turnItemMessages,
+} from "@t3tools/client-runtime/state/draft-completion";
 import { announcedRun } from "@t3tools/client-runtime/state/thread-activity-announcement";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
 import {
@@ -32,20 +43,13 @@ import { useAtomCommand } from "../../state/use-atom-command";
 import { useQuietThreadStructure } from "../../state/use-thread-detail";
 import {
   composerSuggestionRemainder,
-  draftCompletionContext,
-  draftCompletionModelFields,
-  draftCompletionModelKey,
   extractAssistantPromptHeadline,
   formatQuickReplyOptions,
   formatSuggestionPreview,
-  latestExchange,
   nextComposerSuggestionWord,
   offeredPromptSuggestion,
   quickReplyExchangeKey,
-  resolveDraftCompletionModel,
-  turnItemMessages,
   type QuickReplyOption,
-  type ThreadCompletionMessage,
 } from "./composerSuggestions";
 
 const DEBOUNCE_MS = 350;
@@ -192,6 +196,8 @@ export interface UseComposerSuggestionsInput {
   readonly allowsSuggestions: boolean;
   /** True when automatic suggestions (quick replies + next-prompt + debounced draft completion) may run. */
   readonly offersAutomaticSuggestions: boolean;
+  /** The question `draft` answers; absent while it is a message. Quick replies are for messages. */
+  readonly answering?: CompletionQuestion | undefined;
 }
 
 export interface ComposerSuggestionsState {
@@ -234,14 +240,14 @@ export function useComposerSuggestions(
     selectedModelSelection,
     allowsSuggestions,
     offersAutomaticSuggestions,
+    answering,
   } = input;
 
   const serverSettings = serverConfig?.settings ?? null;
   const promptSuggestionsEnabled = serverSettings?.promptSuggestionsEnabled === true;
-  const model = resolveDraftCompletionModel({
-    serverSettings,
-    selectedProviderDriver,
-    selectedModelSelection,
+  const model = resolveDraftCompletionModel(serverSettings, {
+    ...selectedModelSelection,
+    driver: selectedProviderDriver,
   });
   const completionKey = `${draftCompletionModelKey(model)}\u0000${serverSettings?.draftCompletionThinking ?? "off"}`;
   const altScopeKey = `${environmentId}\u0000${draftKey}\u0000${completionKey}`;
@@ -249,7 +255,10 @@ export function useComposerSuggestions(
   const quietStructure = useQuietThreadStructure(promptSuggestionsEnabled ? threadDetailRef : null);
   const runs = quietStructure?.projection.runs ?? EMPTY_RUNS;
   const { data: promptSuggestionData } = useEnvironmentQuery(
-    promptSuggestionsEnabled && threadDetailRef !== null && latestRun != null
+    promptSuggestionsEnabled &&
+      threadDetailRef !== null &&
+      latestRun != null &&
+      answering === undefined
       ? orchestrationEnvironment.v2.promptSuggestion({
           environmentId,
           input: { threadId },
@@ -264,7 +273,7 @@ export function useComposerSuggestions(
       ? offeredNextPrompt.text
       : null;
   const automaticAllowed = allowsSuggestions && offersAutomaticSuggestions;
-  const offeredPromptText = automaticAllowed ? rawNextPrompt : null;
+  const offeredPromptText = automaticAllowed && answering === undefined ? rawNextPrompt : null;
 
   const emptyDraft = draft.trim().length === 0;
   const settledRun = announcedRun(latestRun ?? null, runs);
@@ -273,6 +282,7 @@ export function useComposerSuggestions(
     promptSuggestionsEnabled &&
     automaticAllowed &&
     emptyDraft &&
+    answering === undefined &&
     threadDetailRef !== null &&
     settledRun?.status === "completed";
   const turnItems = useAtomValue(
@@ -397,8 +407,16 @@ export function useComposerSuggestions(
     const items = appAtomRegistry.get(
       environmentThreadDetails.visibleTurnItemsAtom(threadDetailRef),
     );
-    return draftCompletionContext(latestExchange(turnItemMessages(items)));
+    const messages = turnItemMessages(items);
+    return answering === undefined
+      ? draftCompletionContext(latestExchange(messages))
+      : questionCompletionContext(messages, answering);
   };
+
+  // With options to pick, an empty answer already has its suggestions.
+  const completesDraft =
+    draft.trim().length > 0 ||
+    (answering !== undefined && answering.options.length === 0 && draft.length === 0);
 
   const isDraftSuppressed =
     suppressedDraft !== null &&
@@ -439,7 +457,7 @@ export function useComposerSuggestions(
     automaticAllowed &&
     nextPromptGhost === null &&
     !isDraftSuppressed &&
-    draft.trim().length > 0 &&
+    completesDraft &&
     draftAnswer !== null &&
     draftAnswer.draftKey === draftKey &&
     draftAnswer.completionKey === completionKey &&
@@ -455,7 +473,7 @@ export function useComposerSuggestions(
     !pending &&
     !refreshing &&
     !isDraftSuppressed &&
-    draft.trim().length > 0 &&
+    completesDraft &&
     matchingDraftAnswer === null;
 
   const requestDraftCompletion = useEffectEvent(
@@ -465,6 +483,8 @@ export function useComposerSuggestions(
         input: {
           draft: targetDraft,
           context: readContext(),
+          // The server completes an empty draft only when asked for a whole prompt.
+          ...(targetDraft.length === 0 ? { manual: true } : {}),
           ...draftCompletionModelFields(model),
         },
       }),

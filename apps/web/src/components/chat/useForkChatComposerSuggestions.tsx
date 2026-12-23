@@ -1,3 +1,10 @@
+import {
+  type CompletionQuestion,
+  draftCompletionContext,
+  latestExchange,
+  questionCompletionContext,
+  resolveDraftCompletionModel,
+} from "@t3tools/client-runtime/state/draft-completion";
 import { announcedRun } from "@t3tools/client-runtime/state/thread-activity-announcement";
 import type {
   EnvironmentId,
@@ -12,15 +19,7 @@ import { useRef, useState, type ReactNode } from "react";
 import { useStableCallback } from "../../hooks/useStableCallback";
 import { useServerConfigs } from "../../state/entities";
 import { ComposerQuickReplyBanner } from "./QuickReplySuggestionsCard";
-import {
-  type CompletionQuestion,
-  draftCompletionContext,
-  latestExchange,
-  questionCompletionContext,
-  readThreadMessages,
-  resolveDraftCompletionModel,
-  useDraftCompletion,
-} from "./useDraftCompletion";
+import { readThreadMessages, useDraftCompletion } from "./useDraftCompletion";
 import { useSuggestionAlternatives } from "./useSuggestionAlternatives";
 
 export interface ForkChatComposerCallbacks {

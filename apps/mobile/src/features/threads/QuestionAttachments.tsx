@@ -16,6 +16,7 @@ import { View, type TextInputInstance } from "react-native";
 import { useEffect, useEffectEvent, useRef, useState } from "react";
 import { ComposerAttachmentButton } from "./ComposerAttachmentButton";
 import { ComposerAttachmentStrip } from "../../components/ComposerAttachmentStrip";
+import { QuestionAnswerSuggestions } from "./QuestionAnswerSuggestions";
 import { useThreadSelection } from "../../state/use-thread-selection";
 import { useNavigation } from "@react-navigation/native";
 import { useMessages, useGT } from "gt-react-native";
@@ -53,6 +54,7 @@ export function QuestionAttachments(props: {
   const configs = useServerConfigs();
   const drafts = useAtomValue(composerDraftsAtom);
   const focusedRef = useRef(false);
+  const [focused, setFocused] = useState(false);
   const onInputFocusChange = props.onInputFocusChange;
   // The caller keys this component by request and question, so unmounting ends any open
   // picker's scope.
@@ -162,6 +164,11 @@ export function QuestionAttachments(props: {
       Dialog.alert(gt`Could not attach file`, errorDisplayMessage(error, m) ?? gt`Try again.`);
     }
   };
+  const applySuggestion = (text: string) => {
+    nativeText.current = text;
+    inputRef.current?.setNativeProps({ text });
+    props.onChangeText(text);
+  };
   return (
     <View className="gap-2">
       {canAttach ? (
@@ -209,16 +216,28 @@ export function QuestionAttachments(props: {
           }}
           onFocus={() => {
             focusedRef.current = true;
+            setFocused(true);
             onInputFocusChange?.(true);
           }}
           onBlur={() => {
             focusedRef.current = false;
+            setFocused(false);
             onInputFocusChange?.(false);
           }}
           placeholder={gt`Or type a custom answer`}
           className="min-h-[54px] rounded-2xl border border-input-border bg-input px-3.5 py-3 font-sans text-base text-foreground"
         />
       </TextInputWrapper>
+      {/* Fork: only the field in use asks for suggestions. */}
+      {focused && !props.disabled && props.question.initialAnswer === undefined ? (
+        <QuestionAnswerSuggestions
+          thread={selectedThread}
+          draftKey={key}
+          question={props.question}
+          answer={props.value}
+          onAccept={applySuggestion}
+        />
+      ) : null}
     </View>
   );
 }
