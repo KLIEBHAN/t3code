@@ -114,3 +114,13 @@ apps/mobile/src/features/threads/useThreadListV2.ts
 apps/server/src/historyRetention/
 apps/server/src/server.ts
 apps/server/src/serverSettings.ts
+packages/contracts/src/userQuestion.ts
+packages/shared/src/t3McpToolPresentation.ts
+apps/server/src/mcp/McpHttpServer.ts
+apps/server/src/mcp/toolkits/askUser/
+apps/server/src/orchestration-v2/UserQuestions.ts
+apps/server/src/orchestration-v2/UserQuestions.test.ts
+apps/server/src/orchestration-v2/userQuestion.fork.ts
+apps/server/src/orchestration-v2/Adapters/ClaudeAdapter.ts
+apps/server/src/orchestration-v2/Adapters/ClaudeAdapter.test.ts
+apps/server/src/provider/AgentContextBudget.test.ts

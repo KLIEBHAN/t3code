@@ -367,6 +367,8 @@ it.layer(layerAdvertisedTools)("AgentContextBudget", (it) => {
         mcpToolListJsonBytes: utf8Bytes(
           JSON.stringify(
             mcp.tools
+              // Fork: its own tool stays out, or every upstream change to the budget file conflicts.
+              .filter(({ tool }) => tool.name !== "t3_ask_user")
               // No agent in a thread is offered these, so they cost no agent any context.
               .filter(({ annotations }) => {
                 const enabledWhen = Context.getOrUndefined(annotations, McpSchema.EnabledWhen);

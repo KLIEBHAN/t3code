@@ -279,6 +279,7 @@ import { subagentDeleteStillPlanned } from "../historyRetention/deleteGuard.ts";
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import * as ServerSettings from "../serverSettings.ts";
 import { limitRecoveryCommand } from "./usageLimitRecovery.ts";
+import { openUserQuestion } from "./userQuestion.fork.ts";
 
 const isMessageQuestionAnswer = Schema.is(
   Schema.Union([TrimmedNonEmptyString, Schema.NonEmptyArray(TrimmedNonEmptyString)]),
@@ -873,6 +874,7 @@ function commandThreadId(command: OrchestrationV2ServerCommand): ThreadId {
     case "link_request.record":
     case "feedback_request.record":
     case "handoff_request.record":
+    case "user_question.ask":
       return command.threadId;
     case "thread.fork":
     case "thread.merge_back":
@@ -13214,6 +13216,43 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     },
   );
 
+  /** Fork: opens a question the agent does not wait for. Its answer arrives as a message. */
+  const dispatchUserQuestionAsk = Effect.fn("orchestrationV2.dispatch.userQuestionAsk")(function* (
+    command: Extract<OrchestrationV2InternalCommand, { readonly type: "user_question.ask" }>,
+    events: Ref.Ref<Array<OrchestrationV2DomainEvent>>,
+  ) {
+    const projection = yield* projectionStore
+      .getThreadRecords(command.threadId, ["runs", "attempts", "providerTurns"])
+      .pipe(mapDispatchError(command));
+    const run = projection.runs.find((candidate) => candidate.id === command.runId);
+    if (run === undefined || run.rootNodeId === null || !isActiveRun(run)) {
+      return yield* new OrchestratorDispatchError({
+        commandId: command.commandId,
+        commandType: command.type,
+        cause: `Run ${command.runId} is not active.`,
+      });
+    }
+    const now = yield* DateTime.now;
+    const opened = openUserQuestion({
+      command,
+      run: { ...run, rootNodeId: run.rootNodeId },
+      providerTurnId: providerTurnForRun(projection, run)?.id ?? null,
+      ordinal: yield* nextTurnItemOrdinal(projection),
+      now,
+    });
+    const event = {
+      threadId: command.threadId,
+      runId: run.id,
+      nodeId: opened.node.id,
+      providerInstanceId: run.providerInstanceId,
+      occurredAt: now,
+    };
+    const emitEvent = emit(events, command);
+    yield* emitEvent({ ...event, type: "node.updated", payload: opened.node });
+    yield* emitEvent({ ...event, type: "turn-item.updated", payload: opened.turnItem });
+    yield* emitEvent({ ...event, type: "runtime-request.updated", payload: opened.request });
+  });
+
   /** Records or updates the card for a feedback report the user asked the agent to send. */
   const dispatchFeedbackRequestRecord = Effect.fn("orchestrationV2.dispatch.feedbackRequestRecord")(
     function* (
@@ -19475,6 +19514,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         break;
       case "link_request.record":
         yield* dispatchLinkRequestRecord(command, events, effects);
+        break;
+      case "user_question.ask":
+        yield* dispatchUserQuestionAsk(command, events);
         break;
       default:
         return yield* dispatchUnsupported(command);
