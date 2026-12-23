@@ -6,22 +6,29 @@ import { useServerConfigs } from "../../state/entities";
 import { ComposerSuggestionBar } from "./ComposerSuggestionBar";
 import { useComposerSuggestions } from "./useComposerSuggestions";
 
-export function QuestionAnswerSuggestions(props: {
+/** The answer field in use. */
+export interface FocusedAnswer {
   readonly thread: EnvironmentThreadShell;
   /** Identifies the question among all that are open. */
   readonly draftKey: string;
-  readonly question: CompletionQuestion;
+  readonly question: CompletionQuestion & { readonly id: string };
+  /** Replaces the field's text, which the native input owns. */
+  readonly apply: (answer: string) => void;
+}
+
+export function QuestionAnswerSuggestions(props: {
+  readonly focused: FocusedAnswer;
   readonly answer: string;
-  readonly onAccept: (answer: string) => void;
 }) {
-  const { environmentId, id: threadId, latestRun, modelSelection } = props.thread;
+  const { thread, draftKey, question, apply } = props.focused;
+  const { environmentId, id: threadId, latestRun, modelSelection } = thread;
   const serverConfig = useServerConfigs().get(environmentId) ?? null;
   const suggestions = useComposerSuggestions({
     environmentId,
     threadId,
     threadDetailRef: { environmentId, threadId },
     latestRun,
-    draftKey: props.draftKey,
+    draftKey,
     draft: props.answer,
     serverConfig,
     selectedProviderDriver:
@@ -30,10 +37,10 @@ export function QuestionAnswerSuggestions(props: {
     selectedModelSelection: modelSelection,
     allowsSuggestions: true,
     offersAutomaticSuggestions: true,
-    answering: props.question,
+    answering: question,
   });
   const accept = (answer: string | null) => {
-    if (answer !== null) props.onAccept(answer);
+    if (answer !== null) apply(answer);
   };
   return (
     <ComposerSuggestionBar

@@ -1,4 +1,5 @@
 import { Button } from "../../components/ui/Button";
+import { QuestionAnswerSuggestions, type FocusedAnswer } from "./QuestionAnswerSuggestions";
 import { QuestionAttachments } from "./QuestionAttachments";
 import type { EnvironmentId, RuntimeRequestId, ThreadId } from "@t3tools/contracts";
 import type { ThreadUserInputQuestion } from "@t3tools/client-runtime/state/thread-requests";
@@ -10,8 +11,15 @@ import {
 } from "@t3tools/shared/textDirection";
 import { useNavigation } from "@react-navigation/native";
 import { T, useGT, plural, part } from "gt-react-native";
-import { useRef } from "react";
-import { Platform, Pressable, ScrollView, View, type LayoutChangeEvent } from "react-native";
+import { useRef, useState } from "react";
+import {
+  Platform,
+  Pressable,
+  ScrollView,
+  View,
+  type LayoutChangeEvent,
+  type ScrollViewInstance,
+} from "react-native";
 import Animated, {
   useAnimatedStyle,
   useSharedValue,
@@ -146,6 +154,22 @@ export function PendingUserInputCard(props: PendingUserInputCardProps) {
     ]),
   );
 
+  // Fork: suggestions for the answer in progress sit below the scrolling questions, where the
+  // keyboard and the card's edge cannot hide them. They take their height from the questions, so
+  // the field moves up by as much as they grow.
+  const [answering, setAnswering] = useState<FocusedAnswer | null>(null);
+  const scrollRef = useRef<ScrollViewInstance>(null);
+  const scrollOffset = useRef(0);
+  const suggestionsHeight = useRef(0);
+  const handleSuggestionsLayout = (event: LayoutChangeEvent) => {
+    const { height } = event.nativeEvent.layout;
+    const grown = height - suggestionsHeight.current;
+    suggestionsHeight.current = height;
+    if (grown > 0) {
+      scrollRef.current?.scrollTo({ y: scrollOffset.current + grown, animated: false });
+    }
+  };
+
   const { cardCoverage, cardProgress, maxHeight } = props;
   const barHeightRef = useRef(0);
   const cardHeightRef = useRef(0);
@@ -238,6 +262,11 @@ export function PendingUserInputCard(props: PendingUserInputCardProps) {
       style={cardAnimatedStyle}
     >
       <ScrollView
+        ref={scrollRef}
+        onScroll={(event) => {
+          scrollOffset.current = event.nativeEvent.contentOffset.y;
+        }}
+        scrollEventThrottle={16}
         bounces={false}
         className="min-h-0"
         contentContainerClassName="gap-2.5 pb-1"
@@ -368,12 +397,23 @@ export function PendingUserInputCard(props: PendingUserInputCardProps) {
                     props.onChangeCustomAnswer(props.pendingUserInput.requestId, question.id, value)
                   }
                   onInputFocusChange={props.onInputFocusChange}
+                  onAnswering={question.initialAnswer === undefined ? setAnswering : undefined}
                 />
               ) : null}
             </View>
           );
         })}
       </ScrollView>
+      <View className="-mt-2.5" onLayout={handleSuggestionsLayout}>
+        {answering !== null && !responseDisabled ? (
+          <View className="pt-2.5">
+            <QuestionAnswerSuggestions
+              focused={answering}
+              answer={props.drafts[answering.question.id]?.customAnswer ?? ""}
+            />
+          </View>
+        ) : null}
+      </View>
       <View className="flex-row items-center gap-3">
         <ControlPill
           accessibilityLabel={gt`Collapse user input`}

@@ -152,24 +152,25 @@ export const draftCompletionContext = ({
 export type CompletionQuestion = Pick<OrchestrationV2UserInputQuestion, "question" | "options">;
 
 /**
- * Context for an answer to `question`. The question stands where the model looks first, in the
- * place of the latest answer, and with the newest user message: a turn that asks may not have
- * answered yet, so its latest exchange would still be an older one.
+ * Context for an answer to `question`, which stands where the model looks first, in the place of
+ * the latest answer. A request its turn has not answered yet stays the latest user message; one it
+ * has answered goes before that answer, among the earlier messages.
  */
 export const questionCompletionContext = (
   messages: ReadonlyArray<ThreadCompletionMessage>,
   question: CompletionQuestion,
 ): DraftCompletionContext => {
   const kept = withoutNarration(messages);
-  const user = kept.findLast(({ role }) => role === "user");
+  const newest = kept.at(-1);
+  const unanswered = newest?.role === "user" ? newest : undefined;
   const options = question.options.map(({ label, description }) =>
     description === label ? `- ${label}` : `- ${label}: ${description}`,
   );
   return draftCompletionContext({
-    lastUser: user?.text,
+    lastUser: unanswered?.text,
     lastAssistant: [question.question, ...(options.length === 0 ? [] : ["", ...options])].join(
       "\n",
     ),
-    earlier: kept.filter((message) => message !== user).slice(-EARLIER_MESSAGES),
+    earlier: kept.filter((message) => message !== unanswered).slice(-EARLIER_MESSAGES),
   });
 };

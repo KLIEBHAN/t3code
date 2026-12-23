@@ -88,9 +88,11 @@ describe("questionCompletionContext", () => {
       { label: "Remote", description: "Remote" },
     ];
     expect(questionCompletionContext(answered, { question: "Where to?", options })).toEqual({
-      lastUser: "Use MySQL.",
       lastAssistant: "Where to?\n\n- Local: On the NAS.\n- Remote",
-      recent: [{ role: "assistant", text: "Done." }],
+      recent: [
+        { role: "user", text: "Use MySQL." },
+        { role: "assistant", text: "Done." },
+      ],
     });
     expect(
       questionCompletionContext([...answered, message("user", "Now PostgreSQL.", "r2")], {

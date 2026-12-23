@@ -28,7 +28,8 @@ export function AnswerField({
   onChange,
 }: {
   threadRef: ScopedThreadRef;
-  question: CompletionQuestion;
+  /** With an `initialAnswer` the field edits that text as it is, so it gets no suggestions. */
+  question: CompletionQuestion & { readonly initialAnswer?: string | undefined };
   /** Identifies the question among all that are open. */
   targetKey: string;
   value: string;
@@ -45,7 +46,11 @@ export function AnswerField({
     environmentId: threadRef.environmentId,
     targetKey,
     draft: value,
-    enabled: focused && !disabled && config?.settings.promptSuggestionsEnabled === true,
+    enabled:
+      focused &&
+      !disabled &&
+      question.initialAnswer === undefined &&
+      config?.settings.promptSuggestionsEnabled === true,
     model:
       selection === undefined
         ? undefined
@@ -115,6 +120,7 @@ export function AnswerField({
         <div
           aria-hidden
           data-answer-ghost
+          dir="auto"
           className="pointer-events-none max-h-64 overflow-hidden px-3 py-1.5 text-base whitespace-pre-wrap wrap-anywhere sm:text-sm"
         >
           <span className="invisible">{value}</span>

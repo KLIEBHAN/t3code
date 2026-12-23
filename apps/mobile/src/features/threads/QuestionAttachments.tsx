@@ -16,7 +16,7 @@ import { View, type TextInputInstance } from "react-native";
 import { useEffect, useEffectEvent, useRef, useState } from "react";
 import { ComposerAttachmentButton } from "./ComposerAttachmentButton";
 import { ComposerAttachmentStrip } from "../../components/ComposerAttachmentStrip";
-import { QuestionAnswerSuggestions } from "./QuestionAnswerSuggestions";
+import type { FocusedAnswer } from "./QuestionAnswerSuggestions";
 import { useThreadSelection } from "../../state/use-thread-selection";
 import { useNavigation } from "@react-navigation/native";
 import { useMessages, useGT } from "gt-react-native";
@@ -44,6 +44,8 @@ export function QuestionAttachments(props: {
   value: string;
   onChangeText: (value: string) => void;
   onInputFocusChange?: ((focused: boolean) => void) | undefined;
+  /** Fork: the field in use, for the card's suggestions; null once it loses focus. */
+  onAnswering?: ((answer: FocusedAnswer | null) => void) | undefined;
 }) {
   const m = useMessages();
   const gt = useGT();
@@ -54,7 +56,6 @@ export function QuestionAttachments(props: {
   const configs = useServerConfigs();
   const drafts = useAtomValue(composerDraftsAtom);
   const focusedRef = useRef(false);
-  const [focused, setFocused] = useState(false);
   const onInputFocusChange = props.onInputFocusChange;
   // The caller keys this component by request and question, so unmounting ends any open
   // picker's scope.
@@ -69,7 +70,9 @@ export function QuestionAttachments(props: {
   }, []);
   // Unmounted inputs never emit onBlur; explicitly release keyboard ownership.
   const releaseFocus = useEffectEvent(() => {
-    if (focusedRef.current) onInputFocusChange?.(false);
+    if (!focusedRef.current) return;
+    onInputFocusChange?.(false);
+    props.onAnswering?.(null);
   });
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- releases keyboard ownership on unmount, since an unmounted native input never emits blur
   useEffect(() => () => releaseFocus(), []);
@@ -216,28 +219,23 @@ export function QuestionAttachments(props: {
           }}
           onFocus={() => {
             focusedRef.current = true;
-            setFocused(true);
+            props.onAnswering?.({
+              thread: selectedThread,
+              draftKey: key,
+              question: props.question,
+              apply: applySuggestion,
+            });
             onInputFocusChange?.(true);
           }}
           onBlur={() => {
             focusedRef.current = false;
-            setFocused(false);
+            props.onAnswering?.(null);
             onInputFocusChange?.(false);
           }}
           placeholder={gt`Or type a custom answer`}
           className="min-h-[54px] rounded-2xl border border-input-border bg-input px-3.5 py-3 font-sans text-base text-foreground"
         />
       </TextInputWrapper>
-      {/* Fork: only the field in use asks for suggestions. */}
-      {focused && !props.disabled && props.question.initialAnswer === undefined ? (
-        <QuestionAnswerSuggestions
-          thread={selectedThread}
-          draftKey={key}
-          question={props.question}
-          answer={props.value}
-          onAccept={applySuggestion}
-        />
-      ) : null}
     </View>
   );
 }

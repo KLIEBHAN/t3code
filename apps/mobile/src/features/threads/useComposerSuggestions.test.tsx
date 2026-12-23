@@ -261,9 +261,11 @@ describe("useComposerSuggestions", () => {
         draft: "",
         manual: true,
         context: {
-          lastUser: "Plan the backup.",
           lastAssistant: "When?",
-          recent: [{ role: "assistant", text: "Planned." }],
+          recent: [
+            { role: "user", text: "Plan the backup." },
+            { role: "assistant", text: "Planned." },
+          ],
         },
       }),
     });
