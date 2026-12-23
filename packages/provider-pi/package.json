@@ -3,30 +3,12 @@
   "private": true,
   "type": "module",
   "exports": {
-    "./client": {
-      "types": "./src/client.ts",
-      "import": "./src/client.ts"
-    },
-    "./settings": {
-      "types": "./src/settings.ts",
-      "import": "./src/settings.ts"
-    },
-    "./server": {
-      "types": "./src/server.ts",
-      "import": "./src/server.ts"
-    },
-    "./server/driver": {
-      "types": "./src/server/driver.ts",
-      "import": "./src/server/driver.ts"
-    },
-    "./server/usage": {
-      "types": "./src/server/usage.ts",
-      "import": "./src/server/usage.ts"
-    },
-    "./server/draftCompletion": {
-      "types": "./src/server/draftCompletion.ts",
-      "import": "./src/server/draftCompletion.ts"
-    }
+    "./client": "./src/client.ts",
+    "./settings": "./src/settings.ts",
+    "./server": "./src/server.ts",
+    "./server/driver": "./src/server/driver.ts",
+    "./server/usage": "./src/server/usage.ts",
+    "./server/draftCompletion": "./src/server/draftCompletion.ts"
   },
   "scripts": {
     "typecheck": "vp exec --fail-if-no-match --parallel --filter @t3tools/provider-pi --filter @t3tools/desktop --filter @t3tools/web --filter @t3tools/mobile --filter t3 -- effect-tsgo tsrs --noEmit",

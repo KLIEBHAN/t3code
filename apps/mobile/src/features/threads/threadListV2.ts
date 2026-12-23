@@ -1,4 +1,9 @@
-import { partitionThreadList } from "@t3tools/client-runtime/state/thread-list";
+import {
+  partitionThreadList,
+  resolveThreadListWokeAt,
+  type buildThreadListItems,
+  type ThreadListLayout,
+} from "@t3tools/client-runtime/state/thread-list";
 import {
   filterSearchableThreads,
   threadSearchSubject,
@@ -8,12 +13,6 @@ import {
   foldSearchQuery,
   RECENT_THREAD_LIMIT,
 } from "@t3tools/shared/paletteSearch";
-
-import {
-  resolveThreadListWokeAt,
-  type buildThreadListItems,
-  type ThreadListLayout,
-} from "./threadList";
 
 type LayoutInput = Parameters<typeof buildThreadListItems>[0];
 

@@ -1,9 +1,9 @@
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
+import { buildThreadListItems } from "@t3tools/client-runtime/state/thread-list";
 import { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts";
 import { describe, expect, it } from "vite-plus/test";
 
 import { makeThreadShellFixture } from "../../test-fixtures";
-import { buildThreadListItems } from "./threadList";
 import { recentThreadListLayout } from "./threadListV2";
 
 const environmentId = EnvironmentId.make("environment-1");

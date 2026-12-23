@@ -1,3 +1,4 @@
+import { buildThreadListRowItems } from "@t3tools/client-runtime/state/thread-list";
 import {
   getLocalThreadOpensVersion,
   subscribeLocalThreadOpens,
@@ -5,7 +6,6 @@ import {
 import { useMessages } from "gt-react-native";
 import { useSyncExternalStore } from "react";
 
-import { buildThreadListRowItems } from "./threadList";
 import { recentThreadListLayout } from "./threadListV2";
 import { useThreadList } from "./useThreadList";
 
@@ -28,7 +28,6 @@ export function useThreadListV2(
       row.type === "list-pending" ? [row.pendingTask] : [],
     ),
     snoozeLabelNow: `${input.now.slice(0, 16)}:00.000Z`,
-    snoozeEnvironmentIds: input.snoozeEnvironmentIds,
     pinReorderEnvironmentIds: input.pinReorderEnvironmentIds,
     activeReorderEnvironmentIds: input.activeReorderEnvironmentIds,
     workingShelfEnabled: input.workingShelfEnabled || input.projectFolders != null,
