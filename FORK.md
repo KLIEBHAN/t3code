@@ -32,7 +32,7 @@ The suggestion text comes from the Pi extension [`@kliebhan/pi-prompt-autocomple
 - **Checks:** run `vp run check:changed origin/pi-prompt-suggestions`. Without the ref it compares with upstream's `main` and checks every patch of the fork.
 - **Keep the merge easy.** Upstream is merged every day, and each line both sides edit is a conflict. Put logic into files of the fork's own and only a short hook into upstream's file. Leave files upstream rewrites all the time alone, such as the translation catalogs and `agentContextBudget.json`.
 - **Register the patch**, or the next sync rejects or breaks it: each new path in `scripts/fork/owned-paths.txt`, in a commit of its own, its server and unit tests in `verify_commands` in `scripts/fork/sync-upstream.sh`, and its behavior under [Patches](#patches).
-- **Clients:** of the two mobile clients, the fork builds only `apps/mobile`. Leaving out a client that [client parity](docs/internals/18_client-parity.md) asks for needs the owner's OK.
+- **Clients:** of the two mobile clients, the fork builds only `apps/mobile`. Its changes leave out `apps/mobile-nitro`, with the owner's standing approval, until the fork ships that client. This overrides the Clients rule in `AGENTS.md` and [client parity](docs/internals/18_client-parity.md). Leaving out any other client they ask for needs the owner's OK.
 - **Pi in a dev server** offers only the `default` model until its provider instance has the environment variable `CPA_REFRESH_OFFLINE_RPC=1`, in **Settings > Providers > Pi** or in `.t3/userdata/settings.json`.
 
 ## The app
