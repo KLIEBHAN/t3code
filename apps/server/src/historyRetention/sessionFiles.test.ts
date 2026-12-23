@@ -1,6 +1,7 @@
 import { ProviderSessionId } from "@t3tools/contracts";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
+import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
@@ -13,6 +14,13 @@ import * as ServerConfig from "../config.ts";
 import { DELETED_THREAD_TITLE } from "../orchestration-v2/ProjectionMaintenance.ts";
 import * as ProviderSessionManager from "../orchestration-v2/ProviderSessionManager.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
+import {
+  ANTIGRAVITY_CACHE_FILE_NAME,
+  decodeAntigravityUsageCache,
+  encodeAntigravityUsageCache,
+  makeAntigravityUsageCache,
+  readAntigravityUsage,
+} from "../provider/Drivers/antigravityUsageReader.ts";
 import * as Settings from "../serverSettings.ts";
 import * as SessionFiles from "./sessionFiles.ts";
 
@@ -1071,4 +1079,116 @@ it.effect("leaves every session file while both settings are off", () =>
 
     assert.equal(yield* profile.left(session(1)), 4);
   }).pipe(Effect.provide(layerTest({ onDelete: false, onSettle: false }))),
+);
+
+const varint = (value: number): ReadonlyArray<number> =>
+  value < 128 ? [value] : [(value % 128) + 128, ...varint(Math.floor(value / 128))];
+/** A protobuf field: a number, or bytes behind their length. */
+const field = (number: number, value: number | ReadonlyArray<number>): ReadonlyArray<number> =>
+  typeof value === "number"
+    ? [...varint(number * 8), ...varint(value)]
+    : [...varint(number * 8 + 2), ...varint(value.length), ...value];
+const text = (value: string) => [...Buffer.from(value)];
+
+/** A session database in which upstream's reader finds one request. */
+const writeUsageDatabase = (filename: string, sessionId: string) =>
+  Effect.gen(function* () {
+    const db = yield* SqlClient.SqlClient;
+    const usage = [...field(2, 100), ...field(3, 40), ...field(11, text(sessionId))];
+    const generation = field(1, [
+      ...field(4, usage),
+      ...field(19, text("Gemini 3 Pro")),
+      ...field(9, field(4, field(1, DateTime.toEpochMillis(ago({ days: 3 })) / 1000))),
+    ]);
+    yield* db`CREATE TABLE gen_metadata (idx INTEGER, data BLOB)`;
+    yield* db`CREATE TABLE steps (idx INTEGER, metadata BLOB)`;
+    yield* db`INSERT INTO gen_metadata VALUES (0, ${new Uint8Array(generation)})`;
+  }).pipe(Effect.provide(NodeSqliteClient.layer({ filename })), Effect.scoped);
+
+it.effect("removes a recent database once its usage is saved, which the history still counts", () =>
+  Effect.gen(function* () {
+    yield* TestClock.setTime(DateTime.toEpochMillis(NOW));
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const { stateDir } = yield* ServerConfig.ServerConfig;
+    const [saved, continued] = [session(1), session(2)];
+    yield* writeThread({
+      threadId: "gone",
+      title: DELETED_THREAD_TITLE,
+      deletedAt: ago({ days: 3 }),
+    });
+    yield* writeSessions("gone", saved, [continued]);
+    const { acp } = yield* writeProfile([saved, continued], ago({ days: 3 }));
+    const conversations = yield* fs.realPath(path.join(acp, "conversations"));
+    const file = (sessionId: string, suffix: string) =>
+      path.join(conversations, `${sessionId}${suffix}`);
+    const touch = (target: string, time: DateTime.Utc) =>
+      fs.utimes(target, seconds(time), seconds(time));
+    for (const sessionId of [saved, continued]) {
+      yield* fs.remove(file(sessionId, ".db"));
+      yield* fs.remove(file(sessionId, ".db-wal"));
+      yield* writeUsageDatabase(file(sessionId, ".db"), sessionId);
+      yield* touch(file(sessionId, ".db"), ago({ days: 3 }));
+    }
+    const cache = makeAntigravityUsageCache();
+    const scanned = yield* readAntigravityUsage([conversations], 0, cache);
+    assert.lengthOf(
+      scanned.files.flatMap((entry) => entry.records),
+      2,
+    );
+    const contents = encodeAntigravityUsageCache(cache);
+    yield* fs.writeFileString(path.join(stateDir, ANTIGRAVITY_CACHE_FILE_NAME), contents);
+    // The scan itself touches these, which is no write to the session.
+    yield* fs.writeFileString(file(saved, ".db-wal"), "");
+    yield* fs.writeFileString(file(saved, ".db-shm"), "shared memory");
+    yield* touch(file(saved, ".db-wal"), ago({ hours: 1 }));
+    yield* touch(file(saved, ".db-shm"), ago({ hours: 1 }));
+    // Written to after the scan, two days ago: the cache does not hold what it has now.
+    yield* touch(file(continued, ".db"), ago({ days: 2 }));
+
+    const summary = yield* yield* SessionFiles.makePass;
+
+    assert.deepInclude(summary, {
+      sessions: 2,
+      usageSessions: 1,
+      recentSessions: 0,
+      failedSessions: 0,
+    });
+    for (const suffix of [".db", ".db-wal", ".db-shm"]) {
+      assert.isFalse(yield* fs.exists(file(saved, suffix)), suffix);
+    }
+    assert.isTrue(yield* fs.exists(file(continued, ".db")));
+
+    const reloaded = makeAntigravityUsageCache();
+    for (const [database, entry] of decodeAntigravityUsageCache(JSON.parse(contents))) {
+      reloaded.databases.set(database, entry);
+    }
+    const after = yield* readAntigravityUsage([conversations], 0, reloaded);
+    assert.deepEqual(
+      after.files.flatMap((entry) => entry.records),
+      scanned.files.flatMap((entry) => entry.records),
+    );
+  }).pipe(Effect.provide(layerTest({ onDelete: true }))),
+);
+
+it.effect("a database deleted while a usage scan runs keeps counting", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const directory = yield* fs.realPath(yield* fs.makeTempDirectoryScoped());
+    const file = path.join(directory, `${session(1)}.db`);
+    yield* writeUsageDatabase(file, session(1));
+    const cache = makeAntigravityUsageCache();
+    const count = Effect.map(readAntigravityUsage([directory], 0, cache), (scanned) =>
+      scanned.files.reduce((total, entry) => total + entry.records.length, 0),
+    );
+    assert.equal(yield* count, 1);
+
+    // The scan lists the file and then cannot read its state, as when it goes in between.
+    yield* fs.chmod(directory, 0o400);
+    yield* Effect.ensuring(count, Effect.orDie(fs.chmod(directory, 0o700)));
+    yield* fs.remove(file);
+
+    assert.equal(yield* count, 1);
+  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
 );

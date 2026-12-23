@@ -19,13 +19,14 @@ import {
 import * as Settings from "../serverSettings.ts";
 import { appendPassLog } from "./passLog.ts";
 import { type RetentionThread, settledPastRetention } from "./retentionPlan.ts";
+import { makeSavedUsage } from "./savedUsage.ts";
 
 const PASS_LOG_FILE = "antigravity-session-files.ndjson";
 // A deleted or settled thread's agent process may hold its session a while longer, and write to it.
 const DAY_MS = 86_400_000;
 const RELEASED_FOR_MS = DAY_MS;
-// T3 reads Antigravity's usage from the session databases at every scan and saves none of it.
-// The usage views show up to 90 days and read files written up to 36 hours outside their window.
+// A database whose usage T3 has not saved yet (savedUsage.ts) stays while a scan can still count it:
+// the usage views show up to 90 days and read files written up to 36 hours outside their window.
 const USAGE_VIEW_DAYS = 90;
 const USAGE_READ_SLACK_DAYS = 2;
 // What upstream's `removeAntigravitySessionFiles` takes for a session of its own.
@@ -78,6 +79,13 @@ interface ReleasedSessionPlan {
   readonly references: Array<SessionReference>;
   readonly familyRootIds: Set<string>;
 }
+
+/**
+ * Reading a session's database, as every usage scan does, touches its `-shm` file and leaves an
+ * empty `-wal` file, so neither says that the session was written to.
+ */
+const isWritten = (file: { readonly path: string; readonly info: { readonly size: number } }) =>
+  !file.path.endsWith(".db-shm") && !(file.path.endsWith(".db-wal") && file.info.size === 0);
 
 const isPurgedDeleted = (thread: ReferencingThread) =>
   thread.deleted &&
@@ -239,7 +247,7 @@ export interface SessionFilesSummary {
   /** Sessions the pass removed files of, and the bytes those held. */
   readonly sessions: number;
   readonly bytes: number;
-  /** Released sessions whose database stays while the usage history still counts it. */
+  /** Released sessions whose database stays: the usage history counts it and has not saved it. */
   readonly usageSessions: number;
   /** Released sessions written to within the last day; a later pass takes them. */
   readonly recentSessions: number;
@@ -563,6 +571,7 @@ export const makePass = Effect.gen(function* () {
     initialDatabaseBeforeMs: number,
     nowIso: string,
     beforeMs: number,
+    usageSaved: Effect.Success<ReturnType<typeof makeSavedUsage>>,
   ) {
     // Every entry is proven to sit at its literal path: a link could lead out of the profile.
     const managed = (segments: ReadonlyArray<string>, kind: "file" | "directory") =>
@@ -577,7 +586,10 @@ export const makePass = Effect.gen(function* () {
     const annotation = yield* managed(["annotations", `${sessionId}.pbtxt`], "file");
     const brain = yield* managed(["brain", sessionId], "directory");
     if (databases.length === 0 && annotation === undefined && brain === undefined) return undefined;
-    const databaseWrittenMs = Math.max(0, ...databases.map((file) => file.info.mtimeMs));
+    const databaseWrittenMs = Math.max(
+      0,
+      ...databases.filter(isWritten).map((file) => file.info.mtimeMs),
+    );
     let bytes = annotation?.info.size ?? 0;
     let writtenMs = Math.max(
       databaseWrittenMs,
@@ -601,11 +613,13 @@ export const makePass = Effect.gen(function* () {
       }
     }
     if (writtenMs >= beforeMs) return "recent" as const;
+    const unsavedUsage = databases.length > 0 && !(yield* usageSaved(databases));
     // A session whose brain and annotation are already gone and whose database still waits for
     // the usage window has nothing to remove; skip the per-session database re-check.
     if (
       brain === undefined &&
       annotation === undefined &&
+      unsavedUsage &&
       databaseWrittenMs >= initialDatabaseBeforeMs
     ) {
       return { bytes: 0, keepsDatabase: true, removed: false };
@@ -620,7 +634,7 @@ export const makePass = Effect.gen(function* () {
     if (databaseBeforeMs === "stop" || databaseBeforeMs === "skip") return databaseBeforeMs;
     if (brain !== undefined) yield* fs.remove(brain.path, { recursive: true });
     if (annotation !== undefined) yield* fs.remove(annotation.path);
-    const keepsDatabase = databases.length > 0 && databaseWrittenMs >= databaseBeforeMs;
+    const keepsDatabase = unsavedUsage && databaseWrittenMs >= databaseBeforeMs;
     if (!keepsDatabase) {
       for (const file of databases) {
         yield* fs.remove(file.path);
@@ -660,6 +674,7 @@ export const makePass = Effect.gen(function* () {
     const references = yield* readReferences;
     const referenced = new Set(references.map((reference) => reference.sessionId));
     const live = yield* readLiveSessions(references);
+    const usageSaved = yield* makeSavedUsage(stateDir);
     const released = planReleasedSessions(references, yield* readThreads(nowIso), {
       deletedBeforeMs: initialMode.deletedBeforeMs,
       settledBeforeMs: initialMode.settledBeforeMs,
@@ -683,6 +698,7 @@ export const makePass = Effect.gen(function* () {
           initialDatabaseBeforeMs,
           nowIso,
           beforeMs,
+          usageSaved,
         ).pipe(
           // One session that cannot be removed must not keep the rest.
           Effect.catchCause((cause) =>
