@@ -33,7 +33,10 @@ import {
 import { enqueueThreadOutboxMessage } from "../../state/thread-outbox";
 import { environmentThreadDetails, threadEnvironment } from "../../state/threads";
 import { useAtomCommand } from "../../state/use-atom-command";
-import { mergeComposerDraftContent } from "../../state/use-composer-drafts";
+import {
+  mergeComposerDraftContent,
+  useComposerDraftSettings,
+} from "../../state/use-composer-drafts";
 import { useMarkdownPreviewStyles } from "../files/FileMarkdownPreview";
 import { useSelectWorkspaceDetail } from "../layout/workspace/useSelectWorkspaceDetail";
 import { ComposerSuggestionBar } from "./ComposerSuggestionBar";
@@ -148,6 +151,8 @@ function FinishedAnswer({ thread }: { thread: EnvironmentThreadShell }) {
   const suggestions = useThreadSuggestions(thread, {
     draftKey: `finished:${threadKey}`,
     draft: "",
+    // As in the composer: a fresh session cannot see what a reply refers to.
+    enabled: useComposerDraftSettings(threadKey).freshContext !== true,
   });
   const answer = useRef<ComponentRef<typeof ScrollView>>(null);
   const reading = useRef(false);
@@ -173,7 +178,9 @@ function FinishedAnswer({ thread }: { thread: EnvironmentThreadShell }) {
     }).catch(() => setThreadComposerError(threadKey, "Couldn't save your reply. Try again."));
   };
   const edit = (text: string) => {
-    void mergeComposerDraftContent(threadKey, { text, attachments: [] });
+    mergeComposerDraftContent(threadKey, { text, attachments: [] }).catch(() =>
+      setThreadComposerError(threadKey, "Couldn't save your draft."),
+    );
     openThread();
   };
 

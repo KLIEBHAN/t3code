@@ -6,12 +6,15 @@ import { useComposerSuggestions, type UseComposerSuggestionsInput } from "./useC
 /** Fork: the composer's suggestions for a thread outside its composer, with the thread's model. */
 export function useThreadSuggestions(
   thread: EnvironmentThreadShell,
-  input: Pick<UseComposerSuggestionsInput, "draftKey" | "draft" | "answering">,
+  input: Pick<UseComposerSuggestionsInput, "draftKey" | "draft" | "answering"> & {
+    readonly enabled?: boolean;
+  },
 ) {
   const { environmentId, id: threadId, latestRun, modelSelection } = thread;
+  const { enabled = true, ...draft } = input;
   const serverConfig = useServerConfigs().get(environmentId) ?? null;
   return useComposerSuggestions({
-    ...input,
+    ...draft,
     environmentId,
     threadId,
     threadDetailRef: { environmentId, threadId },
@@ -21,7 +24,7 @@ export function useThreadSuggestions(
       serverConfig?.providers.find(({ instanceId }) => instanceId === modelSelection.instanceId)
         ?.driver ?? null,
     selectedModelSelection: modelSelection,
-    allowsSuggestions: true,
-    offersAutomaticSuggestions: true,
+    allowsSuggestions: enabled,
+    offersAutomaticSuggestions: enabled,
   });
 }

@@ -1,5 +1,6 @@
 // oxlint-disable t3code/no-mock-soup-in-tests -- renders the whole app on the fake connection, like the allowlisted Sidebar.search.browser.test.tsx
 import { createMemoryHistory } from "@tanstack/react-router";
+import { scopedThreadKey } from "@t3tools/client-runtime/environment";
 import { NodeId, RuntimeRequestId, TurnItemId, WS_METHODS } from "@t3tools/contracts";
 import { DEFAULT_CLIENT_SETTINGS } from "@t3tools/contracts/settings";
 import type * as Context from "effect/Context";
@@ -11,6 +12,7 @@ import { page, userEvent } from "vite-plus/test/browser";
 import "~/index.css";
 
 import { AppRoot } from "~/AppRoot";
+import { armFreshSession, disarmFreshSession } from "~/components/chat/freshSessionArms";
 import { useComposerDraftStore } from "~/composerDraftStore";
 import { __setClientSettingsForTests } from "~/hooks/useSettings";
 import * as primaryAuth from "~/environments/primary/auth";
@@ -286,6 +288,11 @@ it("lists unread finished threads in Needs you and sends a suggested reply", asy
   await rows.click();
   await expect.element(section.getByText("Answer 0 for needs-you-finished.")).toBeVisible();
   const reply = section.getByRole("button", { name: /^Ship it/ });
+  await expect.element(reply).toBeVisible();
+  const finishedKey = scopedThreadKey({ environmentId: ENVIRONMENT_ID, threadId: finished.id });
+  await act(() => armFreshSession(finishedKey));
+  await expect.element(reply).not.toBeInTheDocument();
+  await act(() => disarmFreshSession(finishedKey));
   await reply.click();
   await vi.waitFor(() =>
     expect(dispatchedCommands()).toContainEqual(

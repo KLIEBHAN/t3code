@@ -1,5 +1,6 @@
 /* oxlint-disable t3code/no-untranslated-copy -- fork text stays English */
 import { useAtomValue } from "@effect/atom-react";
+import { scopedThreadKey } from "@t3tools/client-runtime/environment";
 import { latestExchange, turnItemMessages } from "@t3tools/client-runtime/state/draft-completion";
 import {
   isAtomCommandInterrupted,
@@ -17,6 +18,7 @@ import { environmentThreadDetails, startComposerTurn } from "../../state/threads
 import { useAtomCommand } from "../../state/use-atom-command";
 import { textDirection } from "../../textDirection";
 import ChatMarkdown from "../ChatMarkdown";
+import { useFreshSessionArmed } from "../chat/freshSessionArms";
 import { useQuickReplySuggestions } from "../chat/useQuickReplySuggestions";
 import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
@@ -89,7 +91,8 @@ function FinishedAnswer({
   const { lastAssistant } = latestExchange(turnItemMessages(items));
   const replies = useQuickReplySuggestions({
     threadRef,
-    enabled: true,
+    // As in the composer: a fresh session cannot see what a reply refers to.
+    enabled: !useFreshSessionArmed(scopedThreadKey(threadRef)),
     isRunning: false,
     hasPendingFormalRequest: false,
     model: useThreadCompletionModel(threadRef),
