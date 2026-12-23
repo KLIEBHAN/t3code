@@ -25,6 +25,16 @@ The fork differs from upstream only in the paths listed in `scripts/fork/owned-p
 
 The suggestion text comes from the Pi extension [`@kliebhan/pi-prompt-autocomplete`](https://github.com/KLIEBHAN/pi-extensions/tree/main/extensions/prompt-autocomplete) with `--prompt-autocomplete-next-prompt`. After each settled turn it requests one predicted prompt and sends it with `set_editor_text`.
 
+## Change the fork
+
+- **Pull requests** go to `KLIEBHAN/t3code` with the base `pi-prompt-suggestions`, never to upstream. Open them with `gh pr create --repo KLIEBHAN/t3code`: the T3 tool `pull_request_create` fails here with "base invalid". Codex reviews one when it opens; comment `@codex review` after a later push.
+- **Toolchain:** `vp` is not on an agent's PATH. Run `. scripts/fork/config.sh` in bash from the repository root first.
+- **Checks:** run `vp run check:changed origin/pi-prompt-suggestions`. Without the ref it compares with upstream's `main` and checks every patch of the fork.
+- **Keep the merge easy.** Upstream is merged every day, and each line both sides edit is a conflict. Put logic into files of the fork's own and only a short hook into upstream's file. Leave files upstream rewrites all the time alone, such as the translation catalogs and `agentContextBudget.json`.
+- **Register the patch**, or the next sync rejects or breaks it: each new path in `scripts/fork/owned-paths.txt`, in a commit of its own, its server and unit tests in `verify_commands` in `scripts/fork/sync-upstream.sh`, and its behavior under [Patches](#patches).
+- **Clients:** of the two mobile clients, the fork builds only `apps/mobile`. Leaving out a client that [client parity](docs/internals/18_client-parity.md) asks for needs the owner's OK.
+- **Pi in a dev server** offers only the `default` model until its provider instance has the environment variable `CPA_REFRESH_OFFLINE_RPC=1`, in **Settings > Providers > Pi** or in `.t3/userdata/settings.json`.
+
 ## The app
 
 `scripts/fork/build-app.sh` builds the current commit with upstream's build script and then gives the bundle an identity of its own. Everything that decides which data the app uses is upstream's code, so the fork app works on the official app's data:
@@ -93,8 +103,6 @@ launchd starts `scripts/fork/update.sh --scheduled` at minute 30 of every hour. 
 4. Only then does `pi-prompt-suggestions` move forward, and the script pushes it to `origin`. A push that fails is retried by the next run.
 
 When a sync fails, the branch and the installed app stay as they were, and the attempt stays in the scratch worktree with `sync-report.txt` beside it until the next run. To finish it by hand, merge the tag on `pi-prompt-suggestions`, keep the behavior described under [Patches](#patches), run the commands from `sync-upstream.sh`, and push.
-
-A patch that touches a new upstream file needs that path in `scripts/fork/owned-paths.txt`, in a commit of its own before the next sync.
 
 ## A second Mac
 
