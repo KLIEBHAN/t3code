@@ -2,18 +2,17 @@
 import {
   type CompletionQuestion,
   questionCompletionContext,
-  resolveDraftCompletionModel,
 } from "@t3tools/client-runtime/state/draft-completion";
 import type { ScopedThreadRef } from "@t3tools/contracts";
 import { type KeyboardEvent, useState } from "react";
 
-import { useQuietThreadShell, useServerConfigs } from "../../state/entities";
-import { useEnvironmentProviders } from "../../state/environments";
+import { useServerConfigs } from "../../state/entities";
 import { composerGhostRemainder, nextComposerGhostWord } from "../composerGhostText";
 import { readThreadMessages, useDraftCompletion } from "../chat/useDraftCompletion";
 import { useSuggestionAlternatives } from "../chat/useSuggestionAlternatives";
 import { Kbd } from "../ui/kbd";
 import { Textarea } from "../ui/textarea";
+import { useThreadCompletionModel } from "./useThreadCompletionModel";
 
 /**
  * The field for an answer in the user's own words, with the composer's suggestions and keys. Only
@@ -39,8 +38,7 @@ export function AnswerField({
   const [focused, setFocused] = useState(false);
   const [caretAtEnd, setCaretAtEnd] = useState(true);
   const config = useServerConfigs().get(threadRef.environmentId);
-  const providers = useEnvironmentProviders().get(threadRef.environmentId);
-  const selection = useQuietThreadShell(threadRef)?.modelSelection;
+  const model = useThreadCompletionModel(threadRef);
   const hasOptions = question.options.length > 0;
   const request = {
     environmentId: threadRef.environmentId,
@@ -51,14 +49,7 @@ export function AnswerField({
       !disabled &&
       question.initialAnswer === undefined &&
       config?.settings.promptSuggestionsEnabled === true,
-    model:
-      selection === undefined
-        ? undefined
-        : resolveDraftCompletionModel(config?.settings, {
-            ...selection,
-            driver: providers?.find(({ instanceId }) => instanceId === selection.instanceId)
-              ?.driver,
-          }),
+    model,
     readContext: () => questionCompletionContext(readThreadMessages(threadRef), question),
   };
   const completion = useDraftCompletion({ ...request, whenEmpty: !hasOptions });

@@ -1,0 +1,180 @@
+/* oxlint-disable t3code/no-untranslated-copy -- fork text stays English */
+import { useAtomValue } from "@effect/atom-react";
+import { latestExchange, turnItemMessages } from "@t3tools/client-runtime/state/draft-completion";
+import {
+  isAtomCommandInterrupted,
+  squashAtomCommandFailure,
+} from "@t3tools/client-runtime/state/runtime";
+import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
+import { AuthOrchestrationOperateScope, type ScopedThreadRef } from "@t3tools/contracts";
+import { CheckIcon, ChevronDownIcon, CornerDownRightIcon } from "lucide-react";
+import { type ReactNode, useState } from "react";
+
+import { useMarkThreadVisited } from "../../hooks/useThreadActions";
+import { newMessageId } from "../../lib/utils";
+import { useEnvironmentScope } from "../../state/session";
+import { environmentThreadDetails, startComposerTurn } from "../../state/threads";
+import { useAtomCommand } from "../../state/use-atom-command";
+import { textDirection } from "../../textDirection";
+import ChatMarkdown from "../ChatMarkdown";
+import { useQuickReplySuggestions } from "../chat/useQuickReplySuggestions";
+import { Badge } from "../ui/badge";
+import { Button } from "../ui/button";
+import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from "../ui/collapsible";
+import { ScrollArea } from "../ui/scroll-area";
+import { useThreadCompletionModel } from "./useThreadCompletionModel";
+
+/** A finished thread. Its answer and the suggested replies load when it is opened. */
+export function FinishedThread({
+  thread,
+  threadRef,
+  cwd,
+  meta,
+  onOpenThread,
+}: {
+  thread: EnvironmentThreadShell;
+  threadRef: ScopedThreadRef;
+  cwd: string | undefined;
+  /** Project and age. */
+  meta: ReactNode;
+  onOpenThread: () => void;
+}) {
+  return (
+    <Collapsible>
+      <CollapsibleTrigger className="group flex w-full min-w-0 items-center gap-2 px-4 py-2.5 text-start text-sm hover:bg-accent">
+        <span className="min-w-0 truncate font-medium" dir={textDirection(thread.title)}>
+          {thread.title}
+        </span>
+        <span className="ms-auto shrink-0">{meta}</span>
+        <ChevronDownIcon
+          aria-hidden
+          className="size-4 shrink-0 text-muted-foreground transition-transform group-data-panel-open:rotate-180"
+        />
+      </CollapsibleTrigger>
+      <CollapsiblePanel>
+        <FinishedAnswer
+          thread={thread}
+          threadRef={threadRef}
+          cwd={cwd}
+          onOpenThread={onOpenThread}
+        />
+      </CollapsiblePanel>
+    </Collapsible>
+  );
+}
+
+/** A long answer opens at its end, where the agent says what it needs next. */
+const showEnd = (answer: HTMLElement | null) => {
+  const viewport = answer?.parentElement;
+  if (viewport) viewport.scrollTop = viewport.scrollHeight;
+};
+
+function FinishedAnswer({
+  thread,
+  threadRef,
+  cwd,
+  onOpenThread,
+}: {
+  thread: EnvironmentThreadShell;
+  threadRef: ScopedThreadRef;
+  cwd: string | undefined;
+  onOpenThread: () => void;
+}) {
+  const canOperate = useEnvironmentScope(threadRef.environmentId, AuthOrchestrationOperateScope);
+  const startTurn = useAtomCommand(startComposerTurn, { reportFailure: false });
+  const markVisited = useMarkThreadVisited();
+  const [sending, setSending] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const items = useAtomValue(environmentThreadDetails.visibleTurnItemsAtom(threadRef));
+  const { lastAssistant } = latestExchange(turnItemMessages(items));
+  const replies = useQuickReplySuggestions({
+    threadRef,
+    enabled: true,
+    isRunning: false,
+    hasPendingFormalRequest: false,
+    model: useThreadCompletionModel(threadRef),
+  });
+
+  const send = async (text: string) => {
+    if (sending || !canOperate) return;
+    setSending(true);
+    setError(null);
+    const result = await startTurn({
+      environmentId: threadRef.environmentId,
+      input: {
+        threadId: threadRef.threadId,
+        message: { messageId: newMessageId(), role: "user", text, attachments: [] },
+        runtimeMode: thread.runtimeMode,
+        interactionMode: thread.interactionMode,
+      },
+    });
+    // The thread leaves the list once its new turn shows, so a sent row stays disabled.
+    if (result._tag === "Success") return;
+    setSending(false);
+    if (isAtomCommandInterrupted(result)) return;
+    const failure = squashAtomCommandFailure(result);
+    setError(failure instanceof Error ? failure.message : "Could not send your reply.");
+  };
+
+  return (
+    <div className="flex flex-col gap-3 px-4 pb-4">
+      {lastAssistant === undefined ? (
+        <p className="text-sm text-muted-foreground">Loading…</p>
+      ) : (
+        <ScrollArea className="max-h-64" scrollFade chainVerticalScroll>
+          <div ref={showEnd}>
+            <ChatMarkdown text={lastAssistant} cwd={cwd} threadRef={threadRef} />
+          </div>
+        </ScrollArea>
+      )}
+      {replies.loading ? (
+        <p role="status" className="text-sm text-muted-foreground">
+          Loading suggested replies…
+        </p>
+      ) : null}
+      {replies.options.length === 0 ? null : (
+        <div role="group" aria-label="Suggested replies" className="-mx-2 flex flex-col">
+          {replies.options.map((option) => (
+            <button
+              key={option.id}
+              type="button"
+              disabled={sending || !canOperate}
+              onClick={() => void send(option.prompt)}
+              className="flex cursor-pointer items-start gap-2.5 rounded-md px-2 py-1.5 text-start text-sm outline-none hover:bg-accent focus-visible:ring-1 focus-visible:ring-ring focus-visible:ring-inset disabled:cursor-not-allowed disabled:opacity-64"
+            >
+              <CornerDownRightIcon
+                aria-hidden
+                className="mt-0.5 size-4 shrink-0 text-muted-foreground"
+              />
+              <span className="min-w-0 wrap-anywhere" dir={textDirection(option.prompt)}>
+                {option.prompt}
+              </span>
+              {option.recommended ? <Badge variant="info">Recommended</Badge> : null}
+            </button>
+          ))}
+        </div>
+      )}
+      {error !== null ? (
+        <p role="alert" className="text-sm text-destructive-foreground">
+          {error}
+        </p>
+      ) : null}
+      <div className="flex justify-end gap-2">
+        <Button
+          variant="ghost"
+          disabled={sending}
+          onClick={() => {
+            const completedAt = thread.latestRun?.completedAt;
+            if (completedAt) markVisited(threadRef, completedAt);
+          }}
+        >
+          <CheckIcon />
+          Mark as read
+        </Button>
+        <Button variant="outline" onClick={onOpenThread}>
+          Open thread
+        </Button>
+      </div>
+    </div>
+  );
+}

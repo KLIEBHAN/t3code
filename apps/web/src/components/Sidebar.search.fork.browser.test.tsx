@@ -240,4 +240,66 @@ it("answers another thread's question from the Needs you list and keeps it after
   await expect.element(dialog.getByRole("alert")).toBeVisible();
   await expect.element(send).toBeEnabled();
   expect(router.state.location.pathname).toBe(`/${ENVIRONMENT_ID}/${active.id}`);
+  await dialog.getByRole("button", { name: "Close" }).click();
+});
+
+it("lists unread finished threads in Needs you and sends a suggested reply", async () => {
+  const finishedAt = DateTime.makeUnsafe("2026-03-17T20:00:00.000Z");
+  const finished = { ...threadWithHistory("needs-you-finished", 1), finishedAt };
+  const settled = {
+    ...threadWithHistory("needs-you-settled", 1),
+    finishedAt,
+    olderSettled: true as const,
+  };
+  const active = threadWithHistory("needs-you-read", 1);
+  using _environment = installFakeEnvironment([finished, settled, active], {
+    holdCommand: (command) => command.type === "message.dispatch",
+    settings: { promptSuggestionsEnabled: true },
+  });
+  let requests = 0;
+  using _completion = answerRpc(WS_METHODS.serverCompleteDraft, () =>
+    Effect.sync(() => {
+      requests += 1;
+      return { completion: "Ship it", completions: ["Ship it", "Add a test"] };
+    }),
+  );
+  __setClientSettingsForTests({
+    ...DEFAULT_CLIENT_SETTINGS,
+    onboardingCompletedAt: "2026-01-01T00:00:00.000Z",
+  });
+  using _auth = vi
+    .spyOn(primaryAuth, "resolveInitialServerAuthGateState")
+    .mockResolvedValue({ status: "authenticated" });
+  await page.viewport(1400, 900);
+  const router = getRouter(
+    createMemoryHistory({ initialEntries: [`/${ENVIRONMENT_ID}/${active.id}`] }),
+  );
+  await router.load();
+  await using screen = await render(<AppRoot router={router} />, { router: false });
+
+  await screen.getByRole("button", { name: "Finished threads" }).click();
+  const section = page.getByRole("dialog").getByRole("region", { name: "Finished" });
+  const rows = section.getByRole("button", { name: /^Thread needs-you/ });
+  await expect.element(rows).toHaveLength(1);
+  // Only an opened thread asks the model.
+  expect(requests).toBe(0);
+  await rows.click();
+  await expect.element(section.getByText("Answer 0 for needs-you-finished.")).toBeVisible();
+  const reply = section.getByRole("button", { name: /^Ship it/ });
+  await reply.click();
+  await vi.waitFor(() =>
+    expect(dispatchedCommands()).toContainEqual(
+      expect.objectContaining({
+        type: "message.dispatch",
+        threadId: finished.id,
+        text: "Ship it",
+      }),
+    ),
+  );
+  await expect.element(reply).toBeDisabled();
+
+  await rejectPendingCommand("The provider for this project is disabled.");
+  await expect.element(section.getByRole("alert")).toBeVisible();
+  await expect.element(reply).toBeEnabled();
+  expect(router.state.location.pathname).toBe(`/${ENVIRONMENT_ID}/${active.id}`);
 });

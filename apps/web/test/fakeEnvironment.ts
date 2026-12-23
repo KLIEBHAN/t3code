@@ -261,6 +261,8 @@ export interface FakeThread {
   readonly runtimeRequests?: OrchestrationV2ThreadProjection["runtimeRequests"];
   /** What the shell says the thread waits for. */
   readonly pendingRuntimeRequest?: OrchestrationV2ThreadShell["pendingRuntimeRequest"];
+  /** Fork: when its latest run ended. Later than the user's last visit, so the thread is unread. */
+  readonly finishedAt?: OrchestrationV2ThreadShell["latestRunCompletedAt"];
 }
 
 /** A thread of `turns` user prompts, each answered in markdown with a list and inline code. */
@@ -325,6 +327,7 @@ function shellOf(thread: FakeThread): OrchestrationV2ThreadShell {
     // Idle reads as waiting on the user, which shows a per-second duration in the sidebar.
     status: latest ? "completed" : "idle",
     pendingRuntimeRequest: thread.pendingRuntimeRequest ?? null,
+    ...(thread.finishedAt === undefined ? {} : { latestRunCompletedAt: thread.finishedAt }),
     latestVisibleMessage: null,
     latestUserMessageAt: AT,
     hasActionableProposedPlan: false,

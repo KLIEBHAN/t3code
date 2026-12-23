@@ -15,7 +15,11 @@ import type { ReactNode } from "react";
 
 import { useNowMinute } from "../../hooks/useNowMinute";
 import { useProject } from "../../state/entities";
-import { setNeedsYouOpen, threadsNeedingYouAtom } from "../../state/needsYou";
+import {
+  finishedUnreadThreadsAtom,
+  setNeedsYouOpen,
+  threadsNeedingYouAtom,
+} from "../../state/needsYou";
 import { childThreadApprovalsAtom, environmentThreadDetails } from "../../state/threads";
 import { textDirection } from "../../textDirection";
 import { revealThreadPopout } from "../../threadPopoutStore";
@@ -30,23 +34,35 @@ import {
   DialogTitle,
 } from "../ui/dialog";
 import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "../ui/empty";
+import { FinishedThread } from "./FinishedThread";
 import { QuestionCard } from "./QuestionCard";
 
 type OpenThread = (threadId: ThreadId, environmentId?: EnvironmentId) => void;
 
-/** Fork: every thread's open questions and approvals in one place, answered there. */
+/**
+ * Fork: every thread's open questions and approvals in one place, answered there, and below them
+ * the threads that finished since the user last looked.
+ */
 export function NeedsYouDialog() {
-  const threads = useAtomValue(threadsNeedingYouAtom);
+  const waiting = useAtomValue(threadsNeedingYouAtom);
+  const finished = useAtomValue(finishedUnreadThreadsAtom);
   const navigate = useNavigate();
+  const openThread = (threadRef: ScopedThreadRef) => {
+    setNeedsYouOpen(false);
+    if (revealThreadPopout(threadRef)) return;
+    void navigate({ to: "/$environmentId/$threadId", params: threadRef });
+  };
   return (
     <Dialog open onOpenChange={setNeedsYouOpen}>
       <DialogPopup className="sm:max-w-xl">
         <DialogHeader>
           <DialogTitle>Needs you</DialogTitle>
-          <DialogDescription>Questions and approvals from all your threads.</DialogDescription>
+          <DialogDescription>
+            Questions, approvals and finished work from all your threads.
+          </DialogDescription>
         </DialogHeader>
         <DialogPanel>
-          {threads.length === 0 ? (
+          {waiting.length + finished.length === 0 ? (
             <Empty>
               <EmptyHeader>
                 <EmptyMedia variant="icon">
@@ -54,34 +70,63 @@ export function NeedsYouDialog() {
                 </EmptyMedia>
                 <EmptyTitle>Nothing needs you</EmptyTitle>
                 <EmptyDescription>
-                  When a thread asks a question or needs an approval, answer it here.
+                  When a thread asks a question, needs an approval or finishes, it shows here.
                 </EmptyDescription>
               </EmptyHeader>
             </Empty>
-          ) : (
-            threads.map((thread) => {
-              const threadRef = scopeThreadRef(thread.environmentId, thread.id);
-              return (
-                <ThreadRequests
-                  key={scopedThreadKey(threadRef)}
-                  thread={thread}
-                  threadRef={threadRef}
-                  onOpenThread={(threadId, childEnvironmentId) => {
-                    const environmentId = childEnvironmentId ?? thread.environmentId;
-                    setNeedsYouOpen(false);
-                    if (revealThreadPopout({ environmentId, threadId })) return;
-                    void navigate({
-                      to: "/$environmentId/$threadId",
-                      params: { environmentId, threadId },
-                    });
-                  }}
-                />
-              );
-            })
+          ) : null}
+          {waiting.map((thread) => {
+            const threadRef = scopeThreadRef(thread.environmentId, thread.id);
+            return (
+              <ThreadRequests
+                key={scopedThreadKey(threadRef)}
+                thread={thread}
+                threadRef={threadRef}
+                onOpenThread={(threadId, environmentId) =>
+                  openThread({ threadId, environmentId: environmentId ?? thread.environmentId })
+                }
+              />
+            );
+          })}
+          {finished.length === 0 ? null : (
+            <section aria-labelledby="needs-you-finished" className="flex flex-col gap-2">
+              <h3 id="needs-you-finished" className="text-sm font-medium text-muted-foreground">
+                Finished
+              </h3>
+              <div className="divide-y divide-border overflow-hidden rounded-xl border border-border bg-card">
+                {finished.map((thread) => (
+                  <FinishedRow
+                    key={`${thread.environmentId}:${thread.id}`}
+                    thread={thread}
+                    onOpenThread={openThread}
+                  />
+                ))}
+              </div>
+            </section>
           )}
         </DialogPanel>
       </DialogPopup>
     </Dialog>
+  );
+}
+
+function FinishedRow({
+  thread,
+  onOpenThread,
+}: {
+  thread: EnvironmentThreadShell;
+  onOpenThread: (threadRef: ScopedThreadRef) => void;
+}) {
+  const threadRef = scopeThreadRef(thread.environmentId, thread.id);
+  const project = useProject(scopeProjectRef(thread.environmentId, thread.projectId));
+  return (
+    <FinishedThread
+      thread={thread}
+      threadRef={threadRef}
+      cwd={thread.worktreePath ?? project?.workspaceRoot}
+      meta={<ThreadMeta project={project?.title} since={thread.latestRun?.completedAt ?? null} />}
+      onOpenThread={() => onOpenThread(threadRef)}
+    />
   );
 }
 
@@ -159,18 +204,26 @@ function ThreadHeading({
   since: string | null;
   onOpen: () => void;
 }): ReactNode {
-  const m = useMessages();
-  const now = Date.parse(`${useNowMinute()}Z`);
   return (
     <div className="flex min-w-0 items-baseline gap-2 text-sm">
       {/* The padding keeps the truncation from clipping the focus ring. */}
       <h3 className="-m-1 min-w-0 truncate p-1 font-medium" dir={textDirection(title)}>
         <InlineButton onClick={onOpen}>{title}</InlineButton>
       </h3>
-      <span className="ml-auto flex min-w-0 shrink-0 gap-2 text-xs text-muted-foreground">
-        {project === undefined ? null : <bdi className="max-w-40 truncate">{project}</bdi>}
-        {since === null ? null : <span>{formatRelativeTimeLabel(since, m, now)}</span>}
+      <span className="ml-auto shrink-0">
+        <ThreadMeta project={project} since={since} />
       </span>
     </div>
+  );
+}
+
+function ThreadMeta({ project, since }: { project: string | undefined; since: string | null }) {
+  const m = useMessages();
+  const now = Date.parse(`${useNowMinute()}Z`);
+  return (
+    <span className="flex min-w-0 gap-2 text-xs text-muted-foreground">
+      {project === undefined ? null : <bdi className="max-w-40 truncate">{project}</bdi>}
+      {since === null ? null : <span>{formatRelativeTimeLabel(since, m, now)}</span>}
+    </span>
   );
 }
