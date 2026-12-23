@@ -1,0 +1,123 @@
+/* oxlint-disable t3code/no-untranslated-copy -- fork text stays English */
+import type { ScopedThreadRef } from "@t3tools/contracts";
+import { type KeyboardEvent, useState } from "react";
+
+import { useServerConfigs } from "../../state/entities";
+import { composerGhostRemainder, nextComposerGhostWord } from "../composerGhostText";
+import {
+  type CompletionQuestion,
+  questionCompletionContext,
+  readThreadMessages,
+  useDraftCompletion,
+} from "../chat/useDraftCompletion";
+import { useSuggestionAlternatives } from "../chat/useSuggestionAlternatives";
+import { Kbd } from "../ui/kbd";
+import { Textarea } from "../ui/textarea";
+
+/**
+ * The field for an answer in the user's own words, with the composer's suggestions and keys. Only
+ * the focused field asks for one, so a list of open questions costs no model requests.
+ */
+export function AnswerField({
+  threadRef,
+  question,
+  targetKey,
+  value,
+  disabled,
+  onChange,
+}: {
+  threadRef: ScopedThreadRef;
+  question: CompletionQuestion;
+  /** Identifies the question among all that are open. */
+  targetKey: string;
+  value: string;
+  disabled: boolean;
+  onChange: (value: string) => void;
+}) {
+  const [focused, setFocused] = useState(false);
+  const [caretAtEnd, setCaretAtEnd] = useState(true);
+  const settings = useServerConfigs().get(threadRef.environmentId)?.settings;
+  const model = settings?.draftCompletionModel?.trim() ?? "";
+  const instanceId = settings?.draftCompletionInstanceId?.trim() ?? "";
+  const hasOptions = question.options.length > 0;
+  const request = {
+    environmentId: threadRef.environmentId,
+    targetKey,
+    draft: value,
+    enabled: focused && !disabled && settings?.promptSuggestionsEnabled === true,
+    model: model !== "" && instanceId !== "" ? { instanceId, model } : undefined,
+    readContext: () => questionCompletionContext(readThreadMessages(threadRef), question),
+  };
+  const completion = useDraftCompletion({ ...request, whenEmpty: !hasOptions });
+  const alternatives = useSuggestionAlternatives(request);
+  const suggestion = alternatives.refreshing
+    ? null
+    : (alternatives.suggestion ?? completion.suggestion);
+  const remainder = value.length === 0 ? suggestion : composerGhostRemainder(value, suggestion);
+  const ghost = focused && caretAtEnd ? remainder : null;
+
+  const onKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
+    if (event.nativeEvent.isComposing || event.metaKey || !request.enabled) return;
+    const { key, code, ctrlKey, altKey, shiftKey } = event;
+    if (ctrlKey && !altKey && shiftKey && code === "Period") {
+      alternatives.refresh(suggestion);
+    } else if (ctrlKey && !altKey && !shiftKey && (key === "." || key === ",")) {
+      alternatives.cycle(key === "." ? 1 : -1, suggestion);
+    } else if (ghost !== null && !ctrlKey && !shiftKey && key === "Tab" && !altKey) {
+      onChange(value + ghost);
+    } else if (ghost !== null && !ctrlKey && !shiftKey && key === "ArrowRight" && altKey) {
+      onChange(value + nextComposerGhostWord(ghost));
+    } else if ((ghost !== null || alternatives.pending) && key === "Escape") {
+      // Without this, the same press would close the dialog around the field.
+      event.stopPropagation();
+      alternatives.clear();
+      completion.dismiss();
+    } else {
+      return;
+    }
+    event.preventDefault();
+  };
+
+  return (
+    // Both layers share one grid cell, so the field grows with a suggestion that wraps.
+    <div className="grid *:[grid-area:1/1]">
+      <Textarea
+        aria-label={hasOptions ? "Your own answer" : "Answer"}
+        placeholder={
+          ghost !== null
+            ? undefined
+            : alternatives.pending && value.length === 0
+              ? "Loading suggestions…"
+              : hasOptions
+                ? "Or write your own answer"
+                : "Write an answer"
+        }
+        rows={1}
+        disabled={disabled}
+        value={value}
+        onChange={(event) => onChange(event.target.value)}
+        onFocus={() => setFocused(true)}
+        onBlur={() => setFocused(false)}
+        onSelect={({ currentTarget }) =>
+          setCaretAtEnd(currentTarget.selectionStart === currentTarget.value.length)
+        }
+        onKeyDown={onKeyDown}
+      />
+      {ghost === null ? null : (
+        <div
+          aria-hidden
+          data-answer-ghost
+          className="pointer-events-none max-h-64 overflow-hidden px-3 py-1.5 text-base whitespace-pre-wrap wrap-anywhere sm:text-sm"
+        >
+          <span className="invisible">{value}</span>
+          <span className="text-placeholder">{ghost}</span>
+          <span className="ms-2 inline-flex align-middle">
+            <Kbd dir="ltr" variant="outline">
+              ⇥ Tab
+            </Kbd>
+          </span>
+        </div>
+      )}
+    </div>
+  );
+}

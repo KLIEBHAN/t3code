@@ -13,8 +13,10 @@ import { useStableCallback } from "../../hooks/useStableCallback";
 import { useServerConfigs } from "../../state/entities";
 import { ComposerQuickReplyBanner } from "./QuickReplySuggestionsCard";
 import {
+  type CompletionQuestion,
   draftCompletionContext,
   latestExchange,
+  questionCompletionContext,
   readThreadMessages,
   useDraftCompletion,
 } from "./useDraftCompletion";
@@ -37,6 +39,8 @@ export interface ForkChatComposerSuggestionsInput {
   readonly readPrompt: () => string;
   readonly phase: string;
   readonly composerAllowsSuggestions: boolean;
+  /** The question `prompt` answers, or null while it is a message. */
+  readonly answering: { readonly key: string; readonly question: CompletionQuestion } | null;
   readonly promptSuggestion: string | null;
   readonly dismissPromptSuggestion: () => void;
   readonly selectedProvider: ProviderDriverKind;
@@ -83,8 +87,16 @@ export function useForkChatComposerSuggestions(
   } | null>(null);
   const dismissQuickReplyBannerRef = useRef<(() => void) | null>(null);
 
-  const composerOffersSuggestions = input.phase !== "running" && input.composerAllowsSuggestions;
-  const offeredPromptSuggestion = composerOffersSuggestions ? input.promptSuggestion : null;
+  const { answering } = input;
+  // A turn that waits on its question still runs, and the answer is what it waits for.
+  const composerOffersSuggestions =
+    (input.phase !== "running" || answering !== null) && input.composerAllowsSuggestions;
+  const offeredPromptSuggestion =
+    composerOffersSuggestions && answering === null ? input.promptSuggestion : null;
+  const suggestionTargetKey =
+    answering === null
+      ? input.composerDraftTargetKey
+      : `${input.composerDraftTargetKey}\u0000${answering.key}`;
 
   const serverSettings = useServerConfigs().get(input.environmentId)?.settings;
   const promptSuggestionsEnabled = serverSettings?.promptSuggestionsEnabled === true;
@@ -98,7 +110,10 @@ export function useForkChatComposerSuggestions(
         : undefined;
 
   const readDraftCompletionContext = () => {
-    return draftCompletionContext(latestExchange(readThreadMessages(input.routeThreadRef)));
+    const messages = readThreadMessages(input.routeThreadRef);
+    return answering === null
+      ? draftCompletionContext(latestExchange(messages))
+      : questionCompletionContext(messages, answering.question);
   };
 
   const isPromptFilledByQuickReply =
@@ -112,8 +127,10 @@ export function useForkChatComposerSuggestions(
 
   const draftCompletion = useDraftCompletion({
     environmentId: input.environmentId,
-    targetKey: input.composerDraftTargetKey,
+    targetKey: suggestionTargetKey,
     draft: input.prompt,
+    // With options to pick, an empty answer already has its suggestions.
+    whenEmpty: answering !== null && answering.question.options.length === 0,
     enabled:
       promptSuggestionsEnabled &&
       composerOffersSuggestions &&
@@ -125,7 +142,7 @@ export function useForkChatComposerSuggestions(
 
   const suggestionAlternatives = useSuggestionAlternatives({
     environmentId: input.environmentId,
-    targetKey: input.composerDraftTargetKey,
+    targetKey: suggestionTargetKey,
     draft: input.prompt,
     enabled: promptSuggestionsEnabled && input.composerAllowsSuggestions,
     model: draftCompletionModel,

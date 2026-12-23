@@ -2,6 +2,7 @@
 import type {
   EnvironmentId,
   OrchestrationV2ProjectedTurnItem,
+  OrchestrationV2UserInputQuestion,
   ScopedThreadRef,
 } from "@t3tools/contracts";
 import { useEffect, useRef, useState } from "react";
@@ -134,6 +135,35 @@ export const draftCompletionContext = ({
   };
 };
 
+/** What an answer to a question needs of it. */
+export type CompletionQuestion = Pick<OrchestrationV2UserInputQuestion, "question" | "options">;
+
+/**
+ * Context for an answer to `question`. The question stands where the model looks first, in the
+ * place of the latest answer, which moves to the earlier messages.
+ */
+export const questionCompletionContext = (
+  messages: ReadonlyArray<ThreadMessage>,
+  question: CompletionQuestion,
+): DraftCompletionContext => {
+  const { lastUser, lastAssistant, earlier } = latestExchange(messages);
+  const options = question.options.map(({ label, description }) =>
+    description === label ? `- ${label}` : `- ${label}: ${description}`,
+  );
+  return draftCompletionContext({
+    lastUser,
+    lastAssistant: [question.question, ...(options.length === 0 ? [] : ["", ...options])].join(
+      "\n",
+    ),
+    earlier: [
+      ...earlier,
+      ...(lastAssistant === undefined
+        ? []
+        : [{ role: "assistant", text: lastAssistant, runId: null, streaming: false }]),
+    ].slice(-EARLIER_MESSAGES),
+  });
+};
+
 export interface DraftCompletionContext {
   readonly lastUser?: string;
   readonly lastAssistant?: string;
@@ -145,12 +175,14 @@ export interface DraftCompletionContext {
  * Completes `draft` once typing pauses; returns the completed prompt for the ghost text, or null.
  * A change of `targetKey` (the composer's thread or draft) drops pending and shown completions.
  * `readContext` runs only per request; `dismiss` hides the completion until the draft changes.
+ * With `whenEmpty`, an empty draft gets a whole suggestion instead of none.
  */
 export function useDraftCompletion(input: {
   readonly environmentId: EnvironmentId | null;
   readonly targetKey: string;
   readonly draft: string;
   readonly enabled: boolean;
+  readonly whenEmpty?: boolean;
   /** Pi model to ask; undefined leaves it to the server. */
   readonly model?: DraftCompletionModel | undefined;
   readonly readContext: () => DraftCompletionContext;
@@ -167,11 +199,20 @@ export function useDraftCompletion(input: {
   } | null>(null);
   const modelKey = draftCompletionModelKey(model);
   const latestRequest = useRef(0);
-  const active = enabled && environmentId !== null && draft.trim().length > 0;
+  const active =
+    enabled &&
+    environmentId !== null &&
+    (draft.trim().length > 0 || (input.whenEmpty === true && draft.length === 0));
   const request = useStableCallback((target: EnvironmentId, text: string) =>
     completeDraft({
       environmentId: target,
-      input: { draft: text, context: input.readContext(), ...draftCompletionModelFields(model) },
+      input: {
+        draft: text,
+        context: input.readContext(),
+        // The server completes an empty draft only when asked for a whole prompt.
+        ...(text.length === 0 ? { manual: true } : {}),
+        ...draftCompletionModelFields(model),
+      },
     }),
   );
 

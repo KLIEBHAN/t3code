@@ -55,6 +55,34 @@ describe("draftCompletionContext", () => {
   });
 });
 
+describe("questionCompletionContext", () => {
+  it("puts the question in the place of the latest answer, which stays as an earlier message", async () => {
+    const { questionCompletionContext } = await import("./chat/useDraftCompletion");
+    const message = (role: string, text: string) => ({
+      role,
+      text,
+      runId: "run",
+      streaming: false,
+    });
+    expect(
+      questionCompletionContext(
+        [message("user", "Plan the backup."), message("assistant", "Planned.")],
+        {
+          question: "Where to?",
+          options: [
+            { label: "Local", description: "On the NAS." },
+            { label: "Remote", description: "Remote" },
+          ],
+        },
+      ),
+    ).toEqual({
+      lastUser: "Plan the backup.",
+      lastAssistant: "Where to?\n\n- Local: On the NAS.\n- Remote",
+      recent: [{ role: "assistant", text: "Planned." }],
+    });
+  });
+});
+
 describe("latestExchange", () => {
   const message = (role: string, text: string, runId: string | null, streaming = false) => ({
     role,

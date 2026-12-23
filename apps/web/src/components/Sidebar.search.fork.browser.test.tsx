@@ -1,9 +1,10 @@
 // oxlint-disable t3code/no-mock-soup-in-tests -- renders the whole app on the fake connection, like the allowlisted Sidebar.search.browser.test.tsx
 import { createMemoryHistory } from "@tanstack/react-router";
-import { NodeId, RuntimeRequestId, TurnItemId } from "@t3tools/contracts";
+import { NodeId, RuntimeRequestId, TurnItemId, WS_METHODS } from "@t3tools/contracts";
 import { DEFAULT_CLIENT_SETTINGS } from "@t3tools/contracts/settings";
 import type * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
+import * as Effect from "effect/Effect";
 import { expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
 
@@ -16,6 +17,7 @@ import * as primaryAuth from "~/environments/primary/auth";
 import { questionAttachmentDraftId } from "~/questionAttachments";
 import { getRouter } from "~/router";
 import {
+  answerRpc,
   dispatchedCommands,
   ENVIRONMENT_ID,
   installFakeEnvironment,
@@ -165,7 +167,15 @@ it("answers another thread's question from the Needs you list and keeps it after
   const active = threadWithHistory("needs-you-open", 1);
   using _environment = installFakeEnvironment([asking, active], {
     holdCommand: (command) => command.type === "runtime-request.respond",
+    settings: { promptSuggestionsEnabled: true },
   });
+  using _completion = answerRpc(WS_METHODS.serverCompleteDraft, ({ draft }: { draft: string }) =>
+    Effect.succeed(
+      draft === "Ada"
+        ? { completion: " Lovelace", completions: [" Lovelace"] }
+        : { completion: null, completions: [] },
+    ),
+  );
   __setClientSettingsForTests({
     ...DEFAULT_CLIENT_SETTINGS,
     onboardingCompletedAt: "2026-01-01T00:00:00.000Z",
@@ -185,7 +195,11 @@ it("answers another thread's question from the Needs you list and keeps it after
   const send = dialog.getByRole("button", { name: "Send answer" });
   await dialog.getByText("Monday", { exact: true }).click();
   await expect.element(send).toBeDisabled();
-  await dialog.getByRole("textbox", { name: "Answer", exact: true }).fill("Ada");
+  const answer = dialog.getByRole("textbox", { name: "Answer", exact: true });
+  await answer.fill("Ada");
+  await expect.element(dialog.getByText("Lovelace", { exact: true })).toBeInTheDocument();
+  await userEvent.keyboard("{Tab}");
+  await expect.element(answer).toHaveValue("Ada Lovelace");
   await expect.element(send).toBeEnabled();
 
   // This list sends no files, so an answer with one stays with the thread's composer.
@@ -216,7 +230,7 @@ it("answers another thread's question from the Needs you list and keeps it after
         type: "runtime-request.respond",
         threadId: asking.id,
         requestId,
-        answers: { "0": "Monday", "1": "Ada" },
+        answers: { "0": "Monday", "1": "Ada Lovelace" },
       }),
     ),
   );

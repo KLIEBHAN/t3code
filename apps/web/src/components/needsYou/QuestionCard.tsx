@@ -34,7 +34,7 @@ import ChatMarkdown from "../ChatMarkdown";
 import { Button } from "../ui/button";
 import { Checkbox } from "../ui/checkbox";
 import { Radio, RadioGroup } from "../ui/radio-group";
-import { Textarea } from "../ui/textarea";
+import { AnswerField } from "./AnswerField";
 
 const NO_DRAFTS: Record<string, PendingUserInputDraftAnswer> = {};
 
@@ -126,6 +126,7 @@ export function QuestionCard({
         <Question
           key={question.id}
           question={question}
+          targetKey={`${draftKey}:${question.id}`}
           draft={drafts[question.id]}
           disabled={disabled}
           cwd={cwd}
@@ -164,6 +165,7 @@ export function QuestionCard({
 
 function Question({
   question,
+  targetKey,
   draft,
   disabled,
   cwd,
@@ -171,6 +173,7 @@ function Question({
   onChange,
 }: {
   question: ThreadUserInputQuestion;
+  targetKey: string;
   draft: PendingUserInputDraftAnswer | undefined;
   disabled: boolean;
   cwd: string | undefined;
@@ -238,15 +241,13 @@ function Question({
         </div>
       )}
       {question.allowCustomAnswer === false ? null : (
-        <Textarea
-          aria-label={rows.length === 0 ? "Answer" : "Your own answer"}
-          placeholder={rows.length === 0 ? "Write an answer" : "Or write your own answer"}
-          rows={1}
+        <AnswerField
+          threadRef={threadRef}
+          question={question}
+          targetKey={targetKey}
           disabled={disabled}
           value={draft?.customAnswer ?? ""}
-          onChange={(event) =>
-            onChange(setPendingUserInputCustomAnswer(question, draft, event.target.value))
-          }
+          onChange={(value) => onChange(setPendingUserInputCustomAnswer(question, draft, value))}
         />
       )}
     </div>
