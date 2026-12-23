@@ -1175,7 +1175,8 @@ export const readAntigravityUsage = Effect.fn("readAntigravityUsage")(function* 
     if (item.fingerprint === null) {
       errors.push(item.path);
       allCacheHit = false;
-      if (cache?.databases.delete(item.canonical)) cache.dirty = true;
+      // Fork: history retention can delete the file once the walk has seen it. Its entry is then the
+      // only copy of the usage; the next scan keeps or replaces it.
       continue;
     }
     const cached = cache?.databases.get(item.canonical);
