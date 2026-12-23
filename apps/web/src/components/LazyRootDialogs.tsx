@@ -4,6 +4,7 @@ import { lazy, Suspense, useEffect } from "react";
 import { finishCustomSnooze, useCustomSnoozeRequest } from "./customSnoozeDialogStore";
 import { DialogWindow } from "./DialogWindow";
 import { mcpAppDialogRequestAtom } from "./mcp/useInAnotherAppDialogStore";
+import { useNeedsYouOpen } from "../state/needsYou";
 
 const LazyCustomSnoozeDialog = lazy(() =>
   import("./CustomSnoozeDialog").then((module) => ({ default: module.CustomSnoozeDialog })),
@@ -35,6 +36,21 @@ export function UseInAnotherAppDialogHost() {
   return (
     <Suspense fallback={null}>
       <LazyUseInAnotherAppDialog requested={request.environmentId} />
+    </Suspense>
+  );
+}
+
+const LazyNeedsYouDialog = lazy(() =>
+  import("./needsYou/NeedsYouDialog").then((module) => ({ default: module.NeedsYouDialog })),
+);
+
+/** Fork: opened from the sidebar and Cmd-K. */
+export function NeedsYouDialogHost() {
+  const open = useNeedsYouOpen((state) => state.open);
+  if (!open) return null;
+  return (
+    <Suspense fallback={null}>
+      <LazyNeedsYouDialog />
     </Suspense>
   );
 }
