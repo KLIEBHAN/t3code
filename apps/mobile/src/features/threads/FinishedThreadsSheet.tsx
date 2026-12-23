@@ -25,6 +25,11 @@ import { useOpenPullRequest } from "../../native/useOpenPullRequest";
 import { useProject } from "../../state/entities";
 import { finishedUnreadThreadsAtom } from "../../state/finished-threads";
 import { useEnvironmentScope } from "../../state/session";
+import {
+  clearThreadComposerError,
+  setThreadComposerError,
+  threadComposerErrorsAtom,
+} from "../../state/thread-composer-error";
 import { enqueueThreadOutboxMessage } from "../../state/thread-outbox";
 import { environmentThreadDetails, threadEnvironment } from "../../state/threads";
 import { useAtomCommand } from "../../state/use-atom-command";
@@ -83,6 +88,8 @@ function FinishedThreadRow({ thread }: { thread: EnvironmentThreadShell }) {
   const { environmentId, projectId, title } = thread;
   const project = useProject({ environmentId, projectId });
   const completedAt = thread.latestRun?.completedAt;
+  const threadKey = scopedThreadKey(environmentId, thread.id);
+  const sendError = useAtomValue(threadComposerErrorsAtom, (errors) => errors[threadKey]?.message);
   return (
     <View>
       <Pressable
@@ -112,6 +119,15 @@ function FinishedThreadRow({ thread }: { thread: EnvironmentThreadShell }) {
           weight="semibold"
         />
       </Pressable>
+      {sendError === undefined ? null : (
+        <Text
+          textRole="footnote"
+          accessibilityRole="alert"
+          className="px-4 pb-3 text-danger-foreground"
+        >
+          {sendError}
+        </Text>
+      )}
       {open ? <FinishedAnswer thread={thread} /> : null}
     </View>
   );
@@ -125,7 +141,6 @@ function FinishedAnswer({ thread }: { thread: EnvironmentThreadShell }) {
   const openPullRequest = useOpenPullRequest({ context: thread });
   const visit = useAtomCommand(threadEnvironment.visit, "mark thread as read");
   const styles = useMarkdownPreviewStyles();
-  const [error, setError] = useState<string | null>(null);
   const items = useAtomValue(
     environmentThreadDetails.visibleTurnItemsAtom({ environmentId, threadId }),
   );
@@ -145,8 +160,8 @@ function FinishedAnswer({ thread }: { thread: EnvironmentThreadShell }) {
   };
   const send = (text: string) => {
     const { commandId, messageId, createdAt } = makeQueuedMessageMetadata();
-    setError(null);
-    // The queued message takes the thread off the list; one that cannot be sent returns as its draft.
+    clearThreadComposerError(threadKey);
+    // The queued message takes the thread off the list at once, so a failure is kept outside the row.
     enqueueThreadOutboxMessage({
       environmentId,
       threadId,
@@ -155,7 +170,7 @@ function FinishedAnswer({ thread }: { thread: EnvironmentThreadShell }) {
       text,
       attachments: [],
       createdAt,
-    }).catch(() => setError("Couldn't save your reply. Try again."));
+    }).catch(() => setThreadComposerError(threadKey, "Couldn't save your reply. Try again."));
   };
   const edit = (text: string) => {
     void mergeComposerDraftContent(threadKey, { text, attachments: [] });
@@ -208,11 +223,6 @@ function FinishedAnswer({ thread }: { thread: EnvironmentThreadShell }) {
         onRefresh={suggestions.refresh}
         onDismiss={suggestions.dismiss}
       />
-      {error === null ? null : (
-        <Text textRole="footnote" accessibilityRole="alert" className="text-danger-foreground">
-          {error}
-        </Text>
-      )}
       <View className="flex-row justify-end gap-2">
         <Button
           size="compact"
