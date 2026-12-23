@@ -91,6 +91,24 @@ interface ThreadMessage {
 const EARLIER_MESSAGES = 6;
 const EARLIER_MESSAGE_CHARS = 1_200;
 
+/** The user messages and each run's final answer, without the narration before it. */
+const withoutNarration = (messages: ReadonlyArray<ThreadMessage>) => {
+  const finalAnswer = new Map<string, ThreadMessage>();
+  for (const message of messages) {
+    if (message.role === "assistant" && message.runId !== null) {
+      finalAnswer.set(message.runId, message);
+    }
+  }
+  return messages.filter(
+    (message) =>
+      !message.streaming &&
+      message.text.trim() !== "" &&
+      (message.role === "user" ||
+        message.runId === null ||
+        finalAnswer.get(message.runId) === message),
+  );
+};
+
 /**
  * The latest finished answer, its run's user message, and the earlier messages, oldest first.
  * A run a subagent started has no user message; an older one goes only among the earlier ones,
@@ -107,21 +125,8 @@ export const latestExchange = (messages: ReadonlyArray<ThreadMessage>) => {
       : messages.findLast(
           (message) => message.role === "user" && message.runId === assistant.runId,
         );
-  const before = assistantIndex === -1 ? [] : messages.slice(0, assistantIndex);
-  const finalAnswer = new Map<string, ThreadMessage>();
-  for (const message of [...before, assistant]) {
-    if (message?.role === "assistant" && message.runId !== null) {
-      finalAnswer.set(message.runId, message);
-    }
-  }
-  const earlier = before.filter(
-    (message) =>
-      message !== user &&
-      !message.streaming &&
-      message.text.trim() !== "" &&
-      (message.role === "user" ||
-        message.runId === null ||
-        finalAnswer.get(message.runId) === message),
+  const earlier = withoutNarration(messages.slice(0, assistantIndex + 1)).filter(
+    (message) => message !== user && message !== assistant,
   );
   return {
     lastUser: user?.text,
@@ -158,27 +163,24 @@ export type CompletionQuestion = Pick<OrchestrationV2UserInputQuestion, "questio
 
 /**
  * Context for an answer to `question`. The question stands where the model looks first, in the
- * place of the latest answer, which moves to the earlier messages.
+ * place of the latest answer, and with the newest user message: a turn that asks may not have
+ * answered yet, so its latest exchange would still be an older one.
  */
 export const questionCompletionContext = (
   messages: ReadonlyArray<ThreadMessage>,
   question: CompletionQuestion,
 ): DraftCompletionContext => {
-  const { lastUser, lastAssistant, earlier } = latestExchange(messages);
+  const kept = withoutNarration(messages);
+  const user = kept.findLast(({ role }) => role === "user");
   const options = question.options.map(({ label, description }) =>
     description === label ? `- ${label}` : `- ${label}: ${description}`,
   );
   return draftCompletionContext({
-    lastUser,
+    lastUser: user?.text,
     lastAssistant: [question.question, ...(options.length === 0 ? [] : ["", ...options])].join(
       "\n",
     ),
-    earlier: [
-      ...earlier,
-      ...(lastAssistant === undefined
-        ? []
-        : [{ role: "assistant", text: lastAssistant, runId: null, streaming: false }]),
-    ].slice(-EARLIER_MESSAGES),
+    earlier: kept.filter((message) => message !== user).slice(-EARLIER_MESSAGES),
   });
 };
 

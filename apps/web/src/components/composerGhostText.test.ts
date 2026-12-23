@@ -71,29 +71,36 @@ describe("resolveDraftCompletionModel", () => {
 });
 
 describe("questionCompletionContext", () => {
-  it("puts the question in the place of the latest answer, which stays as an earlier message", async () => {
+  it("puts the question last and keeps the request of a turn that has not answered yet", async () => {
     const { questionCompletionContext } = await import("./chat/useDraftCompletion");
-    const message = (role: string, text: string) => ({
+    const message = (role: string, text: string, runId: string) => ({
       role,
       text,
-      runId: "run",
+      runId,
       streaming: false,
     });
-    expect(
-      questionCompletionContext(
-        [message("user", "Plan the backup."), message("assistant", "Planned.")],
-        {
-          question: "Where to?",
-          options: [
-            { label: "Local", description: "On the NAS." },
-            { label: "Remote", description: "Remote" },
-          ],
-        },
-      ),
-    ).toEqual({
-      lastUser: "Plan the backup.",
+    const answered = [message("user", "Use MySQL.", "r1"), message("assistant", "Done.", "r1")];
+    const options = [
+      { label: "Local", description: "On the NAS." },
+      { label: "Remote", description: "Remote" },
+    ];
+    expect(questionCompletionContext(answered, { question: "Where to?", options })).toEqual({
+      lastUser: "Use MySQL.",
       lastAssistant: "Where to?\n\n- Local: On the NAS.\n- Remote",
-      recent: [{ role: "assistant", text: "Planned." }],
+      recent: [{ role: "assistant", text: "Done." }],
+    });
+    expect(
+      questionCompletionContext([...answered, message("user", "Now PostgreSQL.", "r2")], {
+        question: "Which version?",
+        options: [],
+      }),
+    ).toEqual({
+      lastUser: "Now PostgreSQL.",
+      lastAssistant: "Which version?",
+      recent: [
+        { role: "user", text: "Use MySQL." },
+        { role: "assistant", text: "Done." },
+      ],
     });
   });
 });
