@@ -1,4 +1,5 @@
 /* oxlint-disable t3code/no-untranslated-copy -- fork text stays English */
+import { collectInlineContextIds } from "@t3tools/client-runtime/composer-editor/inline-context-references";
 import {
   buildPendingUserInputAnswers,
   isPendingUserInputOptionSelected,
@@ -19,7 +20,12 @@ import {
 import { AuthOrchestrationOperateScope, type ScopedThreadRef } from "@t3tools/contracts";
 import { type ReactNode, useId, useState } from "react";
 
-import { usePendingUserInputAnswers } from "../../questionAttachments";
+import { useComposerDraftStore } from "../../composerDraftStore";
+import {
+  questionAttachmentDraftId,
+  usePendingUserInputAnswers,
+  useQuestionAttachmentPreparation,
+} from "../../questionAttachments";
 import { useEnvironmentScope } from "../../state/session";
 import { threadEnvironment } from "../../state/threads";
 import { useAtomCommand } from "../../state/use-atom-command";
@@ -56,7 +62,28 @@ export function QuestionCard({
   const stored = usePendingUserInputAnswers((state) => state[draftKey]) ?? NO_DRAFTS;
   const drafts = seedUserInputDraftAnswers(questions, stored);
   const answers = buildPendingUserInputAnswers(questions, drafts);
-  const disabled = !canOperate || sending;
+  // Only the composer uploads attachments and resolves context chips. Sent from here, they would
+  // be left out and then deleted with the draft.
+  const attachmentDrafts = questions.map((question) =>
+    questionAttachmentDraftId(environmentId, threadId, requestId, question.id),
+  );
+  const hasAttachments = useComposerDraftStore((store) =>
+    attachmentDrafts.some((draftId) => {
+      const draft = store.getComposerDraft(draftId);
+      return draft !== null && draft.images.length + draft.files.length > 0;
+    }),
+  );
+  const preparesAttachments = useQuestionAttachmentPreparation(({ counts }) =>
+    attachmentDrafts.some((draftId) => (counts[draftId] ?? 0) > 0),
+  );
+  const needsComposer =
+    hasAttachments ||
+    preparesAttachments ||
+    Object.values(drafts).some(
+      ({ customAnswer }) => collectInlineContextIds(customAnswer ?? "").length > 0,
+    );
+  const locked = !canOperate || sending;
+  const disabled = locked || needsComposer;
 
   const setDraft = (questionId: string, draft: PendingUserInputDraftAnswer) =>
     usePendingUserInputAnswers.setState((existing) => ({
@@ -106,6 +133,11 @@ export function QuestionCard({
           onChange={(draft) => setDraft(question.id, draft)}
         />
       ))}
+      {needsComposer ? (
+        <p className="text-sm text-muted-foreground">
+          This answer has attachments. Open the thread to send it.
+        </p>
+      ) : null}
       {error !== null ? (
         <p role="alert" className="text-sm text-destructive-foreground">
           {error}
@@ -116,7 +148,7 @@ export function QuestionCard({
           <Button
             type="button"
             variant="ghost"
-            disabled={disabled}
+            disabled={locked}
             onClick={() => void settle(dismiss({ environmentId, input: { threadId, requestId } }))}
           >
             Dismiss

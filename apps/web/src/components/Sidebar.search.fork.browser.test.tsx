@@ -10,8 +10,10 @@ import { page, userEvent } from "vite-plus/test/browser";
 import "~/index.css";
 
 import { AppRoot } from "~/AppRoot";
+import { useComposerDraftStore } from "~/composerDraftStore";
 import { __setClientSettingsForTests } from "~/hooks/useSettings";
 import * as primaryAuth from "~/environments/primary/auth";
+import { questionAttachmentDraftId } from "~/questionAttachments";
 import { getRouter } from "~/router";
 import {
   dispatchedCommands,
@@ -21,7 +23,7 @@ import {
   threadWithHistory,
   type FakeDriver,
 } from "../../test/fakeEnvironment";
-import { render } from "../../test/render";
+import { act, render } from "../../test/render";
 
 vi.mock("~/environments/primary/auth", { spy: true });
 vi.mock("~/components/ThreadRouteView", () => ({ ThreadRouteView: () => null }));
@@ -184,6 +186,29 @@ it("answers another thread's question from the Needs you list and keeps it after
   await dialog.getByText("Monday", { exact: true }).click();
   await expect.element(send).toBeDisabled();
   await dialog.getByRole("textbox", { name: "Answer", exact: true }).fill("Ada");
+  await expect.element(send).toBeEnabled();
+
+  // This list sends no files, so an answer with one stays with the thread's composer.
+  const { addFiles, clearDraftThread } = useComposerDraftStore.getState();
+  const questionDraft = questionAttachmentDraftId(ENVIRONMENT_ID, asking.id, requestId, "1");
+  await act(() =>
+    addFiles(questionDraft, [
+      {
+        type: "file",
+        id: "needs-you-file",
+        name: "plan.txt",
+        mimeType: "text/plain",
+        sizeBytes: 4,
+        file: new File(["plan"], "plan.txt", { type: "text/plain" }),
+      },
+    ]),
+  );
+  await expect
+    .element(dialog.getByText("This answer has attachments. Open the thread to send it."))
+    .toBeVisible();
+  await expect.element(send).toBeDisabled();
+  await act(() => clearDraftThread(questionDraft));
+
   await send.click();
   await vi.waitFor(() =>
     expect(dispatchedCommands()).toContainEqual(
