@@ -1,5 +1,5 @@
 import { arrayElementsEqual } from "@t3tools/client-runtime/state/entities";
-import { threadsNeedingYou } from "@t3tools/client-runtime/state/needs-you";
+import { finishedUnreadThreads, threadsNeedingYou } from "@t3tools/client-runtime/state/needs-you";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
 import { Atom } from "effect/reactivity";
 import { create } from "zustand";
@@ -11,6 +11,16 @@ export const threadsNeedingYouAtom = Atom.make((get) =>
 ).pipe(
   Atom.withEquality(arrayElementsEqual<EnvironmentThreadShell>),
   Atom.withLabel("web-threads-needing-you"),
+);
+
+export const finishedUnreadThreadsAtom = Atom.make((get) =>
+  finishedUnreadThreads(
+    get(environmentThreadShells.navigationThreadShellsAtom),
+    new Date().toISOString(),
+  ),
+).pipe(
+  Atom.withEquality(arrayElementsEqual<EnvironmentThreadShell>),
+  Atom.withLabel("web-finished-unread-threads"),
 );
 
 export const useNeedsYouOpen = create<{ readonly open: boolean }>(() => ({ open: false }));

@@ -2116,7 +2116,15 @@ function OpenCommandPaletteDialog(props: {
   actionItems.push({
     kind: "action",
     value: "action:needs-you",
-    searchTerms: ["needs you", "questions", "approvals", "inbox", "notifications", "answer"],
+    searchTerms: [
+      "needs you",
+      "questions",
+      "approvals",
+      "inbox",
+      "notifications",
+      "answer",
+      "finished",
+    ],
     // oxlint-disable-next-line t3code/no-untranslated-copy -- fork text stays English
     title: "Open questions and approvals",
     icon: <InboxIcon className={ITEM_ICON_CLASS} />,
