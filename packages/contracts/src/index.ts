@@ -86,3 +86,5 @@ export * from "./clientRpcPermissions.ts";
 export * from "./readAloud.ts";
 // Fork: draft completion.
 export * from "./draftCompletion.ts";
+// Fork: questions an agent leaves for the user.
+export * from "./userQuestion.ts";
