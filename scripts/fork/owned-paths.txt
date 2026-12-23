@@ -136,3 +136,9 @@ packages/client-runtime/src/state/draftCompletion.ts
 apps/mobile/src/features/threads/QuestionAnswerSuggestions.tsx
 apps/mobile/src/features/threads/QuestionAttachments.tsx
 apps/mobile/src/features/threads/PendingUserInputCard.tsx
+apps/mobile/src/state/finished-threads.ts
+apps/mobile/src/features/threads/FinishedThreadsSheet.tsx
+apps/mobile/src/features/threads/useThreadSuggestions.ts
+apps/mobile/src/features/layout/workspace/WorkspaceToolbar.tsx
+apps/mobile/src/Stack.tsx
+apps/mobile/src/features/threads/useFinishedThreadsAction.ts

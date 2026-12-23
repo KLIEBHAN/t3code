@@ -23,6 +23,7 @@ import { useFloatingWorkspaceTabs, useSidebarWorkspaceTabs } from "./useSystemWo
 import { WorkspaceTabToolbarButtons } from "./WorkspaceSectionToolbar";
 import { useWorkspaceCompose } from "./useWorkspaceCompose";
 import { useRememberThreadSearch } from "../../home/useThreadSearchHistory";
+import { useFinishedThreadsAction } from "../../threads/useFinishedThreadsAction";
 import { useOpenPullRequestReference } from "../../pull-requests/useOpenPullRequestReference";
 
 const SEARCH_LABELS = {
@@ -170,6 +171,11 @@ export function WorkspaceToolbar(props: {
         onPress={compose.onPress}
       />
     ) : null;
+  const finishedThreads = useFinishedThreadsAction();
+  const finishedThreadsButton =
+    finishedThreads !== null && selectedTab === "threads" ? (
+      <Toolbar.Button icon="tray" {...finishedThreads} />
+    ) : null;
   const searchButton = foldedSearch ? (
     <Toolbar.Button
       identifier="workspace-search"
@@ -248,6 +254,7 @@ export function WorkspaceToolbar(props: {
           {nativeToolbarCompose && foldedSearch ? <Toolbar.Spacer width={8} /> : null}
           {nativeToolbarCompose ? composeButton : null}
           {headerComposeButton}
+          {finishedThreadsButton}
           {NATIVE_LIQUID_GLASS_SUPPORTED ? null : (
             <Toolbar.Button
               accessibilityLabel={searchLabel}

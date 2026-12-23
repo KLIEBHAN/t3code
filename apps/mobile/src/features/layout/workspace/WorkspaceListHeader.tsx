@@ -7,6 +7,8 @@ import { useHardwareKeyboardCommand } from "../../keyboard/hardwareKeyboardComma
 import { getConnectionAwareBrandHeaderOptions } from "./brand-header-options";
 import { createWorkspaceListHeaderItems } from "./workspace-list-header-items";
 import { useRememberThreadSearch } from "../../home/useThreadSearchHistory";
+import { useFinishedThreadsAction } from "../../threads/useFinishedThreadsAction";
+import { withNativeGlassHeaderItem } from "../native-glass-header-items";
 import {
   workspaceListFilterIcon,
   type WorkspaceListHeaderProps,
@@ -44,7 +46,8 @@ function SidebarColumnHeader(
     }
     return true;
   });
-  const items = createWorkspaceListHeaderItems({
+  const finishedThreads = useFinishedThreadsAction();
+  const listItems = createWorkspaceListHeaderItems({
     filter: {
       accessibilityLabel: gt`Filter threads`,
       icon: workspaceListFilterIcon(props.filter.customized),
@@ -54,6 +57,19 @@ function SidebarColumnHeader(
     onOpenSettings: props.onOpenSettings,
     resolve: m,
   });
+  const items =
+    finishedThreads === null
+      ? listItems
+      : [
+          withNativeGlassHeaderItem({
+            type: "button",
+            axisBehavior: "horizontalOnly",
+            label: finishedThreads.accessibilityLabel,
+            icon: { type: "sfSymbol", name: "tray" },
+            ...finishedThreads,
+          }),
+          ...listItems,
+        ];
 
   return (
     <NativeStackScreenOptions
