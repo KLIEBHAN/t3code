@@ -1,5 +1,5 @@
 /** The owner's long-lived threads carry this title prefix and keep their whole history. */
-const STANDING_THREAD_TITLE_PREFIX = "Dauerthread: ";
+export const STANDING_THREAD_TITLE_PREFIX = "Dauerthread: ";
 const MAX_NESTING = 32;
 
 export interface RetentionThread {
