@@ -27,7 +27,7 @@ The suggestion text comes from the Pi extension [`@kliebhan/pi-prompt-autocomple
 
 ## Change the fork
 
-- **Pull requests** go to `KLIEBHAN/t3code` with the base `pi-prompt-suggestions`, never to upstream. Codex reviews one when it opens; comment `@codex review` after a later push.
+- **Pull requests** go to `KLIEBHAN/t3code` with the base `pi-prompt-suggestions`, never to upstream. Open them with `gh pr create --repo KLIEBHAN/t3code`: the T3 tool `pull_request_create` fails here with "base invalid". Codex reviews one when it opens; comment `@codex review` after a later push.
 - **Toolchain:** `vp` is not on an agent's PATH. Run `. scripts/fork/config.sh` in bash from the repository root first.
 - **Checks:** run `vp run check:changed origin/pi-prompt-suggestions`. Without the ref it compares with upstream's `main` and checks every patch of the fork.
 - **Keep the merge easy.** Upstream is merged every day, and each line both sides edit is a conflict. Put logic into files of the fork's own and only a short hook into upstream's file. Leave files upstream rewrites all the time alone, such as the translation catalogs and `agentContextBudget.json`.
