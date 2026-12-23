@@ -2,9 +2,8 @@
 import type { CompletionQuestion } from "@t3tools/client-runtime/state/draft-completion";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
 
-import { useServerConfigs } from "../../state/entities";
 import { ComposerSuggestionBar } from "./ComposerSuggestionBar";
-import { useComposerSuggestions } from "./useComposerSuggestions";
+import { useThreadSuggestions } from "./useThreadSuggestions";
 
 /** The answer field in use. */
 export interface FocusedAnswer {
@@ -21,22 +20,9 @@ export function QuestionAnswerSuggestions(props: {
   readonly answer: string;
 }) {
   const { thread, draftKey, question, apply } = props.focused;
-  const { environmentId, id: threadId, latestRun, modelSelection } = thread;
-  const serverConfig = useServerConfigs().get(environmentId) ?? null;
-  const suggestions = useComposerSuggestions({
-    environmentId,
-    threadId,
-    threadDetailRef: { environmentId, threadId },
-    latestRun,
+  const suggestions = useThreadSuggestions(thread, {
     draftKey,
     draft: props.answer,
-    serverConfig,
-    selectedProviderDriver:
-      serverConfig?.providers.find(({ instanceId }) => instanceId === modelSelection.instanceId)
-        ?.driver ?? null,
-    selectedModelSelection: modelSelection,
-    allowsSuggestions: true,
-    offersAutomaticSuggestions: true,
     answering: question,
   });
   const accept = (answer: string | null) => {

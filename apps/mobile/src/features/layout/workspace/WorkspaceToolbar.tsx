@@ -1,7 +1,14 @@
 import { msg, useGT, useMessages } from "gt-react-native";
+import { useAtomValue } from "@effect/atom-react";
 import { useActiveNewTask } from "../../../state/active-new-task";
+import { finishedUnreadThreadsAtom } from "../../../state/finished-threads";
 import { Toolbar } from "../../../components/ui/Toolbar";
-import { useFocusEffect, useIsFocused, useNavigationState } from "@react-navigation/native";
+import {
+  useFocusEffect,
+  useIsFocused,
+  useNavigation,
+  useNavigationState,
+} from "@react-navigation/native";
 import { use, useCallback, useEffect, useRef } from "react";
 import { isDuoDevice } from "../../../lib/device-type";
 import { useDeviceType } from "../../../native/native-layout-metrics";
@@ -38,6 +45,7 @@ export function WorkspaceToolbar(props: {
 }) {
   const gt = useGT();
   const m = useMessages();
+  const navigation = useNavigation();
   const workspace = useWorkspaceTabs()!;
   const activeNewTask = useActiveNewTask();
   const deviceType = useDeviceType();
@@ -170,6 +178,20 @@ export function WorkspaceToolbar(props: {
         onPress={compose.onPress}
       />
     ) : null;
+  // Fork: only while a finished thread is unread, like the button on web.
+  const hasFinishedThreads = useAtomValue(
+    finishedUnreadThreadsAtom,
+    (threads) => threads.length > 0,
+  );
+  const finishedThreadsButton =
+    hasFinishedThreads && selectedTab === "threads" ? (
+      <Toolbar.Button
+        // oxlint-disable-next-line t3code/no-untranslated-copy -- fork text stays English
+        accessibilityLabel="Finished threads"
+        icon="tray"
+        onPress={() => navigation.navigate("FinishedThreads")}
+      />
+    ) : null;
   const searchButton = foldedSearch ? (
     <Toolbar.Button
       identifier="workspace-search"
@@ -248,6 +270,7 @@ export function WorkspaceToolbar(props: {
           {nativeToolbarCompose && foldedSearch ? <Toolbar.Spacer width={8} /> : null}
           {nativeToolbarCompose ? composeButton : null}
           {headerComposeButton}
+          {finishedThreadsButton}
           {NATIVE_LIQUID_GLASS_SUPPORTED ? null : (
             <Toolbar.Button
               accessibilityLabel={searchLabel}
