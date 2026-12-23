@@ -1,9 +1,11 @@
 // Fork: completion of the composer draft as the user types (server.completeDraft).
 import type {
   EnvironmentId,
+  ModelSelection,
   OrchestrationV2ProjectedTurnItem,
   OrchestrationV2UserInputQuestion,
   ScopedThreadRef,
+  ServerSettings,
 } from "@t3tools/contracts";
 import { useEffect, useRef, useState } from "react";
 
@@ -21,6 +23,22 @@ export interface DraftCompletionModel {
   readonly instanceId: string;
   readonly model: string;
 }
+
+/** The model set in Labs, else the thread's own when it is one of Pi's, else the server's choice. */
+export const resolveDraftCompletionModel = (
+  settings:
+    | Pick<ServerSettings, "draftCompletionModel" | "draftCompletionInstanceId">
+    | null
+    | undefined,
+  thread: { readonly driver: string | undefined } & Pick<ModelSelection, "instanceId" | "model">,
+): DraftCompletionModel | undefined => {
+  const model = settings?.draftCompletionModel?.trim() ?? "";
+  const instanceId = settings?.draftCompletionInstanceId?.trim() ?? "";
+  if (model !== "" && instanceId !== "") return { instanceId, model };
+  return thread.driver === "pi" && thread.model.includes("/")
+    ? { instanceId: thread.instanceId, model: thread.model }
+    : undefined;
+};
 
 /** Identifies a model in answers, so a change of model drops the old one's answer. */
 export const draftCompletionModelKey = (model: DraftCompletionModel | undefined) =>

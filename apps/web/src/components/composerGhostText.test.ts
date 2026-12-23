@@ -1,3 +1,4 @@
+import { ProviderInstanceId } from "@t3tools/contracts";
 import { describe, expect, it } from "vite-plus/test";
 
 import { composerGhostRemainder, nextComposerGhostWord } from "./composerGhostText";
@@ -52,6 +53,20 @@ describe("draftCompletionContext", () => {
     expect(
       draftCompletionContext({ lastUser: undefined, lastAssistant: undefined, earlier: [] }),
     ).toEqual({});
+  });
+});
+
+describe("resolveDraftCompletionModel", () => {
+  it("prefers the Labs model and otherwise takes the thread's own only from Pi", async () => {
+    const { resolveDraftCompletionModel } = await import("./chat/useDraftCompletion");
+    const thread = { instanceId: ProviderInstanceId.make("pi-work"), model: "cpa/big" };
+    const labs = { draftCompletionModel: "cpa/small", draftCompletionInstanceId: "pi" };
+    expect(resolveDraftCompletionModel(labs, { ...thread, driver: "pi" })).toEqual({
+      instanceId: "pi",
+      model: "cpa/small",
+    });
+    expect(resolveDraftCompletionModel({}, { ...thread, driver: "pi" })).toEqual(thread);
+    expect(resolveDraftCompletionModel({}, { ...thread, driver: "codex" })).toBeUndefined();
   });
 });
 

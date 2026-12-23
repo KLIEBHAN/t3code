@@ -18,6 +18,7 @@ import {
   latestExchange,
   questionCompletionContext,
   readThreadMessages,
+  resolveDraftCompletionModel,
   useDraftCompletion,
 } from "./useDraftCompletion";
 import { useSuggestionAlternatives } from "./useSuggestionAlternatives";
@@ -100,14 +101,11 @@ export function useForkChatComposerSuggestions(
 
   const serverSettings = useServerConfigs().get(input.environmentId)?.settings;
   const promptSuggestionsEnabled = serverSettings?.promptSuggestionsEnabled === true;
-  const configuredDraftModel = serverSettings?.draftCompletionModel?.trim() ?? "";
-  const configuredDraftInstance = serverSettings?.draftCompletionInstanceId?.trim() ?? "";
-  const draftCompletionModel =
-    configuredDraftModel !== "" && configuredDraftInstance !== ""
-      ? { instanceId: configuredDraftInstance, model: configuredDraftModel }
-      : String(input.selectedProvider) === "pi" && input.selectedModel.includes("/")
-        ? { instanceId: String(input.selectedInstanceId), model: input.selectedModel }
-        : undefined;
+  const draftCompletionModel = resolveDraftCompletionModel(serverSettings, {
+    driver: input.selectedProvider,
+    instanceId: input.selectedInstanceId,
+    model: input.selectedModel,
+  });
 
   const readDraftCompletionContext = () => {
     const messages = readThreadMessages(input.routeThreadRef);

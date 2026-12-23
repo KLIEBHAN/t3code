@@ -2,12 +2,14 @@
 import type { ScopedThreadRef } from "@t3tools/contracts";
 import { type KeyboardEvent, useState } from "react";
 
-import { useServerConfigs } from "../../state/entities";
+import { useQuietThreadShell, useServerConfigs } from "../../state/entities";
+import { useEnvironmentProviders } from "../../state/environments";
 import { composerGhostRemainder, nextComposerGhostWord } from "../composerGhostText";
 import {
   type CompletionQuestion,
   questionCompletionContext,
   readThreadMessages,
+  resolveDraftCompletionModel,
   useDraftCompletion,
 } from "../chat/useDraftCompletion";
 import { useSuggestionAlternatives } from "../chat/useSuggestionAlternatives";
@@ -36,16 +38,23 @@ export function AnswerField({
 }) {
   const [focused, setFocused] = useState(false);
   const [caretAtEnd, setCaretAtEnd] = useState(true);
-  const settings = useServerConfigs().get(threadRef.environmentId)?.settings;
-  const model = settings?.draftCompletionModel?.trim() ?? "";
-  const instanceId = settings?.draftCompletionInstanceId?.trim() ?? "";
+  const config = useServerConfigs().get(threadRef.environmentId);
+  const providers = useEnvironmentProviders().get(threadRef.environmentId);
+  const selection = useQuietThreadShell(threadRef)?.modelSelection;
   const hasOptions = question.options.length > 0;
   const request = {
     environmentId: threadRef.environmentId,
     targetKey,
     draft: value,
-    enabled: focused && !disabled && settings?.promptSuggestionsEnabled === true,
-    model: model !== "" && instanceId !== "" ? { instanceId, model } : undefined,
+    enabled: focused && !disabled && config?.settings.promptSuggestionsEnabled === true,
+    model:
+      selection === undefined
+        ? undefined
+        : resolveDraftCompletionModel(config?.settings, {
+            ...selection,
+            driver: providers?.find(({ instanceId }) => instanceId === selection.instanceId)
+              ?.driver,
+          }),
     readContext: () => questionCompletionContext(readThreadMessages(threadRef), question),
   };
   const completion = useDraftCompletion({ ...request, whenEmpty: !hasOptions });
