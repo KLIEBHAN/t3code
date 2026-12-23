@@ -5,6 +5,7 @@ import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import type * as SqlClient from "effect/sql/SqlClient";
 
+import { keptWhole } from "../historyRetention/keptWhole.ts";
 import { ORCHESTRATION_V2_PROJECTION_SCHEMA_VERSION } from "./ProjectionStore.ts";
 import { DEFERRED_WORK_ITEM_TYPES, STEP_NODE_ITEM_TYPES } from "./threadHistoryPaging.ts";
 import { expireToolItemOutput } from "./toolItemStorage.ts";
@@ -66,6 +67,8 @@ export const makeStepRetention = (sql: SqlClient.SqlClient) => {
       WITH RECURSIVE ${shownThreads(sql)}
       SELECT thread_id FROM shown WHERE thread_id IS NOT NULL
     )
+    -- Fork: the owner's standing, pinned, snoozed, and archived threads.
+    OR ${keptWhole(sql)}
   )`;
   // A provider's own subagent works in turns without a run.
   const working = sql`(
