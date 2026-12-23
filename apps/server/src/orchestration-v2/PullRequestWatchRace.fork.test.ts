@@ -460,7 +460,7 @@ describe("pull request watch race fixes", () => {
       }).pipe(Effect.provide(makeLayer())),
   );
 
-  it("Gap 2: evaluatePullRequestWatch reports checks-passed and checks-awaiting-approval on baseline when checksPending is true", () => {
+  it("Gap 2: evaluatePullRequestWatch reports checks-passed on baseline when checksPending is true, and checks-awaiting-approval always", () => {
     const baseWatch = (checksPending: boolean): ThreadPullRequestWatch => ({
       startedAt: "2026-11-22T17:45:00.000Z",
       headSha: null,
@@ -491,10 +491,12 @@ describe("pull request watch race fixes", () => {
       url: "https://github.com/o/r/actions/runs/1/job/1",
     };
     const gated = makeDetail({ checks: [gatedCheck] });
-    assert.deepEqual(evaluatePullRequestWatch(baseWatch(true), gated, [], now).changes, [
-      { kind: "checks-awaiting-approval", checks: [gatedCheck] },
-    ]);
-    assert.deepEqual(evaluatePullRequestWatch(baseWatch(false), gated, [], now).changes, []);
+    // Upstream reports blocked CI on every first read, pending at the start or not.
+    for (const checksPending of [true, false]) {
+      assert.deepEqual(evaluatePullRequestWatch(baseWatch(checksPending), gated, [], now).changes, [
+        { kind: "checks-awaiting-approval", checks: [gatedCheck] },
+      ]);
+    }
   });
 
   it.effect(

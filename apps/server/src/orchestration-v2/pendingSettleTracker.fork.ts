@@ -21,8 +21,8 @@ export interface PendingSettleTracker<E> {
 }
 
 /**
- * Tracks in-flight settleAfterRun requests per thread so later user actions
- * (unsettle, snooze, pin) ordered after the settle request cancel it cleanly.
+ * Tracks in-flight closeAfterRun requests (settle or archive) per thread so later user actions
+ * (unsettle, snooze, pin) ordered after the request cancel it cleanly.
  */
 export function createPendingSettleTracker<E>(orchestrator: {
   readonly getThreadEventSequence: (threadId: ThreadId) => Effect.Effect<number, E>;

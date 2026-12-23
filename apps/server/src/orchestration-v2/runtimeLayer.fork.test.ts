@@ -68,18 +68,20 @@ const layerTest = ThreadManagementService.layer.pipe(
   Layer.provideMerge(CommandReceiptStore.layer.pipe(Layer.provide(layerDatabase))),
 );
 
-it.layer(layerTest)("OrchestrationV2 settleAfterRun cancellation (fork)", (it) => {
-  it.effect.each([
-    { name: "unsettle on an already-active thread", action: "unsettle" as const },
-    { name: "snooze", action: "snooze" as const },
-    { name: "pin", action: "pin" as const },
-  ])("cancels a pending settleAfterRun when the agent later dispatches $name", ({ action }) =>
+it.layer(layerTest)("OrchestrationV2 closeAfterRun cancellation (fork)", (it) => {
+  it.effect.each(
+    (["settle", "archive"] as const).flatMap((close) => [
+      { close, name: "unsettle on an already-active thread", action: "unsettle" as const },
+      { close, name: "snooze", action: "snooze" as const },
+      { close, name: "pin", action: "pin" as const },
+    ]),
+  )("cancels a pending $close when the agent later dispatches $name", ({ close, action }) =>
     Effect.gen(function* () {
       const orchestrator = yield* Orchestrator.OrchestratorV2;
       const eventSink = yield* EventSink.EventSinkV2;
       const threadManagement = yield* ThreadManagementService.ThreadManagementService;
-      const projectId = ProjectId.make(`runtime-layer-settle-cancel-${action}-project`);
-      const threadId = ThreadId.make(`runtime-layer-settle-cancel-${action}-thread`);
+      const projectId = ProjectId.make(`runtime-layer-${close}-cancel-${action}-project`);
+      const threadId = ThreadId.make(`runtime-layer-${close}-cancel-${action}-thread`);
 
       yield* orchestrator.dispatch({
         type: "thread.create",
@@ -88,7 +90,7 @@ it.layer(layerTest)("OrchestrationV2 settleAfterRun cancellation (fork)", (it) =
         commandId: CommandId.make(`${threadId}:create`),
         threadId,
         projectId,
-        title: `Settle then ${action}`,
+        title: `${close} then ${action}`,
         modelSelection,
         runtimeMode: "full-access",
         interactionMode: "default",
@@ -122,12 +124,16 @@ it.layer(layerTest)("OrchestrationV2 settleAfterRun cancellation (fork)", (it) =
       const run = (yield* orchestrator.getThreadProjection(threadId)).runs[0];
       if (run === undefined) return yield* Effect.die(new Error("Run missing."));
 
-      const result = yield* threadManagement.settleThread({
+      const result = yield* threadManagement.closeThread({
+        action: close,
         threadId,
-        commandId: CommandId.make(`${threadId}:settle`),
+        commandId: CommandId.make(`${threadId}:${close}`),
         byOwnAgent: true,
       });
-      assert.deepEqual(result, { settlesWhenTurnEnds: true });
+      assert.deepEqual(
+        result,
+        close === "archive" ? { archivesWhenTurnEnds: true } : { settlesWhenTurnEnds: true },
+      );
 
       const snoozedUntil = DateTime.formatIso(DateTime.add(yield* DateTime.now, { hours: 2 }));
       if (action === "unsettle") {
@@ -177,6 +183,7 @@ it.layer(layerTest)("OrchestrationV2 settleAfterRun cancellation (fork)", (it) =
 
       const shell = yield* orchestrator.getThreadShell(threadId);
       assert.notEqual(shell?.settledOverride, "settled");
+      assert.isNull(shell?.archivedAt ?? null);
       if (action === "snooze") {
         assert.isNotNull(shell?.snoozedUntil ?? null);
       } else if (action === "pin") {
@@ -225,7 +232,8 @@ it.layer(layerTest)("OrchestrationV2 settleAfterRun cancellation (fork)", (it) =
         if (run === undefined) return yield* Effect.die(new Error("Run missing."));
 
         const unsettleCommandId = CommandId.make(`${threadId}:unsettle`);
-        yield* threadManagement.settleThread({
+        yield* threadManagement.closeThread({
+          action: "settle",
           threadId,
           commandId: CommandId.make(`${threadId}:settle-1`),
           byOwnAgent: true,
@@ -240,7 +248,8 @@ it.layer(layerTest)("OrchestrationV2 settleAfterRun cancellation (fork)", (it) =
         const settled = yield* orchestrator
           .streamStoredEventsFrom({ threadId, afterSequence: 0, eventType: "thread.settled" })
           .pipe(Stream.runHead, Effect.forkChild);
-        yield* threadManagement.settleThread({
+        yield* threadManagement.closeThread({
+          action: "settle",
           threadId,
           commandId: CommandId.make(`${threadId}:settle-2`),
           byOwnAgent: true,
