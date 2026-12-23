@@ -9,6 +9,7 @@ import { useHardwareKeyboardCommand } from "../../keyboard/hardwareKeyboardComma
 import { WorkspaceBrandTitle } from "./WorkspaceBrandTitle";
 import { useWorkspaceTabControls, useWorkspaceTabsSelector } from "./WorkspaceTabsContext";
 import { useRememberThreadSearch } from "../../home/useThreadSearchHistory";
+import { useFinishedThreadsAction } from "../../threads/useFinishedThreadsAction";
 import {
   workspaceListFilterIcon,
   type WorkspaceListHeaderProps,
@@ -27,6 +28,7 @@ export function WorkspaceListHeader(props: WorkspaceListHeaderProps) {
   const onSearchQueryChange = search.onChangeText;
   const searchInputRef = useRef<TextInputInstance>(null);
   const rememberSearch = useRememberThreadSearch();
+  const finishedThreads = useFinishedThreadsAction();
   const [searchOpen, setSearchOpen] = useState(() => search.value.length > 0);
   const searching = searchOpen || search.value.length > 0;
   const openSearch = () => {
@@ -95,6 +97,9 @@ export function WorkspaceListHeader(props: WorkspaceListHeaderProps) {
           search.onActiveChange?.(true);
         },
       }}
+      actions={
+        finishedThreads === null ? undefined : [{ icon: "checkmark.circle", ...finishedThreads }]
+      }
       menus={
         connectionState.hasConnections
           ? [
