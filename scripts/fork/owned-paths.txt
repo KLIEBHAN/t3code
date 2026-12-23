@@ -141,3 +141,4 @@ apps/mobile/src/features/threads/FinishedThreadsSheet.tsx
 apps/mobile/src/features/threads/useThreadSuggestions.ts
 apps/mobile/src/features/layout/workspace/WorkspaceToolbar.tsx
 apps/mobile/src/Stack.tsx
+apps/mobile/src/features/threads/useFinishedThreadsAction.ts
