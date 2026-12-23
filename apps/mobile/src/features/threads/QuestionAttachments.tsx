@@ -16,6 +16,7 @@ import { View, type TextInputInstance } from "react-native";
 import { useEffect, useEffectEvent, useRef, useState } from "react";
 import { ComposerAttachmentButton } from "./ComposerAttachmentButton";
 import { ComposerAttachmentStrip } from "../../components/ComposerAttachmentStrip";
+import type { FocusedAnswer } from "./QuestionAnswerSuggestions";
 import { useThreadSelection } from "../../state/use-thread-selection";
 import { useNavigation } from "@react-navigation/native";
 import { useMessages, useGT } from "gt-react-native";
@@ -43,6 +44,8 @@ export function QuestionAttachments(props: {
   value: string;
   onChangeText: (value: string) => void;
   onInputFocusChange?: ((focused: boolean) => void) | undefined;
+  /** Fork: the field in use, for the card's suggestions; null once it loses focus. */
+  onAnswering?: ((answer: FocusedAnswer | null) => void) | undefined;
 }) {
   const m = useMessages();
   const gt = useGT();
@@ -67,7 +70,9 @@ export function QuestionAttachments(props: {
   }, []);
   // Unmounted inputs never emit onBlur; explicitly release keyboard ownership.
   const releaseFocus = useEffectEvent(() => {
-    if (focusedRef.current) onInputFocusChange?.(false);
+    if (!focusedRef.current) return;
+    onInputFocusChange?.(false);
+    props.onAnswering?.(null);
   });
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- releases keyboard ownership on unmount, since an unmounted native input never emits blur
   useEffect(() => () => releaseFocus(), []);
@@ -162,6 +167,11 @@ export function QuestionAttachments(props: {
       Dialog.alert(gt`Could not attach file`, errorDisplayMessage(error, m) ?? gt`Try again.`);
     }
   };
+  const applySuggestion = (text: string) => {
+    nativeText.current = text;
+    inputRef.current?.setNativeProps({ text });
+    props.onChangeText(text);
+  };
   return (
     <View className="gap-2">
       {canAttach ? (
@@ -209,10 +219,17 @@ export function QuestionAttachments(props: {
           }}
           onFocus={() => {
             focusedRef.current = true;
+            props.onAnswering?.({
+              thread: selectedThread,
+              draftKey: key,
+              question: props.question,
+              apply: applySuggestion,
+            });
             onInputFocusChange?.(true);
           }}
           onBlur={() => {
             focusedRef.current = false;
+            props.onAnswering?.(null);
             onInputFocusChange?.(false);
           }}
           placeholder={gt`Or type a custom answer`}

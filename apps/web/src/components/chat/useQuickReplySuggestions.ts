@@ -2,6 +2,14 @@
 import { useAtomValue } from "@effect/atom-react";
 import { scopedThreadKey } from "@t3tools/client-runtime/environment";
 import {
+  draftCompletionContext,
+  type DraftCompletionModel,
+  draftCompletionModelFields,
+  draftCompletionModelKey,
+  latestExchange,
+  turnItemMessages,
+} from "@t3tools/client-runtime/state/draft-completion";
+import {
   DRAFT_COMPLETION_MAX_ALTERNATIVES,
   type EnvironmentId,
   type OrchestrationV2ProjectedTurnItem,
@@ -20,14 +28,6 @@ import {
   formatQuickReplyOptions,
   type QuickReplyOption,
 } from "./quickReplySuggestions";
-import {
-  type DraftCompletionModel,
-  draftCompletionContext,
-  draftCompletionModelFields,
-  draftCompletionModelKey,
-  latestExchange,
-  turnItemMessages,
-} from "./useDraftCompletion";
 
 export interface UseQuickReplySuggestionsResult {
   readonly scopeKey: string | null;

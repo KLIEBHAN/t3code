@@ -1,3 +1,4 @@
+// oxlint-disable t3code/no-mock-soup-in-tests -- the hook reads native atoms and an RPC that mobile has no fake environment for
 // Fork: React tests for the mobile composer suggestion hook.
 import type {
   DraftCompletionThinking,
@@ -220,6 +221,56 @@ describe("useComposerSuggestions", () => {
     });
     expect(completeDraftMock).toHaveBeenCalledOnce();
     act(() => root.unmount());
+  });
+
+  it("answers a question: a whole answer while empty without options, and the question as context", async () => {
+    promptSuggestionDataRef.current = { runId: RUN_ID, text: "Run the unit tests" };
+    visibleTurnItemsRef.current = [
+      { item: { type: "user_message", text: "Plan the backup.", runId: RUN_ID } },
+      { item: { type: "assistant_message", text: "Planned.", runId: RUN_ID, streaming: false } },
+    ];
+    completeDraftMock.mockResolvedValue({
+      _tag: "Success",
+      value: { completion: "On Saturday", completions: ["On Saturday"] },
+    });
+    let state: ComposerSuggestionsState | undefined;
+    const onState = (next: ComposerSuggestionsState) => {
+      state = next;
+    };
+    const root = createRoot(document.createElement("div"));
+    const show = async (input: UseComposerSuggestionsInput) => {
+      await act(async () => root.render(<Probe input={input} onState={onState} />));
+      await act(async () => vi.advanceTimersByTimeAsync(400));
+    };
+
+    // Options are suggestions already, so an empty answer asks for none.
+    await show(
+      baseInput({
+        draftKey: "q1",
+        answering: { question: "Where?", options: [{ label: "NAS", description: "NAS" }] },
+      }),
+    );
+    expect(completeDraftMock).not.toHaveBeenCalled();
+    expect(state?.suggestion).toBeNull();
+    expect(state?.quickReplies).toEqual([]);
+
+    await show(baseInput({ draftKey: "q2", answering: { question: "When?", options: [] } }));
+    expect(completeDraftMock).toHaveBeenCalledExactlyOnceWith({
+      environmentId: ENV_ID,
+      input: expect.objectContaining({
+        draft: "",
+        manual: true,
+        context: {
+          lastAssistant: "When?",
+          recent: [
+            { role: "user", text: "Plan the backup." },
+            { role: "assistant", text: "Planned." },
+          ],
+        },
+      }),
+    });
+    expect(state?.suggestion).toBe("On Saturday");
+    await act(async () => root.unmount());
   });
 
   it("cycles through fetched alternatives and bypasses cache on refresh", async () => {

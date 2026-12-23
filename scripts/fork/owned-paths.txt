@@ -132,3 +132,7 @@ apps/web/src/components/needsYou/
 apps/web/src/components/LazyRootDialogs.tsx
 apps/web/src/components/chat/ChildThreadApprovals.tsx
 apps/web/src/routes/__root.tsx
+packages/client-runtime/src/state/draftCompletion.ts
+apps/mobile/src/features/threads/QuestionAnswerSuggestions.tsx
+apps/mobile/src/features/threads/QuestionAttachments.tsx
+apps/mobile/src/features/threads/PendingUserInputCard.tsx

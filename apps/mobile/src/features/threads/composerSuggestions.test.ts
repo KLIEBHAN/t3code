@@ -1,18 +1,19 @@
 // Fork: unit tests for mobile composer suggestion helpers.
-import { type ProviderInstanceId, type RunId } from "@t3tools/contracts";
+import {
+  draftCompletionContext,
+  latestExchange,
+} from "@t3tools/client-runtime/state/draft-completion";
+import { type RunId } from "@t3tools/contracts";
 import { describe, expect, it } from "vite-plus/test";
 
 import {
   composerSuggestionRemainder,
-  draftCompletionContext,
   extractAssistantPromptHeadline,
   formatQuickReplyOptions,
   formatSuggestionPreview,
-  latestExchange,
   nextComposerSuggestionWord,
   offeredPromptSuggestion,
   quickReplyExchangeKey,
-  resolveDraftCompletionModel,
   runQuickReplySend,
 } from "./composerSuggestions";
 
@@ -63,41 +64,6 @@ describe("formatSuggestionPreview", () => {
   it("returns null for whitespace-only remainders", () => {
     expect(formatSuggestionPreview("Fix", "Fix   ")).toBeNull();
     expect(formatSuggestionPreview("", "   ")).toBeNull();
-  });
-});
-
-describe("resolveDraftCompletionModel", () => {
-  const instance = "pi" as ProviderInstanceId;
-
-  it("prefers the configured Labs model over the thread model", () => {
-    expect(
-      resolveDraftCompletionModel({
-        serverSettings: {
-          draftCompletionInstanceId: "pi-fast",
-          draftCompletionModel: "cpa/cpa-small",
-        },
-        selectedProviderDriver: "pi",
-        selectedModelSelection: { instanceId: instance, model: "cpa/cpa-pro" },
-      }),
-    ).toEqual({ instanceId: "pi-fast", model: "cpa/cpa-small" });
-  });
-
-  it("falls back to the thread's Pi model and otherwise leaves the choice to the server", () => {
-    expect(
-      resolveDraftCompletionModel({
-        serverSettings: { draftCompletionInstanceId: "", draftCompletionModel: "" },
-        selectedProviderDriver: "pi",
-        selectedModelSelection: { instanceId: instance, model: "cpa/cpa-worker-plus" },
-      }),
-    ).toEqual({ instanceId: "pi", model: "cpa/cpa-worker-plus" });
-
-    expect(
-      resolveDraftCompletionModel({
-        serverSettings: null,
-        selectedProviderDriver: "codex",
-        selectedModelSelection: { instanceId: instance, model: "gpt-5" },
-      }),
-    ).toBeUndefined();
   });
 });
 

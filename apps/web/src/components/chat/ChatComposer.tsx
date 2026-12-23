@@ -3271,13 +3271,20 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
   const freshSessionArmed = useFreshSessionArmed(scopedThreadKey(routeThreadRef));
   // Offered only where the default placeholder would show, so it never hides a pending question.
   // Fork: Ctrl+. may ask while a turn runs, as in Pi; automatic suggestions wait for the turn.
+  // Fork: an answer in the user's own words gets suggestions like a message does.
+  const answeredQuestion = activePendingProgress?.activeQuestion ?? null;
+  const suggestsAnswer =
+    answeredQuestion !== null &&
+    answeredQuestion.allowCustomAnswer !== false &&
+    !isLiteralPendingAnswer &&
+    !activePendingIsResponding;
   const composerAllowsSuggestions =
     !isSendBusy &&
     !freshSessionArmed &&
     !voiceInputActive &&
     composerContextRecords.size === 0 &&
     !isComposerApprovalState &&
-    !activePendingProgress &&
+    (!activePendingProgress || suggestsAnswer) &&
     !projectSelectionRequired &&
     !showProviderUnavailable;
   const forkSuggestions = useForkChatComposerSuggestions({
@@ -3288,10 +3295,17 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     activeThreadLatestRun: activeThread?.latestRun ?? null,
     activeThreadRuns,
     composerDraftTargetKey,
-    prompt,
+    prompt: activePendingProgress ? activePendingProgress.customAnswer : prompt,
     readPrompt: () => promptRef.current,
     phase,
     composerAllowsSuggestions,
+    answering:
+      answeredQuestion === null
+        ? null
+        : {
+            key: `${activePendingUserInput?.requestId ?? ""}:${answeredQuestion.id}`,
+            question: answeredQuestion,
+          },
     promptSuggestion,
     dismissPromptSuggestion,
     selectedProvider,
@@ -5389,8 +5403,10 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                           ? isChoiceOnlyPendingQuestion
                             ? gt`Choose an option above`
                             : activePendingProgress.activeQuestion?.options.length === 0
-                              ? gt`Type your answer`
-                              : gt`Type your own answer, or leave this blank to use the selected option`
+                              ? forkSuggestions.resolvePlaceholder(gt`Type your answer`)
+                              : forkSuggestions.resolvePlaceholder(
+                                  gt`Type your own answer, or leave this blank to use the selected option`,
+                                )
                           : projectSelectionRequired
                             ? gt`Choose a project above to start a thread`
                             : showProviderUnavailable

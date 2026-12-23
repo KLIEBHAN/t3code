@@ -1,3 +1,4 @@
+import { ProviderInstanceId } from "@t3tools/contracts";
 import { describe, expect, it } from "vite-plus/test";
 
 import { composerGhostRemainder, nextComposerGhostWord } from "./composerGhostText";
@@ -37,7 +38,8 @@ describe("nextComposerGhostWord", () => {
 
 describe("draftCompletionContext", () => {
   it("keeps the start and the end of a long message, within the extension's limits", async () => {
-    const { draftCompletionContext } = await import("./chat/useDraftCompletion");
+    const { draftCompletionContext } =
+      await import("@t3tools/client-runtime/state/draft-completion");
     const assistant = `RESULT ${"x".repeat(2_000)}${"y".repeat(3_000)} LAST`;
     const context = draftCompletionContext({
       lastUser: "short question",
@@ -55,8 +57,66 @@ describe("draftCompletionContext", () => {
   });
 });
 
+describe("resolveDraftCompletionModel", () => {
+  it("prefers the Labs model and otherwise takes the thread's own only from Pi", async () => {
+    const { resolveDraftCompletionModel } =
+      await import("@t3tools/client-runtime/state/draft-completion");
+    const thread = { instanceId: ProviderInstanceId.make("pi-work"), model: "cpa/big" };
+    const labs = { draftCompletionModel: "cpa/small", draftCompletionInstanceId: "pi" };
+    expect(resolveDraftCompletionModel(labs, { ...thread, driver: "pi" })).toEqual({
+      instanceId: "pi",
+      model: "cpa/small",
+    });
+    expect(resolveDraftCompletionModel({}, { ...thread, driver: "pi" })).toEqual(thread);
+    expect(resolveDraftCompletionModel({}, { ...thread, driver: "codex" })).toBeUndefined();
+  });
+});
+
+describe("questionCompletionContext", () => {
+  it("puts the question last and keeps the request of a turn that has not answered yet", async () => {
+    const { questionCompletionContext } =
+      await import("@t3tools/client-runtime/state/draft-completion");
+    const message = (role: "user" | "assistant", text: string, runId: string) => ({
+      role,
+      text,
+      runId,
+      streaming: false,
+    });
+    const answered = [message("user", "Use MySQL.", "r1"), message("assistant", "Done.", "r1")];
+    const options = [
+      { label: "Local", description: "On the NAS." },
+      { label: "Remote", description: "Remote" },
+    ];
+    expect(questionCompletionContext(answered, { question: "Where to?", options })).toEqual({
+      lastAssistant: "Where to?\n\n- Local: On the NAS.\n- Remote",
+      recent: [
+        { role: "user", text: "Use MySQL." },
+        { role: "assistant", text: "Done." },
+      ],
+    });
+    expect(
+      questionCompletionContext([...answered, message("user", "Now PostgreSQL.", "r2")], {
+        question: "Which version?",
+        options: [],
+      }),
+    ).toEqual({
+      lastUser: "Now PostgreSQL.",
+      lastAssistant: "Which version?",
+      recent: [
+        { role: "user", text: "Use MySQL." },
+        { role: "assistant", text: "Done." },
+      ],
+    });
+  });
+});
+
 describe("latestExchange", () => {
-  const message = (role: string, text: string, runId: string | null, streaming = false) => ({
+  const message = (
+    role: "user" | "assistant",
+    text: string,
+    runId: string | null,
+    streaming = false,
+  ) => ({
     role,
     text,
     runId,
@@ -64,7 +124,7 @@ describe("latestExchange", () => {
   });
 
   it("pairs the latest finished answer with its run's user message, after the earlier final answers", async () => {
-    const { latestExchange } = await import("./chat/useDraftCompletion");
+    const { latestExchange } = await import("@t3tools/client-runtime/state/draft-completion");
     expect(
       latestExchange([
         message("user", "first", "r1"),
@@ -82,7 +142,7 @@ describe("latestExchange", () => {
   });
 
   it("keeps an older user message among the earlier ones when a subagent started the run", async () => {
-    const { latestExchange } = await import("./chat/useDraftCompletion");
+    const { latestExchange } = await import("@t3tools/client-runtime/state/draft-completion");
     expect(
       latestExchange([
         message("user", "I answer 48 to 50 later", "r96"),
@@ -100,7 +160,7 @@ describe("latestExchange", () => {
   });
 
   it("keeps the newest six earlier messages and none before the first answer", async () => {
-    const { latestExchange } = await import("./chat/useDraftCompletion");
+    const { latestExchange } = await import("@t3tools/client-runtime/state/draft-completion");
     const runs = Array.from({ length: 5 }, (_, index) => [
       message("user", `q${index}`, `r${index}`),
       message("assistant", `a${index}`, `r${index}`),
@@ -129,7 +189,7 @@ describe("latestExchange", () => {
 
 describe("turnItemMessages", () => {
   it("keeps user and assistant messages with their text, run, and streaming state", async () => {
-    const { turnItemMessages } = await import("./chat/useDraftCompletion");
+    const { turnItemMessages } = await import("@t3tools/client-runtime/state/draft-completion");
     const projected = (item: Record<string, unknown>) => ({ item }) as never;
     expect(
       turnItemMessages([
