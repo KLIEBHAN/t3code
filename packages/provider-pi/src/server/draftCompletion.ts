@@ -11,7 +11,7 @@ import * as Semaphore from "effect/Semaphore";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
-import type { DraftCompletionThinking } from "@t3tools/contracts";
+import type { DraftCompletionThinking } from "@t3tools/contracts/settings";
 
 import { buildPiRpcLaunch } from "./mcpInjection.ts";
 import {
@@ -164,9 +164,11 @@ export const makePiDraftCompleter = Effect.fn("makePiDraftCompleter")(function* 
         env: launch.env,
       });
       // Without the command, `/prompt-autocomplete …` would reach the model as a prompt.
-      const commands = yield* connection
-        // A Pi that does not answer fails this start, so the next request starts it again.
-        .request({ type: "get_commands" }, input.startTimeoutMs ?? DEFAULT_START_TIMEOUT_MS);
+      const commands = yield* (
+        connection
+          // A Pi that does not answer fails this start, so the next request starts it again.
+          .request({ type: "get_commands" }, input.startTimeoutMs ?? DEFAULT_START_TIMEOUT_MS)
+      );
       const list = piRecordField(commands, "commands");
       const available =
         Array.isArray(list) && list.some((entry) => piRecordString(entry, "name") === COMMAND_NAME);

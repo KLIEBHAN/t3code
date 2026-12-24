@@ -1,15 +1,11 @@
 // oxlint-disable t3code/no-mock-soup-in-tests -- the hook reads native atoms and an RPC that mobile has no fake environment for
 // Fork: React tests for the mobile composer suggestion hook.
-import type {
-  DraftCompletionThinking,
-  EnvironmentId,
-  ModelSelection,
-  ProviderInstanceId,
-  RunId,
-  ScopedThreadRef,
-  ServerConfig,
-  ThreadId,
-} from "@t3tools/contracts";
+import type { EnvironmentId, RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
+import type { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import type { ServerConfig } from "@t3tools/contracts/server";
+import type { DraftCompletionThinking } from "@t3tools/contracts/settings";
 import { act, useEffect } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";

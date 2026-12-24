@@ -1,7 +1,7 @@
 import { finishedUnreadThreads } from "@t3tools/client-runtime/state/needs-you";
 import { arrayElementsEqual } from "@t3tools/client-runtime/state/entities";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
-import { Atom } from "effect/reactivity";
+import * as Atom from "effect/reactivity/Atom";
 
 import { scopedThreadKey } from "../lib/scopedEntities";
 import { environmentThreadShells } from "./threads";

@@ -1,11 +1,8 @@
-import type {
-  EnvironmentId,
-  ModelSelection,
-  ProviderDriverKind,
-  ScopedThreadRef,
-  ServerConfig as T3ServerConfig,
-  ThreadId,
-} from "@t3tools/contracts";
+import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
+import type { ProviderDriverKind } from "@t3tools/contracts/providerInstance";
+import type { ServerConfig as T3ServerConfig } from "@t3tools/contracts/server";
 import { useLayoutEffect, useRef, type ReactNode, type RefObject } from "react";
 
 import type { ComposerEditorHandle } from "../../components/ComposerEditor";

@@ -1,5 +1,5 @@
 // Fork: clickable autocomplete reply-suggestion drawer rendered with native ComposerBanner slots.
-import type { ScopedThreadRef } from "@t3tools/contracts";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import {
   ArrowUpIcon,
   CornerDownRightIcon,

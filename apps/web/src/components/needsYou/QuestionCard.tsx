@@ -17,7 +17,8 @@ import {
   type ThreadUserInputQuestion,
   userInputDraftKey,
 } from "@t3tools/client-runtime/state/thread-requests";
-import { AuthOrchestrationOperateScope, type ScopedThreadRef } from "@t3tools/contracts";
+import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import { type ReactNode, useId, useState } from "react";
 
 import { useComposerDraftStore } from "../../composerDraftStore";

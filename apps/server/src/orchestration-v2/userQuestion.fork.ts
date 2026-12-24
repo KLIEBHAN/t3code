@@ -1,13 +1,11 @@
-import {
-  NodeId,
-  type OrchestrationV2ExecutionNode,
-  type OrchestrationV2InternalCommand,
-  type OrchestrationV2Run,
-  type OrchestrationV2RuntimeRequest,
-  type OrchestrationV2TurnItem,
-  type ProviderTurnId,
-  TurnItemId,
-} from "@t3tools/contracts";
+import { NodeId, type ProviderTurnId, TurnItemId } from "@t3tools/contracts/baseSchemas";
+import type {
+  OrchestrationV2ExecutionNode,
+  OrchestrationV2InternalCommand,
+  OrchestrationV2Run,
+  OrchestrationV2RuntimeRequest,
+  OrchestrationV2TurnItem,
+} from "@t3tools/contracts/orchestrationV2";
 import type * as DateTime from "effect/DateTime";
 
 /**

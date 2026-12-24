@@ -1,12 +1,10 @@
 // Fork: Settings > Labs controls for prompt suggestions, completion model, and thinking on mobile.
 import { useAtomValue } from "@effect/atom-react";
-import {
-  AuthSettingsWriteScope,
-  DraftCompletionThinking,
-  isManagedSettingPath,
-  type EnvironmentId,
-  type ServerConfig,
-} from "@t3tools/contracts";
+import { AuthSettingsWriteScope } from "@t3tools/contracts/auth";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import { isManagedSettingPath } from "@t3tools/contracts/managedPolicy";
+import type { ServerConfig } from "@t3tools/contracts/server";
+import { DraftCompletionThinking } from "@t3tools/contracts/settings";
 import { useState } from "react";
 import { View } from "react-native";
 

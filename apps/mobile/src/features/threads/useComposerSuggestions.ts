@@ -13,18 +13,16 @@ import {
 } from "@t3tools/client-runtime/state/draft-completion";
 import { announcedRun } from "@t3tools/client-runtime/state/thread-activity-announcement";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
-import {
-  DRAFT_COMPLETION_MAX_ALTERNATIVES,
-  type EnvironmentId,
-  type ModelSelection,
-  type OrchestrationV2ProjectedTurnItem,
-  type OrchestrationV2Run,
-  type RunId,
-  type ScopedThreadRef,
-  type ServerConfig,
-  type ThreadId,
-} from "@t3tools/contracts";
-import { Atom } from "effect/reactivity";
+import type { EnvironmentId, RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
+import type {
+  OrchestrationV2ProjectedTurnItem,
+  OrchestrationV2Run,
+} from "@t3tools/contracts/orchestrationV2";
+import { DRAFT_COMPLETION_MAX_ALTERNATIVES } from "@t3tools/contracts/rpc";
+import type { ServerConfig } from "@t3tools/contracts/server";
+import * as Atom from "effect/reactivity/Atom";
 import {
   useEffect,
   useEffectEvent,

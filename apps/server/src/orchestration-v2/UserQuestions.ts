@@ -1,10 +1,6 @@
-import {
-  type AskUserInput,
-  CommandId,
-  type ProviderInstanceId,
-  RuntimeRequestId,
-  type ThreadId,
-} from "@t3tools/contracts";
+import { CommandId, RuntimeRequestId, type ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import type { AskUserInput } from "@t3tools/contracts/rpc";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";

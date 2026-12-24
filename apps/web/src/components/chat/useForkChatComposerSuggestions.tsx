@@ -6,14 +6,10 @@ import {
   resolveDraftCompletionModel,
 } from "@t3tools/client-runtime/state/draft-completion";
 import { announcedRun } from "@t3tools/client-runtime/state/thread-activity-announcement";
-import type {
-  EnvironmentId,
-  OrchestrationV2Run,
-  ProviderDriverKind,
-  ProviderInstanceId,
-  ScopedThreadRef,
-  ThreadId,
-} from "@t3tools/contracts";
+import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
+import type { OrchestrationV2Run } from "@t3tools/contracts/orchestrationV2";
+import type { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import { useRef, useState, type ReactNode } from "react";
 
 import { useStableCallback } from "../../hooks/useStableCallback";

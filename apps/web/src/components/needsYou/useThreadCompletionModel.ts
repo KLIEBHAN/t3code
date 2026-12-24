@@ -1,5 +1,5 @@
 import { resolveDraftCompletionModel } from "@t3tools/client-runtime/state/draft-completion";
-import type { ScopedThreadRef } from "@t3tools/contracts";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 
 import { useQuietThreadShell, useServerConfigs } from "../../state/entities";
 import { useEnvironmentProviders } from "../../state/environments";

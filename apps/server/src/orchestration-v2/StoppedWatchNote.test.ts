@@ -1,12 +1,10 @@
 import { assert, it } from "@effect/vitest";
-import {
-  MessageId,
-  RunAttemptId,
-  RunId,
-  type OrchestrationV2Run,
-  type ThreadPullRequestLink,
-  type ThreadPullRequestWatch,
-} from "@t3tools/contracts";
+import { MessageId, RunAttemptId, RunId } from "@t3tools/contracts/baseSchemas";
+import type { OrchestrationV2Run } from "@t3tools/contracts/orchestrationV2";
+import type {
+  ThreadPullRequestLink,
+  ThreadPullRequestWatch,
+} from "@t3tools/contracts/threadPullRequest";
 import * as DateTime from "effect/DateTime";
 
 import { pendingStoppedWatches, stoppedWatchNote } from "./StoppedWatchNote.ts";

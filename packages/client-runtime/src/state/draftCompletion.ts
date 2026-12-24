@@ -1,10 +1,10 @@
 // Fork: the model and the context of a draft completion request, for web and mobile.
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import type {
-  ModelSelection,
   OrchestrationV2ProjectedTurnItem,
   OrchestrationV2UserInputQuestion,
-  ServerSettings,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/orchestrationV2";
+import type { ServerSettings } from "@t3tools/contracts/settings";
 
 /** The Pi model a completion request names, with the provider instance it runs on. */
 export interface DraftCompletionModel {

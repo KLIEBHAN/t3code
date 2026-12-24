@@ -5,7 +5,8 @@ import {
   draftCompletionModelFields,
   draftCompletionModelKey,
 } from "@t3tools/client-runtime/state/draft-completion";
-import { DRAFT_COMPLETION_MAX_ALTERNATIVES, type EnvironmentId } from "@t3tools/contracts";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import { DRAFT_COMPLETION_MAX_ALTERNATIVES } from "@t3tools/contracts/rpc";
 import { useRef, useState } from "react";
 
 import { useStableCallback } from "../../hooks/useStableCallback";

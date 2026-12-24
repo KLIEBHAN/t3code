@@ -1,5 +1,8 @@
-import { AskUserInput, AskUserResult, OrchestratorMcpFailure } from "@t3tools/contracts";
-import { McpSchema, Tool, Toolkit } from "effect/ai";
+import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
+import { AskUserInput, AskUserResult } from "@t3tools/contracts/rpc";
+import * as McpSchema from "effect/ai/McpSchema";
+import * as Tool from "effect/ai/Tool";
+import * as Toolkit from "effect/ai/Toolkit";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 
 import * as ThreadManagementService from "../../../orchestration-v2/ThreadManagementService.ts";

@@ -1,4 +1,5 @@
-import { ProviderSessionId, settledHistoryRetentionDays } from "@t3tools/contracts";
+import { ProviderSessionId } from "@t3tools/contracts/baseSchemas";
+import { settledHistoryRetentionDays } from "@t3tools/contracts/settings";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";

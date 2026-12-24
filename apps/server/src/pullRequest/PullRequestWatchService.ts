@@ -1,9 +1,6 @@
-import {
-  CommandId,
-  ThreadId,
-  type PullRequestUnavailableError,
-  type PullRequestWatchUntil,
-} from "@t3tools/contracts";
+import { CommandId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { PullRequestUnavailableError } from "@t3tools/contracts/pullRequest";
+import type { PullRequestWatchUntil } from "@t3tools/contracts/threadPullRequest";
 import * as KeyedLock from "@t3tools/shared/KeyedLock";
 import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";

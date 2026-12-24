@@ -4,7 +4,8 @@ import type {
   ThreadCompletionMessage,
 } from "@t3tools/client-runtime/state/draft-completion";
 import { announcedRun } from "@t3tools/client-runtime/state/thread-activity-announcement";
-import type { OrchestrationV2Run, RunId } from "@t3tools/contracts";
+import type { RunId } from "@t3tools/contracts/baseSchemas";
+import type { OrchestrationV2Run } from "@t3tools/contracts/orchestrationV2";
 
 export interface SuggestionPreview {
   /** Trailing fragment of the draft's unfinished word, shown muted before `remainder`. */

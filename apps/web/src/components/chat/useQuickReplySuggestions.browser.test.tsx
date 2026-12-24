@@ -1,12 +1,9 @@
 // oxlint-disable t3code/no-mock-soup-in-tests -- older than the rule; holds each reply back to test the order they arrive in
-import type {
-  DraftCompletionThinking,
-  EnvironmentId,
-  OrchestrationV2ProjectedTurnItem,
-  ScopedThreadRef,
-  ThreadId,
-} from "@t3tools/contracts";
-import { Atom } from "effect/reactivity";
+import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
+import type { OrchestrationV2ProjectedTurnItem } from "@t3tools/contracts/orchestrationV2";
+import type { DraftCompletionThinking } from "@t3tools/contracts/settings";
+import * as Atom from "effect/reactivity/Atom";
 import { createElement, useEffect } from "react";
 import { describe, expect, it, vi } from "vite-plus/test";
 

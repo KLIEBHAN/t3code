@@ -1,12 +1,12 @@
-import {
-  ProjectId,
-  SourceControlProviderKind,
-  type PullRequestActivity,
-  type PullRequestCheck,
-  type PullRequestComment,
-  type PullRequestDetail,
-  type ThreadPullRequestWatch,
-} from "@t3tools/contracts";
+import { ProjectId } from "@t3tools/contracts/baseSchemas";
+import type {
+  PullRequestActivity,
+  PullRequestCheck,
+  PullRequestComment,
+  PullRequestDetail,
+} from "@t3tools/contracts/pullRequest";
+import { SourceControlProviderKind } from "@t3tools/contracts/sourceControl";
+import type { ThreadPullRequestWatch } from "@t3tools/contracts/threadPullRequest";
 import { assert, describe, it } from "@effect/vitest";
 import * as Schema from "effect/Schema";
 

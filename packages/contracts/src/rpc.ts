@@ -543,6 +543,11 @@ import {
 import { VcsError } from "./vcs.ts";
 import { Project, ProjectMutation, ProjectMutationError } from "./project.ts";
 
+// Fork: the package's exports are upstream's, so clients and the server reach these through ./rpc.
+export { DRAFT_COMPLETION_MAX_ALTERNATIVES } from "./draftCompletion.ts";
+export type { DraftCompletionInput, DraftCompletionResult } from "./draftCompletion.ts";
+export { AskUserInput, AskUserResult } from "./userQuestion.ts";
+
 export const WS_METHODS = {
   projectsListEntries: "projects.listEntries",
   projectsListIgnoredFiles: "projects.listIgnoredFiles",

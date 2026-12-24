@@ -1,10 +1,7 @@
 // Fork: completes the composer draft as the user types, through one Pi process
 // that runs @kliebhan/pi-prompt-autocomplete 0.5.0 or later.
-import {
-  providerInstanceConfigEnabledFlag,
-  type DraftCompletionInput,
-  type DraftCompletionResult,
-} from "@t3tools/contracts";
+import type { DraftCompletionInput, DraftCompletionResult } from "@t3tools/contracts/rpc";
+import { providerInstanceConfigEnabledFlag } from "@t3tools/contracts/settings";
 import { mergeProviderInstanceEnvironment } from "@t3tools/provider-core/server/instanceEnvironment";
 import { makePiDraftCompleter } from "@t3tools/provider-pi/server/draftCompletion";
 import { PiSettings } from "@t3tools/provider-pi/settings";

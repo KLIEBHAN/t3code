@@ -1,4 +1,4 @@
-import { DraftCompletionThinking, settledHistoryRetentionDays } from "@t3tools/contracts";
+import { DraftCompletionThinking, settledHistoryRetentionDays } from "@t3tools/contracts/settings";
 
 import { useEnvironmentProviders } from "../../state/environments";
 import { Kbd } from "../ui/kbd";

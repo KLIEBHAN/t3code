@@ -3,7 +3,7 @@ import {
   draftCompletionContext,
   latestExchange,
 } from "@t3tools/client-runtime/state/draft-completion";
-import { type RunId } from "@t3tools/contracts";
+import type { RunId } from "@t3tools/contracts/baseSchemas";
 import { describe, expect, it } from "vite-plus/test";
 
 import {

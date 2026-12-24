@@ -9,13 +9,11 @@ import {
   latestExchange,
   turnItemMessages,
 } from "@t3tools/client-runtime/state/draft-completion";
-import {
-  DRAFT_COMPLETION_MAX_ALTERNATIVES,
-  type EnvironmentId,
-  type OrchestrationV2ProjectedTurnItem,
-  type ScopedThreadRef,
-} from "@t3tools/contracts";
-import { Atom } from "effect/reactivity";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
+import type { OrchestrationV2ProjectedTurnItem } from "@t3tools/contracts/orchestrationV2";
+import { DRAFT_COMPLETION_MAX_ALTERNATIVES } from "@t3tools/contracts/rpc";
+import * as Atom from "effect/reactivity/Atom";
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 
 import { useStableCallback } from "../../hooks/useStableCallback";
