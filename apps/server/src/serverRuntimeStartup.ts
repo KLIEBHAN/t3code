@@ -30,6 +30,7 @@ import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
 import * as Struct from "effect/Struct";
 
+import { makeQuietRoots } from "./autoPullQuiet.fork.ts";
 import * as BackgroundPolicy from "./background/BackgroundPolicy.ts";
 import * as ServerConfig from "./config.ts";
 import * as ServiceLauncherClient from "./cloud/serviceLauncherClient.ts";
@@ -239,6 +240,8 @@ const AUTO_PULL_MAX_PACING_DELAY = Duration.minutes(15);
 export interface AutoPullPacing {
   readonly interval: Duration.Duration;
   readonly roots: Map<string, { readonly consecutiveFailures: number; readonly retryAtMs: number }>;
+  /** Fork: when set, a root whose remote does not move is asked less and less often. */
+  readonly quietDelayMs?: ReturnType<typeof makeQuietRoots>;
 }
 
 export const autoPullProjects = Effect.fn("autoPullProjects")(function* (
@@ -268,6 +271,7 @@ export const autoPullProjects = Effect.fn("autoPullProjects")(function* (
         // The driver reports a missing or non-Git folder as a successful non-repository status,
         // so it backs off like a failure without being logged as one.
         let notARepository = false;
+        let remoteState: string | undefined;
         const failure = yield* Effect.gen(function* () {
           // Startup checks once, so it waits for the fetch rather than reading the old references.
           // The remote status is cheap; the working-tree scan runs only for a checkout that is behind.
@@ -280,6 +284,7 @@ export const autoPullProjects = Effect.fn("autoPullProjects")(function* (
             notARepository = true;
             return yield* skip("not-a-repository");
           }
+          remoteState = `${remote.branch}:${remote.aheadCount}:${remote.behindCount}`;
           if (!remote.isDefaultBranch || remote.branch === null)
             return yield* skip("not-on-default-branch");
           if (!remote.hasUpstream) return yield* skip("no-upstream");
@@ -288,6 +293,7 @@ export const autoPullProjects = Effect.fn("autoPullProjects")(function* (
 
           const result = yield* workflow.autoPullDefaultBranch(cwd, remote.branch);
           if (typeof result === "string") return yield* skip(result);
+          remoteState = undefined;
           yield* Effect.logDebug("Automatic project pull completed", {
             cwd,
             status: result.status,
@@ -315,6 +321,12 @@ export const autoPullProjects = Effect.fn("autoPullProjects")(function* (
           backOff
             ? Duration.toMillis(remoteRefreshFailureDelay(consecutiveFailures, pacing.interval))
             : 0,
+          pacing.quietDelayMs?.({
+            cwd,
+            state: remoteState,
+            interval: pacing.interval,
+            max: AUTO_PULL_MAX_PACING_DELAY,
+          }) ?? 0,
         );
         pacing.roots.set(cwd, { consecutiveFailures, retryAtMs: finishedAtMs + nextDelayMs });
         if (failure) {
@@ -677,6 +689,7 @@ const make = Effect.fn("serverRuntimeStartup.make")(function* (options?: Startup
     const automaticFetchInterval = yield* VcsAutomaticFetchInterval;
     const backgroundPolicy = yield* BackgroundPolicy.BackgroundPolicy;
     const autoPullRoots: AutoPullPacing["roots"] = new Map();
+    const quietDelayMs = makeQuietRoots();
     const autoPullEnabledProjects = Effect.gen(function* () {
       const projects = yield* projectStore.listShells();
       const settings = yield* serverSettings.getSettings;
@@ -684,6 +697,7 @@ const make = Effect.fn("serverRuntimeStartup.make")(function* (options?: Startup
       yield* autoPullProjects(projects, settings, {
         interval: Duration.isZero(interval) ? DEFAULT_AUTOMATIC_GIT_FETCH_INTERVAL : interval,
         roots: autoPullRoots,
+        quietDelayMs,
       });
     }).pipe(
       Effect.catch((cause) =>
