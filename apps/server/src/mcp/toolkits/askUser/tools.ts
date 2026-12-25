@@ -12,7 +12,7 @@ import * as McpInvocationContext from "../../McpInvocationContext.ts";
 // It only adds a card to the caller's own thread, so read-only sandboxes and plan mode may use it.
 const AskUserTool = Tool.make("t3_ask_user", {
   description:
-    "Leave the user a question without waiting. It notifies them and joins the list of questions from all their threads, where they can answer. Use it for each decision you need from the user when you are about to end your turn, instead of asking only in the reply. Finish your turn after it: the answer arrives as a message in this thread. Don't use it for what you can decide yourself, or for secrets (`request_secret`).",
+    "Leave the user a question without waiting. It notifies them and joins the list of questions from all their threads, where they can answer. Use it for each decision you need from the user when you are about to end your turn, instead of asking only in the reply or using a blocking ask dialog. Put options only here (recommended first, no extra Other option since T3 always allows free text), summarize the decision briefly in chat without repeating option lists, and keep the thread active. Finish your turn after it: the answer arrives as a message in this thread. Don't use it for what you can decide yourself, or for secrets (`request_secret`).",
   parameters: AskUserInput,
   success: AskUserResult,
   failure: OrchestratorMcpFailure,
