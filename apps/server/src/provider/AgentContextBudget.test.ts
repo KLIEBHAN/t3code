@@ -3,6 +3,7 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import { expect, it } from "@effect/vitest";
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
+import { stripForkPromptHardening } from "@t3tools/provider-core/server/promptHardening.fork";
 import * as SecretResolverCore from "@t3tools/secret-provider-core/server/SecretResolver";
 import * as FeatureFlags from "@t3tools/shared/FeatureFlags";
 import * as SourceControlRateLimit from "@t3tools/source-control-core/server/SourceControlRateLimit";
@@ -34,6 +35,7 @@ import * as IssueService from "../issue/IssueService.ts";
 import * as IssueTrackerConnections from "../issue/IssueTrackerConnections.ts";
 import * as IssueTrackerRegistry from "../issue/IssueTrackerRegistry.ts";
 import * as McpHttpServer from "../mcp/McpHttpServer.ts";
+import { stripForkToolHardening } from "../mcp/toolHardening.fork.ts";
 import * as McpInvocationContext from "../mcp/McpInvocationContext.ts";
 import * as McpSessionRegistryTestkit from "../mcp/McpSessionRegistry.testkit.ts";
 import * as PreviewAutomationBroker from "../mcp/PreviewAutomationBroker.ts";
@@ -363,8 +365,9 @@ it.layer(layerAdvertisedTools)("AgentContextBudget", (it) => {
     Effect.gen(function* () {
       const mcp = yield* McpServer.McpServer;
       const measured = {
-        claudeSystemAppendBytes: utf8Bytes(claudeSystemAppend()),
-        codexAdditionalContextBytes: utf8Bytes(codexAdditionalContext()),
+        // Fork: strip fork-owned prompt additions so upstream budget updates do not conflict.
+        claudeSystemAppendBytes: utf8Bytes(stripForkPromptHardening(claudeSystemAppend())),
+        codexAdditionalContextBytes: utf8Bytes(stripForkPromptHardening(codexAdditionalContext())),
         // The model sees these fields. outputSchema and annotations are protocol metadata.
         mcpToolListJsonBytes: utf8Bytes(
           JSON.stringify(
@@ -379,11 +382,15 @@ it.layer(layerAdvertisedTools)("AgentContextBudget", (it) => {
                   enabledWhen !== McpInvocationContext.linkedCallersOnly
                 );
               })
-              .map(({ tool }) => ({
-                name: tool.name,
-                description: tool.description,
-                inputSchema: tool.inputSchema,
-              })),
+              .map(({ tool }) => {
+                // Fork: strip fork-owned tool copy additions so upstream budget updates do not conflict.
+                const upstream = stripForkToolHardening(tool);
+                return {
+                  name: upstream.name,
+                  description: upstream.description,
+                  inputSchema: upstream.inputSchema,
+                };
+              }),
           ),
         ),
       };

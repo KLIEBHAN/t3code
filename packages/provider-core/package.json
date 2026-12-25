@@ -29,6 +29,7 @@
     "./server/nativeProtocolLogging": "./src/server/nativeProtocolLogging.ts",
     "./server/notification": "./src/server/notification.ts",
     "./server/orchestrationInstructions": "./src/server/orchestrationInstructions.ts",
+    "./server/promptHardening.fork": "./src/server/promptHardening.fork.ts",
     "./server/pathExpansion": "./src/server/pathExpansion.ts",
     "./server/processGroup": "./src/server/processGroup.ts",
     "./server/ProviderAdapter": "./src/server/ProviderAdapter.ts",
