@@ -18,6 +18,7 @@ import {
   type ComposerTrigger,
   collapseExpandedComposerCursor,
   composerSubmissionIntentForKey,
+  isComposerMenuShown,
 } from "../../composer-logic";
 import type {
   EnvironmentContextRecord,
@@ -318,7 +319,7 @@ export function composerCommandKeyHandler(input: {
         isCycleKey)
         ? resolveActiveComposerTrigger().trigger
         : null;
-    const menuIsActive = trigger !== null;
+    const menuIsActive = isComposerMenuShown(trigger, composerMenuItemsRef.current.length);
     if (isRegenerateKey && !menuIsActive) {
       return regenerateSuggestion?.() ?? false;
     }
