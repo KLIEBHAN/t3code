@@ -14,7 +14,7 @@ export const FORK_DEVICE_TOOL_HARDENING_SENTENCE =
   " Start with `device_list` (never `xcrun simctl list`) unless you already have `hostId` and `deviceId` from `device_list`, and call `device_close` when done (omit `shutdown: true` on shared simulators).";
 
 export const FORK_PULL_REQUEST_LINKING_HARDENING_LINE =
-  "When deferred, call `unwatch_pull_request` via `tool_call`. If a repo's origin is a plain SSH mirror without a supported forge API, or a fork targeting a different remote or host than the detected forge, use its forge CLI and call `link_pull_request` with the full PR URL.";
+  "When `unwatch_pull_request` is not declared directly, load it with `tool_search` or ToolSearch (or invoke it via `tool_call` when `tool_call` is declared). If a repo's origin is a plain SSH mirror without a supported forge API, or a fork targeting a different remote or host than the detected forge, use its forge CLI and call `link_pull_request` with the full PR URL (plus `repository` and `number` on custom hosts).";
 
 const PULL_REQUEST_LINKING_CLOSE = "\n</pull_request_linking>";
 
