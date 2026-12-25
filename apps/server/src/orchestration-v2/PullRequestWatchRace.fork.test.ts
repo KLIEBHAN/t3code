@@ -23,6 +23,7 @@ import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as PullRequestWatchService from "../pullRequest/PullRequestWatchService.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import { CodexProviderCapabilities } from "./Adapters/CodexAdapterSupport.ts";
+import * as AgentPullRequestEnds from "./AgentPullRequestEnds.ts";
 import * as CommandReceiptStore from "./CommandReceiptStore.ts";
 import * as EffectOutbox from "./EffectOutbox.ts";
 import * as EventStore from "./EventStore.ts";
@@ -83,6 +84,7 @@ const makeLayer = () => {
         layerDatabase,
         projectionStore,
         eventStore,
+        AgentPullRequestEnds.layer,
         ProjectionReplay.layer.pipe(
           Layer.provide(Layer.mergeAll(layerDatabase, eventStore, projectionStore)),
         ),
