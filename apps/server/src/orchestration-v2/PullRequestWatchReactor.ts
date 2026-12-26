@@ -984,7 +984,9 @@ export const makeWithSource = Effect.fn("PullRequestWatchReactor.makeWithSource"
       return;
     }
     held = [];
-    const threads = yield* projections.getThreadsWithPullRequests();
+    const threads = yield* projections.getThreadsWithPullRequests(undefined, {
+      watchCandidatesOnly: true,
+    });
     // Host feeds are shared, but a thread sync must not spend another project's retries.
     const projectId =
       sourceThreadId === undefined

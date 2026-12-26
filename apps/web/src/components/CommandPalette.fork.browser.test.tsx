@@ -20,7 +20,7 @@ import { useCommandPaletteStore } from "../commandPaletteStore";
 import { environmentThreadShells } from "../state/threads";
 import { makeThreadFixture } from "../test-fixtures";
 import type { Thread } from "../types";
-import { CommandPalette } from "./CommandPalette";
+import { CommandPalette } from "./CommandPaletteHost";
 
 async function renderPalette(threads: ReadonlyArray<Thread>, active?: Thread) {
   useCommandPaletteStore.setState(useCommandPaletteStore.getInitialState(), true);
