@@ -1,10 +1,12 @@
 // oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-fetch, t3code/no-global-process-runtime -- Pi runs this extension in its own Node process without Effect.
 import {
+  createReadToolDefinition,
   stripFrontmatter,
   type AgentToolResult,
   type CompactionResult,
   type ExtensionAPI,
   type ExtensionContext,
+  type ExtensionToolContext,
 } from "@earendil-works/pi-coding-agent";
 import * as NodeCrypto from "node:crypto";
 import * as NodeFSP from "node:fs/promises";
@@ -21,6 +23,107 @@ const PI_CURRENCY_NAME_PATTERN = /^[0-9][0-9_]*(?:[kKmMbBtT]|[eE][0-9]+)?$/;
 const PROTOCOL = "2025-06-18";
 const READ_ONLY_TOOLS = new Set(["read", "grep", "find", "ls"]);
 const FILE_CHANGE_TOOLS = new Set<string>(piMcpConfig.FILE_CHANGE_TOOLS);
+// Fork: Pi executes an assistant turn's tool calls in parallel by default, so
+// read/html_preview/html_render can race ahead of an earlier bash/write/edit
+// in the same turn, and bash cleanup can race ahead of html_render.
+const FILE_WRITING_TOOLS = new Set(["bash", "powershell", "write", "edit"]);
+const WRITER_GATED_MCP_TOOLS = new Set(["html_preview", "html_render"]);
+const ENOENT_PATTERN = /\bENOENT\b|no such file or directory/i;
+
+function isEnoentResult(
+  content: ReadonlyArray<{ readonly type?: string; readonly text?: string }> | undefined,
+): boolean {
+  return (
+    Array.isArray(content) &&
+    content.some(
+      (part) =>
+        part?.type === "text" && typeof part.text === "string" && ENOENT_PATTERN.test(part.text),
+    )
+  );
+}
+
+function createParallelToolOrderTracker() {
+  const writerGates = new Map<
+    string,
+    { readonly promise: Promise<boolean>; readonly resolve: (completed: boolean) => void }
+  >();
+  const precedingWriters = new Map<string, ReadonlyArray<Promise<boolean>>>();
+
+  const reset = () => {
+    for (const gate of writerGates.values()) gate.resolve(false);
+    writerGates.clear();
+    precedingWriters.clear();
+  };
+
+  const markWriterFinished = (toolCallId: string) => {
+    const gate = writerGates.get(toolCallId);
+    if (gate !== undefined) {
+      writerGates.delete(toolCallId);
+      gate.resolve(true);
+    }
+  };
+
+  return {
+    recordAssistantToolCalls(content: ReadonlyArray<unknown>) {
+      reset();
+      const earlierWriters: Promise<boolean>[] = [];
+      for (const part of content) {
+        if (typeof part !== "object" || part === null) continue;
+        const call = part as {
+          readonly type?: unknown;
+          readonly id?: unknown;
+          readonly name?: unknown;
+        };
+        if (
+          call.type !== "toolCall" ||
+          typeof call.id !== "string" ||
+          call.id.length === 0 ||
+          typeof call.name !== "string"
+        ) {
+          continue;
+        }
+        if (earlierWriters.length > 0) {
+          precedingWriters.set(call.id, [...earlierWriters]);
+        }
+        if (FILE_WRITING_TOOLS.has(call.name)) {
+          let resolve!: (completed: boolean) => void;
+          const promise = new Promise<boolean>((res) => {
+            resolve = res;
+          });
+          writerGates.set(call.id, { promise, resolve });
+          earlierWriters.push(promise);
+        }
+      }
+    },
+    markWriterFinished,
+    clearCall(toolCallId: string) {
+      markWriterFinished(toolCallId);
+      precedingWriters.delete(toolCallId);
+    },
+    async waitForPrecedingWriters(
+      toolCallId: string,
+      signal?: AbortSignal,
+    ): Promise<"none" | "ready" | "aborted"> {
+      const writers = precedingWriters.get(toolCallId);
+      precedingWriters.delete(toolCallId);
+      if (writers === undefined || writers.length === 0) return "none";
+      if (signal?.aborted) return "aborted";
+      const allDone = Promise.all(writers).then((completed) =>
+        completed.every(Boolean) ? ("ready" as const) : ("aborted" as const),
+      );
+      if (signal === undefined) return allDone;
+      return new Promise<"ready" | "aborted">((resolve) => {
+        const onAbort = () => resolve("aborted");
+        signal.addEventListener("abort", onAbort, { once: true });
+        void allDone.then((status) => {
+          signal.removeEventListener("abort", onAbort);
+          resolve(signal.aborted ? "aborted" : status);
+        });
+      });
+    },
+    reset,
+  };
+}
 
 type RuntimeMode = "approval-required" | "auto-accept-edits" | "auto" | "full-access";
 
@@ -333,6 +436,9 @@ function createMcpClient(endpoint: string, token: string) {
 }
 
 export default async function t3McpExtension(pi: ExtensionAPI) {
+  // Fork: track per-turn writer gates for parallel read / HTML tool ordering.
+  const parallelOrder = createParallelToolOrderTracker();
+
   // RPC has no trust prompt, so Pi skips an untrusted folder's protected resources. Session
   // replacement reruns this factory without project_trust, and T3 drops notices outside a turn,
   // so check each session's first turn. An explicit --no-approve is deliberate and stays quiet.
@@ -430,6 +536,8 @@ export default async function t3McpExtension(pi: ExtensionAPI) {
   };
   pi.on("model_select", (event, ctx) => invalidateCompaction(event.model, ctx));
   pi.on("session_shutdown", (event, ctx) => {
+    // Fork: release any waiting parallel-order gates on reload or shutdown.
+    parallelOrder.reset();
     // A reload replaces the extension but keeps the same session and model.
     if (event.reason === "reload") invalidateCompaction(undefined, ctx);
   });
@@ -598,6 +706,66 @@ export default async function t3McpExtension(pi: ExtensionAPI) {
           tool.sourceInfo.path === "<builtin:" + name + ">"),
     );
 
+  // Fork: resolve per-turn writer gates and retry a built-in read that hit
+  // ENOENT while racing an earlier file-writing tool in the same turn.
+  pi.on("turn_end", () => {
+    parallelOrder.reset();
+  });
+  pi.on("agent_end", () => {
+    parallelOrder.reset();
+  });
+  pi.on("tool_execution_end", (event) => {
+    if (!event.parentToolCallId) parallelOrder.clearCall(event.toolCallId);
+  });
+  pi.on("tool_result", async (event, ctx) => {
+    if (event.parentToolCallId) return undefined;
+    parallelOrder.markWriterFinished(event.toolCallId);
+    if (
+      event.toolName !== "read" ||
+      !event.isError ||
+      !isEnoentResult(event.content) ||
+      !isBuiltinTool("read") ||
+      typeof createReadToolDefinition !== "function" ||
+      typeof ctx.cwd !== "string" ||
+      ctx.cwd.length === 0
+    ) {
+      return undefined;
+    }
+    const readInput = event.input as
+      | { readonly path?: unknown; readonly offset?: unknown; readonly limit?: unknown }
+      | null
+      | undefined;
+    if (typeof readInput?.path !== "string") return undefined;
+    const status = await parallelOrder.waitForPrecedingWriters(event.toolCallId, ctx.signal);
+    if (status !== "ready" || ctx.signal?.aborted) return undefined;
+    const autoResizeImages =
+      (typeof pi.getSettings === "function" ? pi.getSettings()?.images?.autoResize : undefined) ??
+      true;
+    try {
+      const retried = await createReadToolDefinition(ctx.cwd, { autoResizeImages }).execute(
+        event.toolCallId,
+        {
+          path: readInput.path,
+          ...(typeof readInput.offset === "number" ? { offset: readInput.offset } : {}),
+          ...(typeof readInput.limit === "number" ? { limit: readInput.limit } : {}),
+        },
+        ctx.signal,
+        undefined,
+        ctx as unknown as ExtensionToolContext,
+      );
+      return {
+        content: retried.content,
+        details: retried.details,
+        ...(retried.structuredContent === undefined
+          ? {}
+          : { structuredContent: retried.structuredContent }),
+        isError: false,
+      };
+    } catch {
+      return undefined;
+    }
+  });
+
   const readOnlyMcpTools = new Set<string>();
   const isReadOnlyMcpTool = (name: string) => {
     const extensionPath = env(piMcpConfig.EXTENSION_PATH_ENV);
@@ -646,6 +814,13 @@ export default async function t3McpExtension(pi: ExtensionAPI) {
   const endpoint = env(piMcpConfig.URL_ENV);
   const token = env(piMcpConfig.TOKEN_ENV);
   if (endpoint === undefined || token === undefined) {
+    // Fork: record assistant tool calls even without the MCP bridge so built-in
+    // read retries still wait for earlier writers in the same turn.
+    pi.on("message_end", (event) => {
+      if (event.message.role === "assistant" && Array.isArray(event.message.content)) {
+        parallelOrder.recordAssistantToolCalls(event.message.content);
+      }
+    });
     pi.on("session_start", async (_event, ctx) => {
       ctx.ui.notify(
         "t3-code MCP unavailable: T3_MCP_URL or T3_MCP_BEARER_TOKEN is missing.",
@@ -704,7 +879,10 @@ export default async function t3McpExtension(pi: ExtensionAPI) {
           ...(supportsExposure
             ? { exposure, prepareLoadout: () => ({ hiddenDeclarations: [ALIAS_PREFIX + name] }) }
             : {}),
-          async execute(_toolCallId, params, signal): Promise<AgentToolResult<unknown>> {
+          // Fork: keep html_render sequential so a same-turn file write finishes
+          // before rendering and a trailing cleanup bash call runs after it.
+          ...(name === "html_render" ? { executionMode: "sequential" as const } : {}),
+          async execute(toolCallId, params, signal): Promise<AgentToolResult<unknown>> {
             // Another extension may switch the public tool off after reconciliation.
             if (
               isAlias &&
@@ -719,6 +897,15 @@ export default async function t3McpExtension(pi: ExtensionAPI) {
                 details: {},
                 isError: true,
               };
+            }
+            // Fork: wait for earlier file-writing tools in the same turn before
+            // previewing or rendering local HTML/images.
+            if (WRITER_GATED_MCP_TOOLS.has(name)) {
+              const status = await parallelOrder.waitForPrecedingWriters(toolCallId, signal);
+              if (status === "aborted") {
+                signal?.throwIfAborted();
+                throw new Error("Operation aborted");
+              }
             }
             const result = await client.callTool(
               name,
@@ -808,17 +995,21 @@ export default async function t3McpExtension(pi: ExtensionAPI) {
   // Pi runs a message's tool calls after message_end handlers replace it.
   pi.on("message_end", (event) => {
     const message = event.message;
-    if (!supportsExposure || message.role !== "assistant" || !Array.isArray(message.content))
-      return undefined;
-    const active = pi.getActiveTools();
+    if (message.role !== "assistant" || !Array.isArray(message.content)) return undefined;
+    let content = message.content;
     let renamed = false;
-    const content = message.content.map((part) => {
-      if (part.type !== "toolCall" || !part.name.startsWith(ALIAS_PREFIX)) return part;
-      const publicName = "mcp__t3-code__" + part.name.slice(ALIAS_PREFIX.length);
-      if (!active.includes(publicName)) return part;
-      renamed = true;
-      return { ...part, name: publicName };
-    });
+    if (supportsExposure) {
+      const active = pi.getActiveTools();
+      content = message.content.map((part) => {
+        if (part.type !== "toolCall" || !part.name.startsWith(ALIAS_PREFIX)) return part;
+        const publicName = "mcp__t3-code__" + part.name.slice(ALIAS_PREFIX.length);
+        if (!active.includes(publicName)) return part;
+        renamed = true;
+        return { ...part, name: publicName };
+      });
+    }
+    // Fork: capture exact source order of this turn's tool calls for writer gates.
+    parallelOrder.recordAssistantToolCalls(content);
     return renamed ? { message: { ...message, content } } : undefined;
   });
 
