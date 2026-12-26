@@ -1,11 +1,10 @@
 // Fork: verifies Personal Team iOS builds omit restricted capabilities and honor fork overrides.
+import * as NodeFS from "node:fs";
+import * as NodeOS from "node:os";
+import * as NodePath from "node:path";
 import { type ExportedConfig, type StaticPlugin, withPlugins } from "expo/config-plugins";
 import { afterEach, expect, it, vi } from "vite-plus/test";
 import { BRAND_ASSET_PATHS } from "../../scripts/lib/brand-assets.ts";
-
-vi.mock("../../scripts/lib/public-config.ts", () => ({
-  loadRepoEnv: () => ({ ...process.env }),
-}));
 
 afterEach(() => {
   vi.unstubAllEnvs();
@@ -13,14 +12,26 @@ afterEach(() => {
 
 it("applies Personal Team bundle id, team id, name, scheme, and strips restricted entitlements", async () => {
   vi.resetModules();
-  vi.stubEnv("APP_VARIANT", "production");
-  vi.stubEnv("T3CODE_IOS_PERSONAL_TEAM", "1");
-  vi.stubEnv("T3CODE_IOS_PERSONAL_TEAM_BUNDLE_ID", "com.kliebhan.t3code-fork");
-  vi.stubEnv("T3CODE_IOS_TEAM_ID", "Q8MH2BGE2S");
-  vi.stubEnv("T3CODE_MOBILE_APP_NAME", "T3 Code (Fork)");
-  vi.stubEnv("T3CODE_MOBILE_SCHEME", "t3code-fork");
-  vi.stubEnv("T3CODE_MOBILE_UPDATES_ENABLED", "0");
+  const buildEnv = {
+    APP_VARIANT: "production",
+    T3CODE_IOS_PERSONAL_TEAM: "1",
+    T3CODE_IOS_PERSONAL_TEAM_BUNDLE_ID: "com.kliebhan.t3code-fork",
+    T3CODE_IOS_TEAM_ID: "Q8MH2BGE2S",
+    T3CODE_MOBILE_APP_NAME: "T3 Code (Fork)",
+    T3CODE_MOBILE_SCHEME: "t3code-fork",
+    T3CODE_MOBILE_UPDATES_ENABLED: "0",
+  };
+  // Expo copies the loaded values into process.env. Track those writes for unstubAllEnvs.
+  for (const [key, value] of Object.entries(buildEnv)) vi.stubEnv(key, value);
+  vi.stubEnv("EXPO_NO_TYPESCRIPT_SETUP", "1");
 
+  // Exercise the real loader without picking up credentials from the developer's .env files.
+  using root = NodeFS.mkdtempDisposableSync(NodePath.join(NodeOS.tmpdir(), "t3-mobile-config-"));
+  const source = await import("../../scripts/lib/public-config.ts");
+  const { loadRepoEnv } = source;
+  using _env = vi
+    .spyOn(source, "loadRepoEnv")
+    .mockImplementationOnce(() => loadRepoEnv({ repoRoot: root.path, baseEnv: buildEnv }));
   const config = (await import("./app.config.ts")).default;
   expect(config.name).toBe("T3 Code (Fork)");
   expect(config.scheme).toBe("t3code-fork");
