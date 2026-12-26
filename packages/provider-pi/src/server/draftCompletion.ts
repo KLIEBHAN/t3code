@@ -178,7 +178,7 @@ export const makePiDraftCompleter = Effect.fn("makePiDraftCompleter")(function* 
     }).pipe(
       Effect.provideService(Scope.Scope, scope),
       Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
-      Effect.onExit((exit) => (Exit.isFailure(exit) ? Scope.close(scope, exit) : Effect.void)),
+      Effect.onError((cause) => Scope.close(scope, Exit.failCause(cause))),
     );
   });
 
