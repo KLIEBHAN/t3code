@@ -1,147 +1,15 @@
 // Fork: React tests for the mobile suggestion bar component.
-import { act, type ReactNode } from "react";
-import { createRoot } from "react-dom/client";
-import { beforeEach, describe, expect, it, vi } from "vite-plus/test";
+import { act } from "react";
+import { AccessibilityInfo } from "react-native";
+import { describe, expect, it, vi } from "vite-plus/test";
 
-const { announceForAccessibilityMock } = vi.hoisted(() => ({
-  announceForAccessibilityMock: vi.fn(),
-}));
-
-vi.mock("expo-haptics", () => ({
-  selectionAsync: vi.fn(),
-  impactAsync: vi.fn(),
-  ImpactFeedbackStyle: { Light: "light" },
-}));
-vi.mock("react-native", () => ({
-  AccessibilityInfo: { announceForAccessibility: announceForAccessibilityMock },
-  Platform: { OS: "ios" },
-  StyleSheet: { hairlineWidth: 1 },
-  useWindowDimensions: () => ({ width: 393, height: 852, scale: 3, fontScale: 1 }),
-  View: ({
-    children,
-    testID,
-    className,
-  }: {
-    children?: ReactNode;
-    testID?: string;
-    className?: string;
-  }) => (
-    <div data-testid={testID} className={className}>
-      {children}
-    </div>
-  ),
-  ScrollView: ({
-    children,
-    horizontal,
-    keyboardShouldPersistTaps,
-    style,
-  }: {
-    children?: ReactNode;
-    horizontal?: boolean;
-    keyboardShouldPersistTaps?: string;
-    style?: { readonly maxHeight?: number };
-  }) => (
-    <div
-      data-scrollview="true"
-      data-horizontal={horizontal ? "true" : "false"}
-      data-keyboard-persist={keyboardShouldPersistTaps}
-      data-max-height={style?.maxHeight === undefined ? undefined : String(style.maxHeight)}
-    >
-      {children}
-    </div>
-  ),
-  Pressable: ({
-    children,
-    onPress,
-    onLongPress,
-    accessibilityLabel,
-    accessibilityHint,
-    accessibilityState,
-    className,
-    disabled,
-    style,
-  }: {
-    children?: ReactNode;
-    onPress?: () => void;
-    onLongPress?: () => void;
-    accessibilityLabel?: string;
-    accessibilityHint?: string;
-    accessibilityState?: { readonly selected?: boolean; readonly expanded?: boolean };
-    className?: string;
-    disabled?: boolean;
-    style?: { readonly maxWidth?: number };
-  }) => (
-    <button
-      type="button"
-      aria-label={accessibilityLabel}
-      aria-expanded={accessibilityState?.expanded}
-      aria-pressed={accessibilityState?.selected}
-      className={className}
-      data-hint={accessibilityHint}
-      data-max-width={style?.maxWidth === undefined ? undefined : String(style.maxWidth)}
-      disabled={disabled}
-      onClick={onPress}
-      onContextMenu={(event) => {
-        event.preventDefault();
-        onLongPress?.();
-      }}
-    >
-      {children}
-    </button>
-  ),
-}));
-vi.mock("react-native-reanimated", () => ({
-  default: {
-    View: ({
-      children,
-      testID,
-      className,
-    }: {
-      children?: ReactNode;
-      testID?: string;
-      className?: string;
-    }) => (
-      <div data-testid={testID} className={className}>
-        {children}
-      </div>
-    ),
-  },
-  FadeIn: { duration: () => ({ reduceMotion: () => undefined }) },
-  FadeOut: { duration: () => ({ reduceMotion: () => undefined }) },
-  ReduceMotion: { System: "system" },
-}));
-vi.mock("../../components/ui/GlassSurface", () => ({
-  GlassSurface: ({ children }: { children?: ReactNode }) => <div data-glass="true">{children}</div>,
-}));
-vi.mock("../../components/ui/useAndroidControlSizing", () => ({
-  useAndroidControlSizing: () => ({ scale: 1 }),
-}));
-vi.mock("../../components/ui/AppSymbol", () => ({
-  SymbolView: ({ name }: { name: string | { readonly ios: string } }) => (
-    <span data-symbol={typeof name === "string" ? name : name.ios} />
-  ),
-}));
-vi.mock("uniwind", () => ({
-  withUniwind: <T,>(component: T) => component,
-}));
-vi.mock("@tabler/icons-react-native/IconCornerDownRight", () => ({
-  default: () => <span data-symbol="android.corner-down-right" />,
-}));
-vi.mock("../../components/ui/AppText", () => ({
-  AppText: ({ children }: { children?: ReactNode }) => <span>{children}</span>,
-}));
-
+import { nativeRoot } from "../../../test/renderNative.fork";
 import { ComposerSuggestionBar } from "./ComposerSuggestionBar";
 
 describe("ComposerSuggestionBar", () => {
-  beforeEach(() => {
-    (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
-    announceForAccessibilityMock.mockReset();
-  });
-
   it("renders nothing when no suggestion is offered and nothing is loading", async () => {
-    const container = document.createElement("div");
-    const root = createRoot(container);
+    using root = nativeRoot();
+    const { container } = root;
     await act(async () =>
       root.render(
         <ComposerSuggestionBar
@@ -160,7 +28,6 @@ describe("ComposerSuggestionBar", () => {
       ),
     );
     expect(container.innerHTML).toBe("");
-    act(() => root.unmount());
   });
 
   it("wires accept, next word, cycle, refresh, and dismiss actions", async () => {
@@ -170,8 +37,8 @@ describe("ComposerSuggestionBar", () => {
     const onRefresh = vi.fn();
     const onDismiss = vi.fn();
 
-    const container = document.createElement("div");
-    const root = createRoot(container);
+    using root = nativeRoot();
+    const { container } = root;
     await act(async () =>
       root.render(
         <ComposerSuggestionBar
@@ -217,12 +84,11 @@ describe("ComposerSuggestionBar", () => {
     expect(onCycle).toHaveBeenCalledOnce();
     expect(onRefresh).toHaveBeenCalledOnce();
     expect(onDismiss).toHaveBeenCalledOnce();
-    act(() => root.unmount());
   });
 
   it("shows loading copy while fresh suggestions load", async () => {
-    const container = document.createElement("div");
-    const root = createRoot(container);
+    using root = nativeRoot();
+    const { container } = root;
     await act(async () =>
       root.render(
         <ComposerSuggestionBar
@@ -243,15 +109,15 @@ describe("ComposerSuggestionBar", () => {
     expect(container.textContent).toContain("Loading suggestions…");
     expect(container.querySelector('[data-symbol="plus.bubble"]')).not.toBeNull();
     expect(container.querySelector('button[aria-label="Accept next word"]')).toBeNull();
-    act(() => root.unmount());
   });
 
   it("announces transient manual feedback on iOS and routes retry tap to onRefresh", async () => {
+    using announce = vi.spyOn(AccessibilityInfo, "announceForAccessibility");
     const onCycle = vi.fn();
     const onRefresh = vi.fn();
     const onDismiss = vi.fn();
-    const container = document.createElement("div");
-    const root = createRoot(container);
+    using root = nativeRoot();
+    const { container } = root;
 
     await act(async () =>
       root.render(
@@ -272,7 +138,7 @@ describe("ComposerSuggestionBar", () => {
       ),
     );
 
-    expect(announceForAccessibilityMock).toHaveBeenCalledWith("Couldn't load suggestions");
+    expect(announce).toHaveBeenCalledWith("Couldn't load suggestions");
     const retry = container.querySelector(
       'button[aria-label="Retry suggestions"]',
     ) as HTMLButtonElement | null;
@@ -289,7 +155,6 @@ describe("ComposerSuggestionBar", () => {
     expect(onRefresh).toHaveBeenCalledOnce();
     expect(onCycle).not.toHaveBeenCalled();
     expect(onDismiss).toHaveBeenCalledOnce();
-    act(() => root.unmount());
   });
 
   it("renders borderless quick-reply rows, expands preview inline in place, and wires Edit/Send/LongPress/Refresh/Dismiss", async () => {
@@ -313,8 +178,8 @@ describe("ComposerSuggestionBar", () => {
       },
     ];
 
-    const container = document.createElement("div");
-    const root = createRoot(container);
+    using root = nativeRoot();
+    const { container } = root;
     await act(async () =>
       root.render(
         <ComposerSuggestionBar
@@ -464,12 +329,11 @@ describe("ComposerSuggestionBar", () => {
     });
     expect(onRefresh).toHaveBeenCalledOnce();
     expect(onDismiss).toHaveBeenCalledOnce();
-    act(() => root.unmount());
   });
 
   it("shows quick-reply loading copy, disables refresh while loading, and hands off to inline mode when typing", async () => {
-    const container = document.createElement("div");
-    const root = createRoot(container);
+    using root = nativeRoot();
+    const { container } = root;
     await act(async () =>
       root.render(
         <ComposerSuggestionBar
@@ -520,6 +384,5 @@ describe("ComposerSuggestionBar", () => {
     );
     expect(container.querySelector('[data-testid="quick-reply-list"]')).toBeNull();
     expect(container.textContent).toContain("the tests");
-    act(() => root.unmount());
   });
 });

@@ -1,6 +1,6 @@
 import * as NodeModule from "node:module";
 import * as NodeURL from "node:url";
-import { defineConfig, normalizePath } from "vite-plus";
+import { defineConfig, normalizePath, type Plugin } from "vite-plus";
 import "vite-plus/test/config";
 
 import { testWorkerLimit } from "../../packages/shared/src/testing/workerLimit.ts";
@@ -54,8 +54,6 @@ const reactTests = [
   "src/features/terminal/useTerminalExitNavigation.test.tsx",
   "src/features/threads/use-composer-command-menu.select.test.tsx",
   "src/features/threads/useComposerSuggestions.test.tsx",
-  "src/features/threads/ComposerSuggestionBar.test.tsx",
-  "src/features/settings/PromptSuggestionsBetaSection.test.tsx",
   "src/features/threads/ThreadScreenHost.test.tsx",
   "src/features/threads/useThreadList.test.tsx",
   "src/features/home/home-route-visibility.test.tsx",
@@ -65,7 +63,42 @@ const reactTests = [
   "src/widgets/SubscriptionUsageCoordinator.test.tsx",
 ];
 
+const nativeDomTests = [
+  "src/features/threads/ComposerSuggestionBar.test.tsx",
+  "src/features/settings/PromptSuggestionsBetaSection.test.tsx",
+];
+const nativeDom = NodeURL.fileURLToPath(new URL("./test/nativeDom.fork.tsx", import.meta.url));
+
 const sourceRoot = `${normalizePath(NodeURL.fileURLToPath(new URL("./src", import.meta.url)))}/`;
+const nativeDomHost: Plugin = {
+  name: "mobile-native-dom",
+  enforce: "pre",
+  resolveId(id, importer) {
+    if (
+      id === "uniwind" ||
+      id === "@react-navigation/native" ||
+      /^react-native(?:-(?:screens|svg|gesture-handler|reanimated))?$/.test(id) ||
+      /^expo(?:-(?:blur|device|glass-effect|symbols|haptics|secure-store))?$/.test(id)
+    ) {
+      return nativeDom;
+    }
+    if (!importer?.startsWith(sourceRoot) || !id.endsWith("/runtime")) return;
+    const path = normalizePath(NodeURL.fileURLToPath(new URL(id, NodeURL.pathToFileURL(importer))));
+    if (path === `${sourceRoot}connection/runtime` || path === `${sourceRoot}lib/runtime`) {
+      return nativeDom;
+    }
+  },
+};
+const reactProjects = [
+  { name: "react", include: reactTests },
+  {
+    name: "react-dom",
+    include: nativeDomTests,
+    // Let Vite resolve Tabler's react-native-svg import against the DOM host too.
+    server: { deps: { inline: ["@tabler/icons-react-native"] } },
+  },
+];
+
 const require = NodeModule.createRequire(import.meta.url);
 const babel: {
   transformAsync: (
@@ -80,7 +113,7 @@ export default defineConfig({
   run: {
     tasks: {
       test: {
-        command: "vp test run --project unit --project react",
+        command: "vp test run --project unit --project react --project react-dom",
         cache: {
           // Vitest reads and rewrites these caches while running otherwise unchanged tests.
           input: [{ auto: true }, "!**/node_modules/.vite/**", "!**/node_modules/.vitest-cache/**"],
@@ -105,7 +138,7 @@ export default defineConfig({
         test: {
           name: "unit",
           include: ["**/*.test.{ts,tsx,mjs}"],
-          exclude: ["**/node_modules/**", ...reactTests],
+          exclude: ["**/node_modules/**", ...reactTests, ...nativeDomTests],
           setupFiles: [
             "./src/i18n/testing.ts",
             "../../packages/shared/src/testing/longTempDir.ts",
@@ -114,13 +147,14 @@ export default defineConfig({
           ],
         },
       },
-      {
+      ...reactProjects.map((project) => ({
         extends: true,
         plugins: [
+          project.name === "react-dom" && nativeDomHost,
           {
             name: `mobile-release-react-compiler-${testPlatform}`,
-            enforce: "pre",
-            async transform(code, id) {
+            enforce: "pre" as const,
+            async transform(code: string, id: string) {
               if (
                 !normalizePath(id).startsWith(sourceRoot) ||
                 !/\.tsx?$/.test(id) ||
@@ -155,9 +189,7 @@ export default defineConfig({
           },
         ],
         test: {
-          name: "react",
-          include: reactTests,
-          // Native components mock React Native and render through react-dom in these tests.
+          ...project,
           environment: "jsdom",
           setupFiles: [
             "./src/i18n/testing.ts",
@@ -165,7 +197,7 @@ export default defineConfig({
             "../../packages/shared/src/testing/gitEnv.ts",
           ],
         },
-      },
+      })),
     ],
   },
 });

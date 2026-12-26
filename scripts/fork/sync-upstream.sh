@@ -79,7 +79,7 @@ verify_commands=(
   'vp test run scripts/fork/update-ios.test.ts'
   '(cd apps/mobile && vp test run --project unit app.config.test.ts app.config.fork.test.ts src/features/threads/composerSuggestions.test.ts src/features/keyboard/commandPaletteItems.test.ts src/features/keyboard/commandPaletteItems.fork.test.ts src/features/threads/threadList.test.ts src/features/threads/threadListV2.fork.test.ts)'
   '(cd apps/mobile && vp test run --project unit src/reactCompilerCoverage.test.ts -t "composerSuggestions|useComposerSuggestions|ComposerSuggestionBar|PromptSuggestionsBetaSection|ThreadComposer|useForkThreadComposerSuggestions|ThreadDetailScreen|ThreadSettingsSections|HomeRouteScreen|HomeScreen|ThreadNavigationSidebar|WorkspaceListHeader|threadListV2|useThreadListV2|CommandPalette|QuestionAnswerSuggestions|QuestionAttachments|PendingUserInputCard|FinishedThreadsSheet|useFinishedThreadsAction|useThreadSuggestions|WorkspaceToolbar")'
-  '(cd apps/mobile && vp test run --project react src/features/threads/useComposerSuggestions.test.tsx src/features/threads/ComposerSuggestionBar.test.tsx src/features/settings/PromptSuggestionsBetaSection.test.tsx)'
+  '(cd apps/mobile && vp test run --project react --project react-dom src/features/threads/useComposerSuggestions.test.tsx src/features/threads/ComposerSuggestionBar.test.tsx src/features/settings/PromptSuggestionsBetaSection.test.tsx)'
   # Upstream dropped its per-package typecheck tasks (its type check runs in the
   # lint pass now), so this runs their command in the packages the fork patches.
   'vp exec --fail-if-no-match --parallel --filter @t3tools/provider-pi --filter @t3tools/desktop --filter @t3tools/web --filter @t3tools/mobile --filter t3 -- effect-tsgo tsrs --noEmit'

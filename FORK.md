@@ -28,6 +28,12 @@ The fork differs from upstream only in the paths listed in `scripts/fork/owned-p
 
 The suggestion text comes from the Pi extension [`@kliebhan/pi-prompt-autocomplete`](https://github.com/KLIEBHAN/pi-extensions/tree/main/extensions/prompt-autocomplete) with `--prompt-autocomplete-next-prompt`. After each settled turn it requests one predicted prompt and sends it with `set_editor_text`.
 
+### Testing suggestions
+
+The web completion tests use the in-memory connection in `apps/web/test/fakeEnvironment.ts` with controlled replies from `draftCompletion.fork.ts`. The real hooks decide which replies to keep. The command palette tests preload thread shells in a fresh registry and select the active thread through the router.
+
+In `apps/mobile`, run the suggestion bar and Labs settings tests with `vp test run --project react-dom`. This project uses the same release compiler as `react`. Its DOM host in `test/nativeDom.fork.tsx` supplies native controls and keeps the device runtime offline. `test/renderNative.fork.tsx` mounts the app components with their own atom registry. The other mobile React tests stay in `react`.
+
 ## Change the fork
 
 - **Pull requests** go to `KLIEBHAN/t3code` with the base `pi-prompt-suggestions`, never to upstream. Open them with `gh pr create --repo KLIEBHAN/t3code`: the T3 tool `pull_request_create` fails here with "base invalid". Codex reviews one when it opens; comment `@codex review` after a later push.
