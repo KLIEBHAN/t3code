@@ -1,3 +1,8 @@
+// Fork: the sync type checks this package by itself, and upstream's shared/wrappedReport.ts uses
+// Map.groupBy, which the `lib` in upstream's apps/web/tsconfig.json lacks. Types only; drop this
+// once that `lib` includes ES2024 collections.
+/// <reference lib="es2024.collection" />
+
 import { arrayElementsEqual } from "@t3tools/client-runtime/state/entities";
 import { finishedUnreadThreads, threadsNeedingYou } from "@t3tools/client-runtime/state/needs-you";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
