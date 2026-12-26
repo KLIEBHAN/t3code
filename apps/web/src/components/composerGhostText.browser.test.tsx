@@ -10,16 +10,6 @@ import {
   type ComposerPromptEditorHandle,
 } from "./ComposerPromptEditorTiptap";
 
-vi.mock(import("../state/server"), async (original) => {
-  const { Atom } = await import("effect/reactivity");
-  const { compileResolvedKeybindingsConfig, DEFAULT_KEYBINDINGS } =
-    await import("@t3tools/shared/keybindings");
-  return {
-    ...(await original()),
-    primaryServerKeybindingsAtom: Atom.make(compileResolvedKeybindingsConfig(DEFAULT_KEYBINDINGS)),
-  };
-});
-
 const suggestion = "Run the tests again";
 
 function Composer({

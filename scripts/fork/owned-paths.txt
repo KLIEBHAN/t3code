@@ -34,6 +34,7 @@ packages/client-runtime/src/state/server.ts
 apps/web/src/components/chat/useDraftCompletion.browser.test.tsx
 apps/web/src/components/chat/useSuggestionAlternatives.ts
 apps/web/src/components/chat/useSuggestionAlternatives.browser.test.tsx
+apps/web/test/draftCompletion.fork.ts
 apps/web/src/components/chat/quickReplySuggestions.ts
 apps/web/src/components/chat/quickReplySuggestions.test.ts
 apps/web/src/components/chat/useQuickReplySuggestions.ts
@@ -70,6 +71,8 @@ apps/mobile/app.config.ts
 apps/mobile/app.config.fork.ts
 apps/mobile/app.config.fork.test.ts
 apps/mobile/vite.config.ts
+apps/mobile/test/nativeDom.fork.tsx
+apps/mobile/test/renderNative.fork.tsx
 apps/mobile/src/features/threads/composerSuggestions.ts
 apps/mobile/src/features/threads/composerSuggestions.test.ts
 apps/mobile/src/features/threads/useComposerSuggestions.ts
