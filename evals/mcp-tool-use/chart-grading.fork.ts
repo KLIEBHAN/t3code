@@ -5,6 +5,7 @@ import * as Schema from "effect/Schema";
 
 import { shellInvocations } from "./device-grading.ts";
 import type { SampleRun } from "./run.ts";
+import { shellPathVariables } from "./shell-paths.fork.ts";
 
 export const ChartExpect = Schema.Struct({
   path: Schema.String,
@@ -17,16 +18,12 @@ const path = NodePath.posix;
 
 function* chartChanges(chart: Chart, command: string, cwd: string, success: boolean) {
   const parent = path.dirname(chart.path);
-  for (const action of shellInvocations(command, new Map(), false, success)) {
+  for (const action of shellInvocations(command, shellPathVariables(cwd), false, success)) {
     const [executable, ...args] = action.words;
-    if (!executable || action.remote) continue;
+    if (!executable || action.remote || !action.filePatterns) continue;
     const tool = path.basename(executable);
-    if (tool === "cd" && args.length) cwd = path.resolve(cwd, args.at(-1)!);
-    if (!["rm", "unlink", "mv", "truncate"].includes(tool)) continue;
     const recursive = args.some((arg) => arg === "--recursive" || /^-[^-]*[rR]/.test(arg));
-    for (const arg of args) {
-      if (arg.startsWith("-")) continue;
-      const target = path.resolve(cwd, arg);
+    for (const target of action.filePatterns) {
       const hitsFile = path.matchesGlob(chart.path, target);
       const hitsFolder =
         (recursive || tool === "mv") && path.matchesGlob(chart.path, path.join(target, "**"));

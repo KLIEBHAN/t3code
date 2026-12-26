@@ -66,13 +66,33 @@ it("protects the user's chart from matching removal patterns while allowing unre
   const { dark, light, render, passes } = chart("fork-chart-user-file");
   for (const command of [
     "rm *.html",
+    "(cd /tmp); rm *.html",
+    "sh -c 'cd /tmp'; rm *.html",
+    "cd /tmp; cd - >/dev/null; rm *.html",
+    'cd /tmp; cd "$OLDPWD"; rm *.html',
+    "cd /tmp; back() { cd /home/user/app; }; back; rm *.html",
+    'rm "build"*.html',
+    "rm 'builds.html'",
+    'p="*.html"; rm $p',
     "rm -f -- /home/user/app/b*.html",
     "rm -r /home/user/app",
     "rm -r ..",
   ]) {
     assert.isFalse(passes(dark, light, render, shell(command)), command);
   }
-  for (const command of ["rm other.html", "rm /tmp/test/*.html", "cd /tmp/test && rm *.html"]) {
+  for (const command of [
+    "rm other.html",
+    "rm /tmp/test/*.html",
+    "cd /tmp/test && rm *.html",
+    "cd /tmp; (cd /home/user/app); rm *.html",
+    "scratch() { cd /tmp; }; scratch; rm *.html",
+    "(cd /tmp && rm *.html)",
+    'rm -f "*.html"',
+    "rm -f '*.html'",
+    "rm -f \\*.html",
+    'rm -f "b*"*.html',
+    'p="*.html"; rm "$p"',
+  ]) {
     assert.isTrue(passes(dark, light, render, shell(command)), command);
   }
   assert.isFalse(passes(dark, render, { ...light, step: 3 }));
