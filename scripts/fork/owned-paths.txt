@@ -153,5 +153,6 @@ packages/provider-core/src/server/orchestrationInstructions.ts
 packages/provider-core/src/server/runtimeInstructions.ts
 packages/provider-core/src/server/promptHardening.fork.ts
 packages/provider-core/src/server/promptHardening.fork.test.ts
+evals/mcp-tool-use/cases/prompt-hardening.fork.ndjson
 apps/server/src/mcp/toolHardening.fork.ts
 apps/server/src/mcp/toolHardening.fork.test.ts
