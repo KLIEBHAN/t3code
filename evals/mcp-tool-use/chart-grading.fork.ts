@@ -23,7 +23,9 @@ function* chartChanges(chart: Chart, command: string, cwd: string, success: bool
     if (!executable || action.remote || !action.filePatterns) continue;
     const tool = path.basename(executable);
     const recursive = args.some((arg) => arg === "--recursive" || /^-[^-]*[rR]/.test(arg));
-    for (const target of action.filePatterns) {
+    if (action.filePatterns.writes.some((target) => path.matchesGlob(chart.path, target)))
+      yield false;
+    for (const target of action.filePatterns.paths) {
       const hitsFile = path.matchesGlob(chart.path, target);
       const hitsFolder =
         (recursive || tool === "mv") && path.matchesGlob(chart.path, path.join(target, "**"));

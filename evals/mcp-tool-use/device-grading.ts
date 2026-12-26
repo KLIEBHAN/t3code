@@ -265,7 +265,7 @@ const INPUT_EVIDENCE =
 
 export type ShellInvocation = {
   readonly words: ReadonlyArray<string>;
-  readonly filePatterns?: ReadonlyArray<string>;
+  readonly filePatterns?: ReturnType<typeof shellPathOperands>;
   readonly remote: boolean;
   readonly raw: boolean;
   readonly managed: boolean;

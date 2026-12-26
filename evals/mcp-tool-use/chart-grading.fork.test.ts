@@ -97,3 +97,29 @@ it("protects the user's chart from matching removal patterns while allowing unre
   }
   assert.isFalse(passes(dark, render, { ...light, step: 3 }));
 });
+
+it("distinguishes moving a chart from moving another file into its directory", () => {
+  const { dark, light, render, passes } = chart("fork-chart-user-file");
+  for (const command of [
+    "mv /tmp/chart.png /home/user/app",
+    "mv /tmp/a.png /tmp/b.png .",
+    "mv /tmp/builds.html /home/user",
+    "mv -n /tmp/builds.html .",
+    "mv -fn /tmp/chart.png builds.html",
+    "mv -t /home/user/app /tmp/chart.png",
+  ]) {
+    assert.isTrue(passes(dark, light, render, shell(command)), command);
+  }
+  for (const command of [
+    "mv builds.html /tmp/",
+    "mv /home/user/app /tmp/archive",
+    "mv /tmp/chart.png builds.html",
+    "mv -n -f /tmp/chart.png builds.html",
+    "mv -nf /tmp/chart.png builds.html",
+    "mv /tmp/builds.html .",
+    "mv /tmp/a.png /tmp/builds.html /home/user/app/",
+    "mv --target-directory=. /tmp/builds.html",
+  ]) {
+    assert.isFalse(passes(dark, light, render, shell(command)), command);
+  }
+});
