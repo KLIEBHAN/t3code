@@ -21,7 +21,7 @@ export const FORK_TOOL_HARDENING: Readonly<Record<string, ToolHardeningSpec>> = 
   },
   delegate_task: {
     descriptionSuffix:
-      "For a local task in this thread's project, omit `target.projectId` and linked-host targets.",
+      "For a local task in this thread's project, omit `target.projectId` and linked-host targets. For another local project on this machine, use `t3_project_list` and `t3_thread_launch` with `projectId`.",
     properties: [
       {
         path: ["target", "environmentId"],
@@ -31,7 +31,7 @@ export const FORK_TOOL_HARDENING: Readonly<Record<string, ToolHardeningSpec>> = 
       {
         path: ["target", "projectId"],
         suffix:
-          "Remote tasks only; omit for a local task in this thread's project (passing it locally fails).",
+          "Remote tasks only (with `target.environmentId`); omit for this thread's project, and use `t3_thread_launch` for another local project.",
       },
       {
         path: ["target", "options"],

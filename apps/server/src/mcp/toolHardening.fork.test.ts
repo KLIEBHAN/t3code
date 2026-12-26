@@ -83,11 +83,14 @@ it("hardens every configured upstream tool and round-trips byte-identically when
   }
 
   const delegate = applyForkToolHardening(makeMcpTool(OrchestratorToolkit.tools.delegate_task));
+  expect(delegate.description).toContain(
+    "use `t3_project_list` and `t3_thread_launch` with `projectId`",
+  );
   expect(propertyDescription(delegate.inputSchema, ["target", "environmentId"])).toContain(
     "omit for local tasks",
   );
   expect(propertyDescription(delegate.inputSchema, ["target", "projectId"])).toContain(
-    "passing it locally fails",
+    "use `t3_thread_launch` for another local project",
   );
   expect(propertyDescription(delegate.inputSchema, ["target", "options"])).toContain(
     "Prefer a JSON object",

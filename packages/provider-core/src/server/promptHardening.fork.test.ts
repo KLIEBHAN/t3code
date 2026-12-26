@@ -7,6 +7,8 @@ import {
   t3CodeOrchestrationSections,
 } from "./orchestrationInstructions.ts";
 import {
+  FORK_CROSS_PROJECT_THREAD_ANCHOR,
+  FORK_CROSS_PROJECT_THREAD_SENTENCE,
   FORK_DEVICE_TOOL_HARDENING_SENTENCE,
   FORK_ORCHESTRATION_HARDENING_LINE,
   FORK_PULL_REQUEST_LINKING_HARDENING_LINE,
@@ -24,6 +26,10 @@ describe("fork prompt hardening", () => {
   it("appends orchestration, visuals, device, and PR linking guardrails cleanly", () => {
     const sections = t3CodeOrchestrationSections(true, { themeRouting: true, widgetRouting: true });
     assert.include(sections[0]!, FORK_ORCHESTRATION_HARDENING_LINE);
+    assert.include(
+      sections[1]!,
+      `${FORK_CROSS_PROJECT_THREAD_ANCHOR}${FORK_CROSS_PROJECT_THREAD_SENTENCE}`,
+    );
     assert.include(sections.at(-1)!, FORK_VISUALS_HARDENING_LINE);
     assert.include(T3_CODE_DEVICE_TOOL_INSTRUCTIONS, FORK_DEVICE_TOOL_HARDENING_SENTENCE);
     assert.include(
@@ -53,6 +59,7 @@ describe("fork prompt hardening", () => {
     ].join("\n\n");
     const stripped = stripForkPromptHardening(combined);
     assert.notInclude(stripped, FORK_ORCHESTRATION_HARDENING_LINE);
+    assert.notInclude(stripped, FORK_CROSS_PROJECT_THREAD_SENTENCE);
     assert.notInclude(stripped, FORK_VISUALS_HARDENING_LINE);
     assert.notInclude(stripped, FORK_DEVICE_TOOL_HARDENING_SENTENCE);
     assert.notInclude(stripped, FORK_PULL_REQUEST_LINKING_HARDENING_LINE);

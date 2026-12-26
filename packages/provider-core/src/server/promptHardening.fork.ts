@@ -7,6 +7,12 @@
 export const FORK_ORCHESTRATION_HARDENING_LINE =
   '- Local `delegate_task` in this thread\'s project: omit `target.projectId` and `target.environmentId` (passing `target.projectId` locally fails). Pass `target.options` as a JSON object (e.g. `{"thinking":"high"}`), not a string array. Across all T3 tools, omit unused optional parameters instead of passing `""` or `"local"`.';
 
+export const FORK_CROSS_PROJECT_THREAD_ANCHOR =
+  '"Subagent", "delegate", and "parallel" never mean one.';
+
+export const FORK_CROSS_PROJECT_THREAD_SENTENCE =
+  " Exception: delegating or running parallel work in another local project on this machine uses `t3_project_list` and `t3_thread_launch` with `projectId` (local `delegate_task` only targets this thread's project).";
+
 export const FORK_VISUALS_HARDENING_LINE =
   '- For `html_preview` and `html_render`, pass either `path` or `html` (never both, never `""`), check both `appearance: "dark"` and `"light"` at 728 px, and supply `html_render` with a descriptive `title` and `height` equal to the exact preview `contentHeight`. Keep temporary sources through preview and any retries. Once rendering succeeds, delete the temporary files you created before replying. Preserve user files.';
 
@@ -24,6 +30,15 @@ export function withForkOrchestrationHardening(
   return sections.map((section) => {
     if (section.startsWith("## T3 Code orchestration")) {
       return `${section}\n${FORK_ORCHESTRATION_HARDENING_LINE}`;
+    }
+    if (
+      section.includes(FORK_CROSS_PROJECT_THREAD_ANCHOR) &&
+      !section.includes(FORK_CROSS_PROJECT_THREAD_SENTENCE)
+    ) {
+      return section.replace(
+        FORK_CROSS_PROJECT_THREAD_ANCHOR,
+        `${FORK_CROSS_PROJECT_THREAD_ANCHOR}${FORK_CROSS_PROJECT_THREAD_SENTENCE}`,
+      );
     }
     if (section.startsWith("### Visuals and preview")) {
       return `${section}\n${FORK_VISUALS_HARDENING_LINE}`;
@@ -47,6 +62,7 @@ export function withForkPullRequestLinkingHardening(instructions: string): strin
 export function stripForkPromptHardening(text: string): string {
   return text
     .replaceAll(`\n${FORK_ORCHESTRATION_HARDENING_LINE}`, "")
+    .replaceAll(FORK_CROSS_PROJECT_THREAD_SENTENCE, "")
     .replaceAll(`\n${FORK_VISUALS_HARDENING_LINE}`, "")
     .replaceAll(FORK_DEVICE_TOOL_HARDENING_SENTENCE, "")
     .replaceAll(`\n${FORK_PULL_REQUEST_LINKING_HARDENING_LINE}`, "");
