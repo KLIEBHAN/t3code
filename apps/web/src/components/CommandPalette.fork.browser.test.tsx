@@ -1,60 +1,62 @@
+import { RegistryContext } from "@effect/atom-react";
+import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { claimThreadOpen } from "@t3tools/client-runtime/state/thread-search";
 import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import {
+  createMemoryHistory,
+  createRootRoute,
+  createRoute,
+  createRouter,
+  RouterProvider,
+} from "@tanstack/react-router";
+import * as Atom from "effect/reactivity/Atom";
+import * as AtomRegistry from "effect/reactivity/AtomRegistry";
 import { describe, expect, it, vi } from "vite-plus/test";
 import { page } from "vite-plus/test/browser";
 
 import { act, render } from "../../test/render";
 import { openCommandPalette } from "../commandPaletteBus";
 import { useCommandPaletteStore } from "../commandPaletteStore";
-import { LAST_USED_PROJECT_STORAGE_KEY } from "../hooks/useHandleNewThread";
-import { removeLocalStorageItem } from "../hooks/useLocalStorage";
+import { environmentThreadShells } from "../state/threads";
 import { makeThreadFixture } from "../test-fixtures";
-import type { Project, Thread } from "../types";
+import type { Thread } from "../types";
 import { CommandPalette } from "./CommandPalette";
 
-const entities = vi.hoisted(() => ({
-  projects: [] as ReadonlyArray<Project>,
-  threads: [] as ReadonlyArray<Thread>,
-  activeThread: undefined as Thread | undefined,
-  handleNewThread: vi.fn(async () => undefined),
-}));
-vi.mock("../state/server", async (original) => {
-  const actual = await original<typeof import("../state/server")>();
-  const { Atom } = await import("effect/reactivity");
-  const { compileResolvedKeybindingsConfig } = await import("@t3tools/shared/keybindings");
-  const { THREAD_JUMP_KEYBINDING_COMMANDS } = await import("@t3tools/contracts/keybindings");
-  const jumpBindings = compileResolvedKeybindingsConfig(
-    THREAD_JUMP_KEYBINDING_COMMANDS.map((command, index) => ({
-      key: `mod+${index + 1}`,
-      command,
-    })),
-  );
-  return { ...actual, primaryServerKeybindingsAtom: Atom.make(jumpBindings) };
-});
-vi.mock("../hooks/useHandleNewThread", async (original) => {
-  const actual = await original<typeof import("../hooks/useHandleNewThread")>();
-  return {
-    ...actual,
-    useHandleNewThread: () => ({
-      ...actual.useHandleNewThread(),
-      activeThread: entities.activeThread,
-      handleNewThread: entities.handleNewThread,
-    }),
-  };
-});
-vi.mock("../state/entities", async (original) => ({
-  ...(await original<typeof import("../state/entities")>()),
-  useProjects: () => entities.projects,
-  usePaletteThreadShells: () => entities.threads,
-}));
-
-function setup(state: Partial<typeof entities> = {}) {
-  removeLocalStorageItem(LAST_USED_PROJECT_STORAGE_KEY);
+async function renderPalette(threads: ReadonlyArray<Thread>, active?: Thread) {
   useCommandPaletteStore.setState(useCommandPaletteStore.getInitialState(), true);
-  entities.projects = state.projects ?? [];
-  entities.threads = state.threads ?? [];
-  entities.activeThread = state.activeThread;
-  entities.handleNewThread.mockClear();
+  const root = createRootRoute({ component: () => <CommandPalette>{null}</CommandPalette> });
+  const thread = createRoute({ getParentRoute: () => root, path: "/$environmentId/$threadId" });
+  const router = createRouter({
+    routeTree: root.addChildren([thread]),
+    history: createMemoryHistory({
+      initialEntries: [active ? `/${active.environmentId}/${active.id}` : "/"],
+    }),
+    disableGlobalCatchBoundary: true,
+  });
+  await router.load();
+  const initialValues = [
+    Atom.initialValue(environmentThreadShells.visibleThreadShellsAtom, threads),
+    ...threads.map((item) =>
+      Atom.initialValue(
+        environmentThreadShells.quietThreadShellAtom(scopeThreadRef(item.environmentId, item.id)),
+        item,
+      ),
+    ),
+  ];
+  const registry = AtomRegistry.make({ initialValues });
+  await using stack = new AsyncDisposableStack();
+  stack.defer(() => registry.dispose());
+  // The palette subscribes only when it opens. Keep these fixtures alive until then.
+  for (const [atom] of initialValues) registry.mount<unknown>(atom);
+  stack.use(
+    await render(
+      <RegistryContext value={registry}>
+        <RouterProvider router={router} />
+      </RegistryContext>,
+      { router: false },
+    ),
+  );
+  return stack.move();
 }
 
 describe("CommandPalette recent threads (fork)", () => {
@@ -78,8 +80,7 @@ describe("CommandPalette recent threads (fork)", () => {
       title: "Current thread",
       opens: { openedAt: Date.parse("2026-03-01T12:00:00.000Z"), score: 1, picks: [] },
     });
-    setup({ threads: [older, newer, current], activeThread: current });
-    await using _screen = await render(<CommandPalette>{null}</CommandPalette>);
+    await using _screen = await renderPalette([older, newer, current], current);
 
     openCommandPalette({});
     await expect.element(page.getByRole("option").nth(0)).toMatchTextContent("Newer opened thread");
@@ -106,8 +107,7 @@ describe("CommandPalette recent threads (fork)", () => {
       latestUserMessageAt: "2026-03-01T00:00:00.000Z",
       opens: { openedAt: Date.parse("2026-03-03T00:00:00.000Z"), score: 1, picks: [] },
     });
-    setup({ threads: [olderThread, newerThread] });
-    await using _screen = await render(<CommandPalette>{null}</CommandPalette>);
+    await using _screen = await renderPalette([olderThread, newerThread]);
 
     openCommandPalette({});
     await expect.element(page.getByRole("option", { name: /Newer open/ })).toBeVisible();
