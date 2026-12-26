@@ -1,4 +1,5 @@
 import * as Schema from "effect/Schema";
+import { inheritShellDirectory, shellPathOperands } from "./shell-paths.fork.ts";
 
 export const DeviceExpect = Schema.Struct({
   briefs: Schema.optional(Schema.Number),
@@ -264,6 +265,7 @@ const INPUT_EVIDENCE =
 
 export type ShellInvocation = {
   readonly words: ReadonlyArray<string>;
+  readonly filePatterns?: ReturnType<typeof shellPathOperands>;
   readonly remote: boolean;
   readonly raw: boolean;
   readonly managed: boolean;
@@ -283,7 +285,7 @@ const tokens = (source: string) =>
     .match(
       /`(?:\\.|[^`])*`|[<>]\((?:[^()]|\([^()]*\))*\)|\$\((?:[^()'"\\]|\\.|'[^']*'|"(?:\\.|[^"\\])*"|\([^()]*\))*\)|\d+(?:>>?|<)(?:&\d+)?|(?:"(?:\\.|[^"\\])*"|'[^']*'|\\.|\$\{\w+\}|[^\s;&|(){}<>"'\\])+|&&|\|\||[;\n&|(){}]|\d*(?:>>?|<)(?:&\d+)?/g,
     ) ?? [];
-const unquote = (word: string, variables: Map<string, string>) =>
+const unquote = (word: string, variables: Map<string, string>, quote = (part: string) => part) =>
   word.replace(
     /'([^']*)'|"((?:\\.|[^"\\])*)"|\\(.)|([^'"\\]+)/g,
     (
@@ -293,13 +295,14 @@ const unquote = (word: string, variables: Map<string, string>) =>
       escaped: string | undefined,
       plain: string | undefined,
     ) => {
-      if (single !== undefined) return single;
-      if (escaped !== undefined) return escaped;
-      return (double ?? plain ?? "").replace(
+      if (single !== undefined) return quote(single);
+      if (escaped !== undefined) return quote(escaped);
+      const expanded = (double ?? plain ?? "").replace(
         /\\(["\\$])|\$(?:\{(\w+)\}|(\w+))/g,
         (ref, escaped: string | undefined, braced: string | undefined, bare: string | undefined) =>
           escaped ?? variables.get(braced ?? bare ?? "") ?? ref,
       );
+      return double === undefined ? expanded : quote(expanded);
     },
   );
 
@@ -672,14 +675,20 @@ export function shellInvocations(
             : words[1]?.replaceAll("\\n", "\n");
       return;
     }
+    const isolated =
+      gate === "|" || commandTokens[tokenIndex] === "|" || commandTokens[tokenIndex] === "&";
     if (functions.has(name)) {
       const definition = functions.get(name)!;
       const call = { functions, exited: false, depth: shell.depth + 1 };
+      const local = new Map(variables);
       append(
-        shellInvocations(definition.text, new Map(variables), remote, succeeded, call).map(
-          (action) => ({ ...action, executed: action.executed && definition.certain }),
-        ),
+        shellInvocations(definition.text, local, remote, succeeded, call).map((action) => ({
+          ...action,
+          executed: action.executed && definition.certain,
+        })),
       );
+      if (currentCertain && definition.certain && !isolated)
+        inheritShellDirectory(variables, local);
       if (call.exited && definition.certain && currentCertain) exited = shell.exited = true;
       return;
     }
@@ -738,8 +747,16 @@ export function shellInvocations(
       }
     const cli = executable(normalized[0]);
     const agent = ["agent-device", "mac_agent_device"].includes(cli) && deviceOperation(normalized);
+    const filePatterns = shellPathOperands(
+      variables,
+      words,
+      bodies.size ? rawWords.filter((word) => !bodies.has(word)) : rawWords,
+      unquote,
+      isolated,
+    );
     actions.push({
       words,
+      ...(filePatterns ? { filePatterns } : {}),
       remote,
       executed: currentCertain,
       unmasked: currentUnmasked,

@@ -153,5 +153,11 @@ packages/provider-core/src/server/orchestrationInstructions.ts
 packages/provider-core/src/server/runtimeInstructions.ts
 packages/provider-core/src/server/promptHardening.fork.ts
 packages/provider-core/src/server/promptHardening.fork.test.ts
+evals/mcp-tool-use/cases/prompt-hardening.fork.ndjson
+evals/mcp-tool-use/run.ts
+evals/mcp-tool-use/chart-grading.fork.ts
+evals/mcp-tool-use/chart-grading.fork.test.ts
+evals/mcp-tool-use/device-grading.ts
+evals/mcp-tool-use/shell-paths.fork.ts
 apps/server/src/mcp/toolHardening.fork.ts
 apps/server/src/mcp/toolHardening.fork.test.ts
