@@ -295,9 +295,9 @@ it("lists unread finished threads in Needs you and sends a suggested and an own 
   await expect.element(reply).not.toBeInTheDocument();
   await act(() => disarmFreshSession(finishedKey));
   // A row ignores clicks right after it opens, which may belong to the one it replaced.
-  const clock = vi.spyOn(Date, "now").mockReturnValue(Date.now() + 1_000);
+  const now = Date.now;
+  using _later = vi.spyOn(Date, "now").mockImplementation(() => now() + 1_000);
   await reply.click();
-  clock.mockRestore();
   await vi.waitFor(() =>
     expect(dispatchedCommands()).toContainEqual(
       expect.objectContaining({

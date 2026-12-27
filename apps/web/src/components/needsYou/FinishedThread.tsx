@@ -179,7 +179,10 @@ function FinishedAnswer({
       // It can take the place of the thread just dealt with, so a double click there must not
       // send or mark this one.
       onClickCapture={(event) => {
-        if (Date.now() - shownAt < SECOND_CLICK_MS) event.stopPropagation();
+        if (Date.now() - shownAt >= SECOND_CLICK_MS) return;
+        event.stopPropagation();
+        // Otherwise the click still submits the form.
+        event.preventDefault();
       }}
     >
       {lastAssistant === undefined ? (
