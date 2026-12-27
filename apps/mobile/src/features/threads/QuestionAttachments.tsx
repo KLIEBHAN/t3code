@@ -13,6 +13,7 @@ import {
 import { loadResizeImageAttachments } from "../../state/preferences";
 import { PROVIDER_SEND_TURN_MAX_ATTACHMENTS } from "@t3tools/contracts/chatAttachment";
 import type { UserInputQuestion } from "@t3tools/contracts/providerRuntime";
+import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
 import { useAtomValue } from "@effect/atom-react";
 import { View, type TextInputInstance } from "react-native";
 import { useEffect, useEffectEvent, useRef, useState } from "react";
@@ -39,6 +40,8 @@ import {
 } from "../../state/question-attachment-preparation";
 
 export function QuestionAttachments(props: {
+  /** Fork: the question's thread where the route does not name it. */
+  thread?: EnvironmentThreadShell;
   requestId: string;
   question: UserInputQuestion;
   questions: ReadonlyArray<UserInputQuestion>;
@@ -51,7 +54,8 @@ export function QuestionAttachments(props: {
 }) {
   const m = useMessages();
   const gt = useGT();
-  const { selectedThread } = useThreadSelection();
+  const selection = useThreadSelection();
+  const selectedThread = props.thread ?? selection.selectedThread;
   const navigation = useNavigation();
   const [previewFile, setPreviewFile] = useState<FilePreviewSource | null>(null);
   const [previewVideo, setPreviewVideo] = useState<VideoPreviewSource | null>(null);

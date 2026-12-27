@@ -7,8 +7,8 @@ import { useHardwareKeyboardCommand } from "../../keyboard/hardwareKeyboardComma
 import { getConnectionAwareBrandHeaderOptions } from "./brand-header-options";
 import { createWorkspaceListHeaderItems } from "./workspace-list-header-items";
 import { useRememberThreadSearch } from "../../home/useThreadSearchHistory";
-import { useFinishedThreadsAction } from "../../threads/useFinishedThreadsAction";
-import { withNativeGlassHeaderItem } from "../native-glass-header-items";
+import { NeedsYouHeaderButton } from "../../threads/NeedsYouHeaderButton";
+import { useNeedsYouAction } from "../../threads/useNeedsYouAction";
 import {
   workspaceListFilterIcon,
   type WorkspaceListHeaderProps,
@@ -46,7 +46,7 @@ function SidebarColumnHeader(
     }
     return true;
   });
-  const finishedThreads = useFinishedThreadsAction();
+  const needsYou = useNeedsYouAction();
   const listItems = createWorkspaceListHeaderItems({
     filter: {
       accessibilityLabel: gt`Filter threads`,
@@ -58,16 +58,10 @@ function SidebarColumnHeader(
     resolve: m,
   });
   const items =
-    finishedThreads === null
+    needsYou === null
       ? listItems
       : [
-          withNativeGlassHeaderItem({
-            type: "button",
-            axisBehavior: "horizontalOnly",
-            label: finishedThreads.accessibilityLabel,
-            icon: { type: "sfSymbol", name: "tray" },
-            ...finishedThreads,
-          }),
+          { type: "custom" as const, element: <NeedsYouHeaderButton {...needsYou} /> },
           ...listItems,
         ];
 

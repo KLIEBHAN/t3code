@@ -4,7 +4,12 @@ import type { EnvironmentThreadShell } from "./models.ts";
 import { effectiveSnoozed } from "./threadSettled.ts";
 import { hasUnseenCompletion, resolveThreadListRowStatus } from "./threadStatus.ts";
 
-function waitingSince({ source, pendingUserInputAt, updatedAt }: EnvironmentThreadShell): number {
+/** When the thread began to wait on the user, in epoch milliseconds. */
+export function waitingSince({
+  source,
+  pendingUserInputAt,
+  updatedAt,
+}: EnvironmentThreadShell): number {
   return source.pendingRuntimeRequest === null
     ? Date.parse(pendingUserInputAt ?? updatedAt)
     : DateTime.toEpochMillis(source.pendingRuntimeRequest.createdAt);
