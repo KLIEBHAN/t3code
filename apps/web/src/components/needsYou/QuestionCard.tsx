@@ -118,6 +118,7 @@ export function QuestionCard({
       }}
       onKeyDown={(event) => {
         if (event.key !== "Enter" || !(event.metaKey || event.ctrlKey)) return;
+        if (event.nativeEvent.isComposing) return;
         event.preventDefault();
         send();
       }}

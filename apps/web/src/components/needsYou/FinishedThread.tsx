@@ -85,14 +85,23 @@ const showEnd = (answer: HTMLElement | null) => {
   if (viewport) viewport.scrollTop = viewport.scrollHeight;
 };
 
+/** Set when the user deals with a thread here, until the next one opens. */
+let dealtWithHere = false;
+const setDealtWithHere = (value: boolean) => {
+  dealtWithHere = value;
+};
+
 /**
- * The row before took the focus with it when it left the list, so typing goes on here. On a touch
- * screen that would open the keyboard.
+ * The thread just dealt with took the focus with it, so typing goes on here. Not after another
+ * device dealt with it: the rest of a reply being typed would end up in this thread. On a touch
+ * screen the focus would open the keyboard.
  */
 const takeLostFocus = (field: HTMLTextAreaElement | null) => {
+  if (field === null || !dealtWithHere) return;
+  setDealtWithHere(false);
   const { activeElement, body } = document;
-  if (activeElement !== body && activeElement?.getAttribute("role") !== "dialog") return;
-  if (!window.matchMedia("(pointer: coarse)").matches) field?.focus({ preventScroll: true });
+  if (activeElement !== body && activeElement !== field.closest('[role="dialog"]')) return;
+  if (!window.matchMedia("(pointer: coarse)").matches) field.focus({ preventScroll: true });
 };
 
 function FinishedAnswer({
@@ -147,6 +156,7 @@ function FinishedAnswer({
     if (sending || !canOperate) return;
     setSending(true);
     setError(null);
+    setDealtWithHere(true);
     const sent = startTurn({
       environmentId: threadRef.environmentId,
       input: {
@@ -162,6 +172,7 @@ function FinishedAnswer({
     const result = await sent;
     // The thread leaves the list once its new turn shows, so a sent row stays disabled.
     if (result._tag === "Success") return;
+    setDealtWithHere(false);
     if (prompt !== undefined) {
       const later = getComposerDraft(threadRef)?.prompt ?? "";
       setPrompt(threadRef, later.trim() ? `${later}\n\n${prompt}` : prompt);
@@ -187,6 +198,7 @@ function FinishedAnswer({
       }}
       onKeyDown={(event) => {
         if (event.key !== "Enter" || !(event.metaKey || event.ctrlKey)) return;
+        if (event.nativeEvent.isComposing) return;
         event.preventDefault();
         if (!event.repeat) sendDraft();
       }}
@@ -262,7 +274,9 @@ function FinishedAnswer({
           disabled={sending}
           onClick={() => {
             const completedAt = thread.latestRun?.completedAt;
-            if (completedAt) markVisited(threadRef, completedAt);
+            if (!completedAt) return;
+            setDealtWithHere(true);
+            markVisited(threadRef, completedAt);
           }}
         >
           <CheckIcon />
