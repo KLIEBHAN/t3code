@@ -344,6 +344,8 @@ it("lists unread finished threads in Needs you and sends a suggested and an own 
       }),
     ),
   );
+  // The thread can be opened now and must not offer the text again.
+  expect(storedPrompt()).toBe("");
   await rejectPendingCommand("The provider for this project is disabled.");
   await expect.element(send).toBeEnabled();
   await expect.element(field).toHaveValue("Use the other name");
