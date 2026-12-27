@@ -15,6 +15,7 @@ import { useMessages } from "gt-react";
 import { InboxIcon } from "lucide-react";
 import { type ReactNode, useState } from "react";
 
+import { observeResize } from "~/lib/observeResize";
 import { useNowMinute } from "../../hooks/useNowMinute";
 import { useProject } from "../../state/entities";
 import {
@@ -126,7 +127,18 @@ export function NeedsYouDialog() {
   );
 }
 
-const showRow = (row: HTMLElement | null) => row?.scrollIntoView({ block: "nearest" });
+/** Keeps the row in view while its answer expands and loads, until the user scrolls or clicks. */
+const showRow = (row: HTMLElement | null) => {
+  if (row === null) return;
+  const stop = observeResize(row, () => row.scrollIntoView({ block: "nearest" }));
+  window.addEventListener("wheel", stop, { once: true, passive: true });
+  window.addEventListener("pointerdown", stop, { once: true });
+  return () => {
+    stop();
+    window.removeEventListener("wheel", stop);
+    window.removeEventListener("pointerdown", stop);
+  };
+};
 
 function FinishedRow({
   thread,
