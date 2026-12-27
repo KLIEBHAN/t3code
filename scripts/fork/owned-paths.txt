@@ -149,6 +149,7 @@ apps/mobile/src/features/threads/QuestionAttachments.tsx
 apps/mobile/src/features/threads/PendingUserInputCard.tsx
 apps/mobile/src/state/needs-you.ts
 apps/mobile/src/state/use-selected-thread-requests.ts
+apps/mobile/src/features/threads/NeedsYouReplyField.tsx
 apps/mobile/src/features/threads/NeedsYouSheet.tsx
 apps/mobile/src/features/threads/NeedsYouRow.tsx
 apps/mobile/src/features/threads/WaitingThreadRow.tsx

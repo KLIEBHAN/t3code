@@ -2,6 +2,7 @@
 import { useAtomValue } from "@effect/atom-react";
 import { scopedThreadKey } from "@t3tools/client-runtime/environment";
 import { latestExchange, turnItemMessages } from "@t3tools/client-runtime/state/draft-completion";
+import { replyIsComposerCommand } from "@t3tools/client-runtime/state/needs-you";
 import {
   isAtomCommandInterrupted,
   squashAtomCommandFailure,
@@ -12,6 +13,11 @@ import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import { CheckIcon, ChevronDownIcon, CornerDownRightIcon } from "lucide-react";
 import { type ReactNode, useState } from "react";
 
+import {
+  composerDraftHasNonPromptContent,
+  useComposerDraftStore,
+  useComposerThreadDraft,
+} from "../../composerDraftStore";
 import { useMarkThreadVisited } from "../../hooks/useThreadActions";
 import { newMessageId } from "../../lib/utils";
 import { useEnvironmentScope } from "../../state/session";
@@ -19,12 +25,14 @@ import { environmentThreadDetails, startComposerTurn } from "../../state/threads
 import { useAtomCommand } from "../../state/use-atom-command";
 import { textDirection } from "../../textDirection";
 import ChatMarkdown from "../ChatMarkdown";
+import { composerDraftContentChanged } from "../chat/composerSend.logic";
 import { useFreshSessionArmed } from "../chat/freshSessionArms";
 import { useQuickReplySuggestions } from "../chat/useQuickReplySuggestions";
 import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
 import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from "../ui/collapsible";
 import { ScrollArea } from "../ui/scroll-area";
+import { AnswerField } from "./AnswerField";
 import { useThreadCompletionModel } from "./useThreadCompletionModel";
 
 /** A finished thread. Its answer and the suggested replies load when it is opened. */
@@ -97,16 +105,34 @@ function FinishedAnswer({
   const [error, setError] = useState<string | null>(null);
   const items = useAtomValue(environmentThreadDetails.visibleTurnItemsAtom(threadRef));
   const { lastAssistant } = latestExchange(turnItemMessages(items));
+  const draft = useComposerThreadDraft(threadRef);
+  const freshSession = useFreshSessionArmed(scopedThreadKey(threadRef));
+  // The thread's composer uploads files, resolves context, and applies a change
+  // of access or a switch to another provider.
+  const composerReason = freshSession
+    ? "The next message starts a fresh session. Open the thread to write it."
+    : composerDraftHasNonPromptContent(draft)
+      ? "Your draft has attachments. Open the thread to send it."
+      : draft.runtimeMode !== null && draft.runtimeMode !== thread.runtimeMode
+        ? "Your draft changes the access mode. Open the thread to send it."
+        : draft.modelSelectionExplicit === true &&
+            draft.activeProvider !== null &&
+            draft.activeProvider !== thread.modelSelection.instanceId
+          ? "Your draft switches the provider. Open the thread to send it."
+          : null;
+  const command = replyIsComposerCommand(draft.prompt);
+  const canSendDraft =
+    canOperate && !sending && composerReason === null && !command && draft.prompt.trim().length > 0;
   const replies = useQuickReplySuggestions({
     threadRef,
     // As in the composer: a fresh session cannot see what a reply refers to.
-    enabled: !useFreshSessionArmed(scopedThreadKey(threadRef)),
+    enabled: !freshSession,
     isRunning: false,
     hasPendingFormalRequest: false,
     model: useThreadCompletionModel(threadRef),
   });
 
-  const send = async (text: string) => {
+  const send = async (text: string, onSent?: () => void) => {
     if (sending || !canOperate) return;
     setSending(true);
     setError(null);
@@ -120,20 +146,43 @@ function FinishedAnswer({
       },
     });
     // The thread leaves the list once its new turn shows, so a sent row stays disabled.
-    if (result._tag === "Success") return;
+    if (result._tag === "Success") return onSent?.();
     setSending(false);
     if (isAtomCommandInterrupted(result)) return;
     const failure = squashAtomCommandFailure(result);
     setError(failure instanceof Error ? failure.message : "Could not send your reply.");
   };
 
+  const sendDraft = () => {
+    if (!canSendDraft) return;
+    void send(draft.prompt.trim(), () => {
+      // The thread may have been opened meanwhile and its draft changed.
+      const { getComposerDraft, clearComposerContent } = useComposerDraftStore.getState();
+      if (!composerDraftContentChanged(draft, getComposerDraft(threadRef))) {
+        clearComposerContent(threadRef);
+      }
+    });
+  };
+
   return (
-    <div
+    <form
       className="flex flex-col gap-3 px-4 pb-4"
+      onSubmit={(event) => {
+        event.preventDefault();
+        sendDraft();
+      }}
+      onKeyDown={(event) => {
+        if (event.key !== "Enter" || !(event.metaKey || event.ctrlKey)) return;
+        event.preventDefault();
+        sendDraft();
+      }}
       // It can take the place of the thread just dealt with, so a double click there must not
       // send or mark this one.
       onClickCapture={(event) => {
-        if (Date.now() - shownAt < SECOND_CLICK_MS) event.stopPropagation();
+        if (Date.now() - shownAt >= SECOND_CLICK_MS) return;
+        event.stopPropagation();
+        // Otherwise the click still submits the form.
+        event.preventDefault();
       }}
     >
       {lastAssistant === undefined ? (
@@ -172,13 +221,28 @@ function FinishedAnswer({
           ))}
         </div>
       )}
+      {composerReason === null ? (
+        <AnswerField
+          threadRef={threadRef}
+          targetKey={scopedThreadKey(threadRef)}
+          disabled={sending || !canOperate}
+          value={draft.prompt}
+          onChange={(prompt) => useComposerDraftStore.getState().setPrompt(threadRef, prompt)}
+        />
+      ) : null}
+      {composerReason !== null || command ? (
+        <p className="text-sm text-muted-foreground">
+          {composerReason ?? "Open the thread to run this command."}
+        </p>
+      ) : null}
       {error !== null ? (
         <p role="alert" className="text-sm text-destructive-foreground">
           {error}
         </p>
       ) : null}
-      <div className="flex justify-end gap-2">
+      <div className="flex flex-wrap justify-end gap-2">
         <Button
+          type="button"
           variant="ghost"
           disabled={sending}
           onClick={() => {
@@ -189,10 +253,13 @@ function FinishedAnswer({
           <CheckIcon />
           Mark as read
         </Button>
-        <Button variant="outline" onClick={onOpenThread}>
+        <Button type="button" variant="outline" onClick={onOpenThread}>
           Open thread
         </Button>
+        <Button type="submit" disabled={!canSendDraft}>
+          {sending ? "Sending…" : "Send reply"}
+        </Button>
       </div>
-    </div>
+    </form>
   );
 }

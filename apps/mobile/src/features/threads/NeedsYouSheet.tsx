@@ -2,7 +2,11 @@
 import { useAtomValue } from "@effect/atom-react";
 import { useNavigation } from "@react-navigation/native";
 import { latestExchange, turnItemMessages } from "@t3tools/client-runtime/state/draft-completion";
-import { advanceInboxOpenRow, NO_OPEN_ROW } from "@t3tools/client-runtime/state/needs-you";
+import {
+  advanceInboxOpenRow,
+  NO_OPEN_ROW,
+  replyIsComposerCommand,
+} from "@t3tools/client-runtime/state/needs-you";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
 import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
 import { CommandId, MessageId } from "@t3tools/contracts/baseSchemas";
@@ -12,6 +16,7 @@ import {
   type LayoutChangeEvent,
   Platform,
   ScrollView,
+  type TextInputInstance,
   View,
   type ViewInstance,
 } from "react-native";
@@ -38,11 +43,15 @@ import { enqueueThreadOutboxMessage } from "../../state/thread-outbox";
 import { environmentThreadDetails, threadEnvironment } from "../../state/threads";
 import { useAtomCommand } from "../../state/use-atom-command";
 import {
+  clearComposerDraftContent,
+  flushComposerDrafts,
   mergeComposerDraftContent,
-  useComposerDraftSettings,
+  setComposerDraftText,
+  useComposerDraft,
 } from "../../state/use-composer-drafts";
 import { useSelectWorkspaceDetail } from "../layout/workspace/useSelectWorkspaceDetail";
 import { ComposerSuggestionBar } from "./ComposerSuggestionBar";
+import { NeedsYouReplyField } from "./NeedsYouReplyField";
 import { NeedsYouRowHeader, SecondTapGuard, ThreadMarkdown } from "./NeedsYouRow";
 import { useThreadSuggestions } from "./useThreadSuggestions";
 import { WaitingThreadRow } from "./WaitingThreadRow";
@@ -51,7 +60,6 @@ const ANSWER_MAX_HEIGHT = 280;
 /** The send button under an answer field, with the gaps around it. */
 const SEND_BUTTON_SPACE = 72;
 const LIST_PADDING_TOP = 8;
-const ignore = () => {};
 
 /**
  * Fork: the open questions and approvals of all threads, answered here one after the other, and
@@ -183,6 +191,7 @@ export function NeedsYouSheet() {
                         thread={thread}
                         open={key === row.open}
                         onToggle={() => toggle(key)}
+                        onGrow={(height) => scrollBy(height, false)}
                       />
                     </View>
                   );
@@ -206,10 +215,13 @@ function FinishedThreadRow({
   thread,
   open,
   onToggle,
+  onGrow,
 }: {
   thread: EnvironmentThreadShell;
   open: boolean;
   onToggle: () => void;
+  /** What stands above the focused field's lower edge grew by this much, or shrank. */
+  onGrow: (height: number) => void;
 }) {
   const threadKey = scopedThreadKey(thread.environmentId, thread.id);
   const sendError = useAtomValue(threadComposerErrorsAtom, (errors) => errors[threadKey]?.message);
@@ -232,14 +244,20 @@ function FinishedThreadRow({
       )}
       {open ? (
         <SecondTapGuard>
-          <FinishedAnswer thread={thread} />
+          <FinishedAnswer thread={thread} onGrow={onGrow} />
         </SecondTapGuard>
       ) : null}
     </View>
   );
 }
 
-function FinishedAnswer({ thread }: { thread: EnvironmentThreadShell }) {
+function FinishedAnswer({
+  thread,
+  onGrow,
+}: {
+  thread: EnvironmentThreadShell;
+  onGrow: (height: number) => void;
+}) {
   const { environmentId, id: threadId } = thread;
   const threadKey = scopedThreadKey(environmentId, threadId);
   const canOperate = useEnvironmentScope(environmentId, AuthOrchestrationOperateScope);
@@ -249,35 +267,56 @@ function FinishedAnswer({ thread }: { thread: EnvironmentThreadShell }) {
     environmentThreadDetails.visibleTurnItemsAtom({ environmentId, threadId }),
   );
   const { lastAssistant } = latestExchange(turnItemMessages(items));
+  const draft = useComposerDraft(threadKey);
+  // The thread's composer uploads files, resolves context and starts a fresh session.
+  const needsComposer =
+    draft.attachments.length > 0 || draft.context !== undefined || draft.freshContext === true;
+  const command = replyIsComposerCommand(draft.text);
   const suggestions = useThreadSuggestions(thread, {
-    draftKey: `finished:${threadKey}`,
-    draft: "",
-    // As in the composer: a fresh session cannot see what a reply refers to.
-    enabled: useComposerDraftSettings(threadKey).freshContext !== true,
+    draftKey: threadKey,
+    draft: draft.text,
+    enabled: !needsComposer,
   });
+  const input = useRef<TextInputInstance>(null);
+  const replyHeight = useRef(0);
   const answer = useRef<ComponentRef<typeof ScrollView>>(null);
   const reading = useRef(false);
 
   const openThread = () => selectDetail({ name: "Thread", params: { environmentId, threadId } });
+  const setText = (text: string) => setComposerDraftText(threadKey, text);
+  const accept = (text: string | null) => {
+    if (text !== null) setText(text);
+  };
   const send = (text: string) => {
     const { commandId, messageId, createdAt } = makeQueuedMessageMetadata();
     clearThreadComposerError(threadKey);
     // The queued message takes the thread off the list at once, so a failure is kept outside the row.
-    enqueueThreadOutboxMessage({
+    const queued = enqueueThreadOutboxMessage({
       environmentId,
       threadId,
       messageId: MessageId.make(messageId),
       commandId: CommandId.make(commandId),
       text,
       attachments: [],
+      // Picked in the composer for the next message, which this is.
+      ...(draft.modelSelection ? { modelSelection: draft.modelSelection } : {}),
+      ...(draft.runtimeMode ? { runtimeMode: draft.runtimeMode } : {}),
       createdAt,
-    }).catch(() => setThreadComposerError(threadKey, "Couldn't save your reply. Try again."));
-  };
-  const edit = (text: string) => {
-    mergeComposerDraftContent(threadKey, { text, attachments: [] }).catch(() =>
-      setThreadComposerError(threadKey, "Couldn't save your draft."),
+    });
+    clearComposerDraftContent(threadKey);
+    queued.then(
+      () => {
+        // Otherwise a kill before the delayed save brings the sent draft back.
+        flushComposerDrafts().catch((error) => {
+          console.warn("[needs-you] failed to persist a sent draft", error);
+        });
+      },
+      () => {
+        // The text is back in memory even if it cannot be saved either.
+        mergeComposerDraftContent(threadKey, { text, attachments: [] }).catch(() => {});
+        setThreadComposerError(threadKey, "Couldn't save your reply. Try again.");
+      },
     );
-    openThread();
   };
 
   return (
@@ -302,26 +341,60 @@ function FinishedAnswer({ thread }: { thread: EnvironmentThreadShell }) {
           <ThreadMarkdown thread={thread} markdown={lastAssistant} />
         </ScrollView>
       )}
-      <ComposerSuggestionBar
-        draft=""
-        suggestion={null}
-        hasNextWord={false}
-        pending={false}
-        alternativeIndex={null}
-        alternativeCount={0}
-        quickReplyScopeKey={suggestions.quickReplyScopeKey}
-        quickReplyHeadline={suggestions.quickReplyHeadline}
-        quickReplies={suggestions.quickReplies}
-        quickRepliesLoading={suggestions.quickRepliesLoading}
-        canSendQuickReply={canOperate}
-        onFillQuickReply={edit}
-        onSendQuickReply={send}
-        onAcceptAll={ignore}
-        onAcceptNextWord={ignore}
-        onCycle={ignore}
-        onRefresh={suggestions.refresh}
-        onDismiss={suggestions.dismiss}
-      />
+      {needsComposer ? (
+        <Text textRole="footnote" className="text-foreground-muted">
+          {draft.freshContext === true
+            ? "The next message starts a fresh session. Open the thread to write it."
+            : "Your draft has attachments. Open the thread to send it."}
+        </Text>
+      ) : (
+        <View
+          // The field stays where it is above the keyboard while suggestions come and go.
+          onLayout={({ nativeEvent }) => {
+            const grown = nativeEvent.layout.height - replyHeight.current;
+            replyHeight.current = nativeEvent.layout.height;
+            if (input.current?.isFocused() === true) onGrow(grown);
+          }}
+        >
+          <ComposerSuggestionBar
+            draft={draft.text}
+            suggestion={suggestions.suggestion}
+            hasNextWord={suggestions.nextWord !== null}
+            pending={suggestions.pending}
+            notice={suggestions.notice}
+            alternativeIndex={suggestions.alternativeIndex}
+            alternativeCount={suggestions.alternativeCount}
+            quickReplyScopeKey={suggestions.quickReplyScopeKey}
+            quickReplyHeadline={suggestions.quickReplyHeadline}
+            quickReplies={suggestions.quickReplies}
+            quickRepliesLoading={suggestions.quickRepliesLoading}
+            canSendQuickReply={canOperate}
+            onFillQuickReply={(text) => {
+              setText(text);
+              input.current?.focus();
+            }}
+            onSendQuickReply={send}
+            onAcceptAll={() => accept(suggestions.acceptAll())}
+            onAcceptNextWord={() => accept(suggestions.acceptNextWord())}
+            onCycle={suggestions.cycle}
+            onRefresh={suggestions.refresh}
+            onDismiss={suggestions.dismiss}
+          />
+          <NeedsYouReplyField
+            inputRef={input}
+            draftKey={threadKey}
+            text={draft.text}
+            disabled={!canOperate}
+            canSend={canOperate && !command && draft.text.trim().length > 0}
+            onSend={() => send(draft.text.trim())}
+          />
+        </View>
+      )}
+      {command ? (
+        <Text textRole="footnote" className="text-foreground-muted">
+          Open the thread to run this command.
+        </Text>
+      ) : null}
       <View className="flex-row justify-end gap-2">
         <Button
           size="compact"
