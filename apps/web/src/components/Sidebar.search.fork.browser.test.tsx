@@ -246,7 +246,7 @@ it("answers another thread's question from the Needs you list and keeps it after
   await dialog.getByRole("button", { name: "Close" }).click();
 });
 
-it("lists unread finished threads in Needs you and sends a suggested reply", async () => {
+it("lists unread finished threads in Needs you and sends a suggested and an own reply", async () => {
   const finishedAt = DateTime.makeUnsafe("2026-03-17T20:00:00.000Z");
   const finished = { ...threadWithHistory("needs-you-finished", 1), finishedAt };
   const settled = {
@@ -294,7 +294,10 @@ it("lists unread finished threads in Needs you and sends a suggested reply", asy
   await act(() => armFreshSession(finishedKey));
   await expect.element(reply).not.toBeInTheDocument();
   await act(() => disarmFreshSession(finishedKey));
+  // A row ignores clicks right after it opens, which may belong to the one it replaced.
+  const clock = vi.spyOn(Date, "now").mockReturnValue(Date.now() + 1_000);
   await reply.click();
+  clock.mockRestore();
   await vi.waitFor(() =>
     expect(dispatchedCommands()).toContainEqual(
       expect.objectContaining({
@@ -309,5 +312,32 @@ it("lists unread finished threads in Needs you and sends a suggested reply", asy
   await rejectPendingCommand("The provider for this project is disabled.");
   await expect.element(section.getByRole("alert")).toBeVisible();
   await expect.element(reply).toBeEnabled();
+
+  // The reply is the draft of the thread's own composer, and only leaves it once sent.
+  const field = section.getByRole("textbox", { name: "Reply" });
+  const send = section.getByRole("button", { name: "Send reply" });
+  const storedPrompt = () =>
+    useComposerDraftStore
+      .getState()
+      .getComposerDraft({ environmentId: ENVIRONMENT_ID, threadId: finished.id })?.prompt ?? "";
+  await expect.element(send).toBeDisabled();
+  await field.fill("/clear");
+  await expect.element(section.getByText("Open the thread to run this command.")).toBeVisible();
+  await expect.element(send).toBeDisabled();
+  await field.fill("Use the other name");
+  expect(storedPrompt()).toBe("Use the other name");
+  await send.click();
+  await vi.waitFor(() =>
+    expect(dispatchedCommands()).toContainEqual(
+      expect.objectContaining({
+        type: "message.dispatch",
+        threadId: finished.id,
+        text: "Use the other name",
+      }),
+    ),
+  );
+  await rejectPendingCommand("The provider for this project is disabled.");
+  await expect.element(send).toBeEnabled();
+  await expect.element(field).toHaveValue("Use the other name");
   expect(router.state.location.pathname).toBe(`/${ENVIRONMENT_ID}/${active.id}`);
 });

@@ -1,5 +1,6 @@
 import * as DateTime from "effect/DateTime";
 
+import { composerRunsDraftLocally } from "./composerDispatch.ts";
 import { arrayElementsEqual } from "./entities.ts";
 import type { EnvironmentThreadShell } from "./models.ts";
 import { effectiveSnoozed } from "./threadSettled.ts";
@@ -42,6 +43,18 @@ export const finishedUnreadThreads = (
         !effectiveSnoozed(thread, { now }),
     )
     .sort((left, right) => finishedAt(right) - finishedAt(left));
+
+/** Whether a reply is a command that only the thread's composer runs, such as `/clear`. */
+export const replyIsComposerCommand = (text: string): boolean =>
+  composerRunsDraftLocally({
+    text,
+    holdsOnlyText: true,
+    sideChat: true,
+    usageLimits: true,
+    codexFeedback: true,
+    freshSession: true,
+    fork: true,
+  });
 
 /** The inbox's one open row. `jumpedTo` is the row that opened because the one before it was done. */
 export interface InboxOpenRow {

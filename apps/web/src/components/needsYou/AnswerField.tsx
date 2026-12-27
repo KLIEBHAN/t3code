@@ -1,6 +1,8 @@
 /* oxlint-disable t3code/no-untranslated-copy -- fork text stays English */
 import {
   type CompletionQuestion,
+  draftCompletionContext,
+  latestExchange,
   questionCompletionContext,
 } from "@t3tools/client-runtime/state/draft-completion";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
@@ -15,7 +17,7 @@ import { Textarea } from "../ui/textarea";
 import { useThreadCompletionModel } from "./useThreadCompletionModel";
 
 /**
- * The field for an answer in the user's own words, with the composer's suggestions and keys. Only
+ * The field for an answer or a reply in the user's own words, with the composer's suggestions and keys. Only
  * the focused field asks for one, so a list of open questions costs no model requests.
  */
 export function AnswerField({
@@ -27,9 +29,12 @@ export function AnswerField({
   onChange,
 }: {
   threadRef: ScopedThreadRef;
-  /** With an `initialAnswer` the field edits that text as it is, so it gets no suggestions. */
-  question: CompletionQuestion & { readonly initialAnswer?: string | undefined };
-  /** Identifies the question among all that are open. */
+  /**
+   * What `value` answers; absent when it replies to the thread. With an `initialAnswer` the field
+   * edits that text as it is, so it gets no suggestions.
+   */
+  question?: CompletionQuestion & { readonly initialAnswer?: string | undefined };
+  /** Identifies the field among all that are open. */
   targetKey: string;
   value: string;
   disabled: boolean;
@@ -39,7 +44,13 @@ export function AnswerField({
   const [caretAtEnd, setCaretAtEnd] = useState(true);
   const config = useServerConfigs().get(threadRef.environmentId);
   const model = useThreadCompletionModel(threadRef);
-  const hasOptions = question.options.length > 0;
+  const hasOptions = question !== undefined && question.options.length > 0;
+  const [label, placeholder] =
+    question === undefined
+      ? ["Reply", "Write a reply"]
+      : hasOptions
+        ? ["Your own answer", "Or write your own answer"]
+        : ["Answer", "Write an answer"];
   const request = {
     environmentId: threadRef.environmentId,
     targetKey,
@@ -47,12 +58,20 @@ export function AnswerField({
     enabled:
       focused &&
       !disabled &&
-      question.initialAnswer === undefined &&
+      question?.initialAnswer === undefined &&
       config?.settings.promptSuggestionsEnabled === true,
     model,
-    readContext: () => questionCompletionContext(readThreadMessages(threadRef), question),
+    readContext: () => {
+      const messages = readThreadMessages(threadRef);
+      return question === undefined
+        ? draftCompletionContext(latestExchange(messages))
+        : questionCompletionContext(messages, question);
+    },
   };
-  const completion = useDraftCompletion({ ...request, whenEmpty: !hasOptions });
+  const completion = useDraftCompletion({
+    ...request,
+    whenEmpty: question !== undefined && !hasOptions,
+  });
   const alternatives = useSuggestionAlternatives(request);
   const suggestion = alternatives.refreshing
     ? null
@@ -86,15 +105,13 @@ export function AnswerField({
     // Both layers share one grid cell, so the field grows with a suggestion that wraps.
     <div className="grid *:[grid-area:1/1]">
       <Textarea
-        aria-label={hasOptions ? "Your own answer" : "Answer"}
+        aria-label={label}
         placeholder={
           ghost !== null
             ? undefined
             : alternatives.pending && value.length === 0
               ? "Loading suggestions…"
-              : hasOptions
-                ? "Or write your own answer"
-                : "Write an answer"
+              : placeholder
         }
         rows={1}
         disabled={disabled}
