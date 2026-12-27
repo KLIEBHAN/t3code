@@ -107,26 +107,28 @@ function FinishedAnswer({
   const { lastAssistant } = latestExchange(turnItemMessages(items));
   const draft = useComposerThreadDraft(threadRef);
   const freshSession = useFreshSessionArmed(scopedThreadKey(threadRef));
-  // The thread's composer uploads files, resolves context, and applies a change
-  // of access or a switch to another provider.
+  // The thread's composer applies these, so nothing sent from here would follow them.
+  const settingsReason =
+    draft.runtimeMode !== null && draft.runtimeMode !== thread.runtimeMode
+      ? "Your draft changes the access mode. Open the thread to send it."
+      : draft.modelSelectionExplicit === true &&
+          draft.activeProvider !== null &&
+          draft.activeProvider !== thread.modelSelection.instanceId
+        ? "Your draft switches the provider. Open the thread to send it."
+        : null;
+  // It also uploads files and resolves context.
   const composerReason = freshSession
     ? "The next message starts a fresh session. Open the thread to write it."
     : composerDraftHasNonPromptContent(draft)
       ? "Your draft has attachments. Open the thread to send it."
-      : draft.runtimeMode !== null && draft.runtimeMode !== thread.runtimeMode
-        ? "Your draft changes the access mode. Open the thread to send it."
-        : draft.modelSelectionExplicit === true &&
-            draft.activeProvider !== null &&
-            draft.activeProvider !== thread.modelSelection.instanceId
-          ? "Your draft switches the provider. Open the thread to send it."
-          : null;
+      : settingsReason;
   const command = replyIsComposerCommand(draft.prompt);
   const canSendDraft =
     canOperate && !sending && composerReason === null && !command && draft.prompt.trim().length > 0;
   const replies = useQuickReplySuggestions({
     threadRef,
     // As in the composer: a fresh session cannot see what a reply refers to.
-    enabled: !freshSession,
+    enabled: !freshSession && settingsReason === null,
     isRunning: false,
     hasPendingFormalRequest: false,
     model: useThreadCompletionModel(threadRef),

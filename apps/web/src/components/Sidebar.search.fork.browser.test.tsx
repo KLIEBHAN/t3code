@@ -2,6 +2,7 @@
 import { createMemoryHistory } from "@tanstack/react-router";
 import { scopedThreadKey } from "@t3tools/client-runtime/environment";
 import { NodeId, RuntimeRequestId, TurnItemId } from "@t3tools/contracts/baseSchemas";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import { WS_METHODS } from "@t3tools/contracts/rpc";
 import { DEFAULT_CLIENT_SETTINGS } from "@t3tools/contracts/settings";
 import type * as Context from "effect/Context";
@@ -294,6 +295,15 @@ it("lists unread finished threads in Needs you and sends a suggested and an own 
   await act(() => armFreshSession(finishedKey));
   await expect.element(reply).not.toBeInTheDocument();
   await act(() => disarmFreshSession(finishedKey));
+  // A suggested reply would still go to the thread's provider, not to the one picked in the draft.
+  const finishedRef = { environmentId: ENVIRONMENT_ID, threadId: finished.id };
+  const pick = { instanceId: ProviderInstanceId.make("claudeAgent"), model: "claude-opus-5-6" };
+  await expect.element(reply).toBeVisible();
+  await act(() =>
+    useComposerDraftStore.getState().setModelSelection(finishedRef, pick, { explicit: true }),
+  );
+  await expect.element(reply).not.toBeInTheDocument();
+  await act(() => useComposerDraftStore.getState().clearDraftThread(finishedRef));
   // A row ignores clicks right after it opens, which may belong to the one it replaced.
   const now = Date.now;
   using _later = vi.spyOn(Date, "now").mockImplementation(() => now() + 1_000);
@@ -317,9 +327,7 @@ it("lists unread finished threads in Needs you and sends a suggested and an own 
   const field = section.getByRole("textbox", { name: "Reply" });
   const send = section.getByRole("button", { name: "Send reply" });
   const storedPrompt = () =>
-    useComposerDraftStore
-      .getState()
-      .getComposerDraft({ environmentId: ENVIRONMENT_ID, threadId: finished.id })?.prompt ?? "";
+    useComposerDraftStore.getState().getComposerDraft(finishedRef)?.prompt ?? "";
   await expect.element(send).toBeDisabled();
   await field.fill("/clear");
   await expect.element(section.getByText("Open the thread to run this command.")).toBeVisible();
