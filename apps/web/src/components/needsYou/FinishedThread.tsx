@@ -33,6 +33,8 @@ export function FinishedThread({
   threadRef,
   cwd,
   meta,
+  open,
+  onOpenChange,
   onOpenThread,
 }: {
   thread: EnvironmentThreadShell;
@@ -40,10 +42,12 @@ export function FinishedThread({
   cwd: string | undefined;
   /** Project and age. */
   meta: ReactNode;
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
   onOpenThread: () => void;
 }) {
   return (
-    <Collapsible>
+    <Collapsible open={open} onOpenChange={onOpenChange}>
       <CollapsibleTrigger className="group flex w-full min-w-0 items-center gap-2 px-4 py-2.5 text-start text-sm hover:bg-accent">
         <span className="min-w-0 truncate font-medium" dir={textDirection(thread.title)}>
           {thread.title}
@@ -66,6 +70,8 @@ export function FinishedThread({
   );
 }
 
+const SECOND_CLICK_MS = 400;
+
 /** A long answer opens at its end, where the agent says what it needs next. */
 const showEnd = (answer: HTMLElement | null) => {
   const viewport = answer?.parentElement;
@@ -86,6 +92,7 @@ function FinishedAnswer({
   const canOperate = useEnvironmentScope(threadRef.environmentId, AuthOrchestrationOperateScope);
   const startTurn = useAtomCommand(startComposerTurn, { reportFailure: false });
   const markVisited = useMarkThreadVisited();
+  const [shownAt] = useState(Date.now);
   const [sending, setSending] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const items = useAtomValue(environmentThreadDetails.visibleTurnItemsAtom(threadRef));
@@ -121,7 +128,14 @@ function FinishedAnswer({
   };
 
   return (
-    <div className="flex flex-col gap-3 px-4 pb-4">
+    <div
+      className="flex flex-col gap-3 px-4 pb-4"
+      // It can take the place of the thread just dealt with, so a double click there must not
+      // send or mark this one.
+      onClickCapture={(event) => {
+        if (Date.now() - shownAt < SECOND_CLICK_MS) event.stopPropagation();
+      }}
+    >
       {lastAssistant === undefined ? (
         <p className="text-sm text-muted-foreground">Loading…</p>
       ) : (

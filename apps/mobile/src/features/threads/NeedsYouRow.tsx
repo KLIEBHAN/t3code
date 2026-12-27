@@ -1,6 +1,6 @@
 // Fork: what the inbox's waiting and finished rows share.
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
-import type { ReactNode } from "react";
+import { type ReactNode, useState } from "react";
 import { Pressable, View } from "react-native";
 
 import { RelativeTime } from "../../components/RelativeTime";
@@ -12,6 +12,8 @@ import { useOpenPullRequest } from "../../native/useOpenPullRequest";
 import { useProject } from "../../state/entities";
 import { useMarkdownPreviewStyles } from "../files/FileMarkdownPreview";
 import { useSelectWorkspaceDetail } from "../layout/workspace/useSelectWorkspaceDetail";
+
+const SECOND_TAP_MS = 400;
 
 export function NeedsYouRowHeader(props: {
   readonly thread: EnvironmentThreadShell;
@@ -81,5 +83,21 @@ export function ThreadMarkdown({
         }
       }}
     />
+  );
+}
+
+/**
+ * Takes the place of what the user just dealt with, so a second tap meant for that must not
+ * approve, send or dismiss this.
+ */
+export function SecondTapGuard({ children }: { children: ReactNode }) {
+  const [shownAt] = useState(Date.now);
+  return (
+    <View
+      className="gap-3"
+      onStartShouldSetResponderCapture={() => Date.now() - shownAt < SECOND_TAP_MS}
+    >
+      {children}
+    </View>
   );
 }

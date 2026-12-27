@@ -2,11 +2,19 @@
 import { useAtomValue } from "@effect/atom-react";
 import { useNavigation } from "@react-navigation/native";
 import { latestExchange, turnItemMessages } from "@t3tools/client-runtime/state/draft-completion";
+import { advanceInboxOpenRow, type InboxOpenRow } from "@t3tools/client-runtime/state/needs-you";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
 import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
 import { CommandId, MessageId } from "@t3tools/contracts/baseSchemas";
 import { type ComponentRef, useEffect, useEffectEvent, useRef, useState } from "react";
-import { Keyboard, Platform, ScrollView, View } from "react-native";
+import {
+  Keyboard,
+  type LayoutChangeEvent,
+  Platform,
+  ScrollView,
+  View,
+  type ViewInstance,
+} from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { AppText as Text } from "../../components/ui/AppText";
@@ -18,6 +26,7 @@ import { ScreenScrollView } from "../../components/ui/ScreenScrollView";
 import { SheetHeader } from "../../components/ui/SheetHeader";
 import { makeQueuedMessageMetadata } from "../../lib/commandMetadata";
 import { scopedThreadKey } from "../../lib/scopedEntities";
+import { NativeLayoutObserver } from "../../native/NativeLayoutObserver";
 import { finishedUnreadThreadsAtom, threadsNeedingYouAtom } from "../../state/needs-you";
 import { useEnvironmentScope } from "../../state/session";
 import {
@@ -34,13 +43,14 @@ import {
 } from "../../state/use-composer-drafts";
 import { useSelectWorkspaceDetail } from "../layout/workspace/useSelectWorkspaceDetail";
 import { ComposerSuggestionBar } from "./ComposerSuggestionBar";
-import { NeedsYouRowHeader, ThreadMarkdown } from "./NeedsYouRow";
+import { NeedsYouRowHeader, SecondTapGuard, ThreadMarkdown } from "./NeedsYouRow";
 import { useThreadSuggestions } from "./useThreadSuggestions";
 import { WaitingThreadRow } from "./WaitingThreadRow";
 
 const ANSWER_MAX_HEIGHT = 280;
 /** The send button under an answer field, with the gaps around it. */
 const SEND_BUTTON_SPACE = 72;
+const LIST_PADDING_TOP = 8;
 const ignore = () => {};
 
 /**
@@ -50,21 +60,46 @@ const ignore = () => {};
 export function NeedsYouSheet() {
   const navigation = useNavigation();
   const insets = useSafeAreaInsets();
+  const paddingBottom = Math.max(insets.bottom, 18) + 18;
   const waiting = useAtomValue(threadsNeedingYouAtom);
   const finished = useAtomValue(finishedUnreadThreadsAtom);
-  // Null once the user closed the open one. An answered request leaves the list, so the longest
-  // wait opens next. The key names the request, or a thread that asks again would take the place
-  // of the one being read.
-  const [openKey, setOpenKey] = useState<string | null>();
+  // The key names the request, or a thread that asks again would take the place of the one being
+  // read.
   const waitingKeys = waiting.map(
     ({ environmentId, id, source, pendingUserInputAt }) =>
       `${scopedThreadKey(environmentId, id)}@${source.pendingRuntimeRequest?.id ?? pendingUserInputAt}`,
   );
-  if (openKey !== null && (openKey === undefined || !waitingKeys.includes(openKey))) {
-    // Kept in state: a longer wait can still turn up, and must not close the one that opened.
-    const next = waitingKeys[0];
-    if (next !== openKey) setOpenKey(next);
-  }
+  const finishedKeys = finished.map(({ environmentId, id }) => scopedThreadKey(environmentId, id));
+  const keys = [...waitingKeys, ...finishedKeys];
+  const [stored, setRow] = useState<InboxOpenRow>(() => ({
+    keys,
+    open: waitingKeys[0] ?? null,
+    jumpedTo: null,
+  }));
+  const row = advanceInboxOpenRow(stored, keys);
+  if (row !== stored) setRow(row);
+  const toggle = (key: string) =>
+    setRow({ ...row, open: key === row.open ? null : key, jumpedTo: null });
+
+  const content = useRef<ViewInstance>(null);
+  // The sheet's glass bar on iOS covers the top of the list; Android draws it above.
+  const barHeight = useRef(0);
+  const viewportHeight = useRef(0);
+  // The row before it is gone and may have been scrolled, so the new one starts under the bar. It
+  // runs again as the row's answer loads, until the user touches the list.
+  const showRow = ({ currentTarget }: LayoutChangeEvent) => {
+    const list = content.current;
+    if (list === null) return;
+    // React Native types it as a handle, but the new architecture passes the view.
+    (currentTarget as unknown as ViewInstance).measureLayout(list, (_x, y) =>
+      list.measure((_left, _top, _width, height) => {
+        const end = LIST_PADDING_TOP + height + paddingBottom - viewportHeight.current;
+        scroll.current?.scrollTo({
+          y: Math.max(-barHeight.current, Math.min(y - barHeight.current, end)),
+        });
+      }),
+    );
+  };
 
   const scroll = useRef<ComponentRef<typeof ScreenScrollView>>(null);
   const scrollOffset = useRef(0);
@@ -96,6 +131,14 @@ export function NeedsYouSheet() {
           style={{ flex: 1 }}
           contentInsetAdjustmentBehavior="automatic"
           automaticallyAdjustKeyboardInsets
+          // Without it, a row scrolled to the top of the list ends up under the sheet's bar.
+          scrollToOverflowEnabled
+          onLayout={({ nativeEvent }) => {
+            viewportHeight.current = nativeEvent.layout.height;
+          }}
+          onTouchStart={() => {
+            if (row.jumpedTo !== null) setRow({ ...row, jumpedTo: null });
+          }}
           // As in SheetFormScrollView: "handled" loses taps in an iOS sheet while the keyboard is up.
           keyboardShouldPersistTaps={Platform.OS === "ios" ? "always" : "handled"}
           keyboardDismissMode={Platform.OS === "ios" ? "interactive" : "none"}
@@ -104,54 +147,74 @@ export function NeedsYouSheet() {
             scrollOffset.current = nativeEvent.contentOffset.y;
           }}
           contentContainerStyle={{
-            gap: 24,
             paddingHorizontal: 16,
-            paddingTop: 8,
-            paddingBottom: Math.max(insets.bottom, 18) + 18,
+            paddingTop: LIST_PADDING_TOP,
+            paddingBottom,
           }}
         >
-          {waiting.length + finished.length === 0 ? (
-            <EmptyState
-              variant="plain"
-              title="Nothing needs you"
-              detail="When a thread asks a question, needs an approval or finishes, it shows here."
-            />
-          ) : null}
-          {waiting.length === 0 ? null : (
-            <ListSection separated title={`Waiting for you (${waiting.length})`}>
-              {waiting.map((thread, index) => {
-                const key = waitingKeys[index]!;
-                return (
-                  <WaitingThreadRow
-                    key={key}
-                    thread={thread}
-                    open={key === openKey}
-                    onToggle={() => setOpenKey(key === openKey ? null : key)}
-                    onGrow={(height) => scrollBy(height, false)}
-                  />
-                );
-              })}
-            </ListSection>
-          )}
-          {finished.length === 0 ? null : (
-            <ListSection separated title={`Finished (${finished.length})`}>
-              {finished.map((thread) => (
-                <FinishedThreadRow
-                  key={scopedThreadKey(thread.environmentId, thread.id)}
-                  thread={thread}
-                />
-              ))}
-            </ListSection>
-          )}
+          <View ref={content} collapsable={false} className="gap-6">
+            {waiting.length + finished.length === 0 ? (
+              <EmptyState
+                variant="plain"
+                title="Nothing needs you"
+                detail="When a thread asks a question, needs an approval or finishes, it shows here."
+              />
+            ) : null}
+            {waiting.length === 0 ? null : (
+              <ListSection separated title={`Waiting for you (${waiting.length})`}>
+                {waiting.map((thread, index) => {
+                  const key = waitingKeys[index]!;
+                  return (
+                    <View key={key} onLayout={key === row.jumpedTo ? showRow : undefined}>
+                      <WaitingThreadRow
+                        thread={thread}
+                        open={key === row.open}
+                        onToggle={() => toggle(key)}
+                        onGrow={(height) => scrollBy(height, false)}
+                      />
+                    </View>
+                  );
+                })}
+              </ListSection>
+            )}
+            {finished.length === 0 ? null : (
+              <ListSection separated title={`Finished (${finished.length})`}>
+                {finished.map((thread, index) => {
+                  const key = finishedKeys[index]!;
+                  return (
+                    <View key={key} onLayout={key === row.jumpedTo ? showRow : undefined}>
+                      <FinishedThreadRow
+                        thread={thread}
+                        open={key === row.open}
+                        onToggle={() => toggle(key)}
+                      />
+                    </View>
+                  );
+                })}
+              </ListSection>
+            )}
+          </View>
         </ScreenScrollView>
       </ScreenContent>
+      <NativeLayoutObserver
+        onChange={({ safeArea }) => {
+          barHeight.current = safeArea.top;
+        }}
+      />
     </View>
   );
 }
 
-/** Starts closed, also when its thread finishes again: only an opened row asks the model. */
-function FinishedThreadRow({ thread }: { thread: EnvironmentThreadShell }) {
-  const [open, setOpen] = useState(false);
+/** Only the open row asks the model for replies. */
+function FinishedThreadRow({
+  thread,
+  open,
+  onToggle,
+}: {
+  thread: EnvironmentThreadShell;
+  open: boolean;
+  onToggle: () => void;
+}) {
   const threadKey = scopedThreadKey(thread.environmentId, thread.id);
   const sendError = useAtomValue(threadComposerErrorsAtom, (errors) => errors[threadKey]?.message);
   return (
@@ -160,7 +223,7 @@ function FinishedThreadRow({ thread }: { thread: EnvironmentThreadShell }) {
         thread={thread}
         since={thread.latestRun?.completedAt}
         open={open}
-        onToggle={() => setOpen(!open)}
+        onToggle={onToggle}
       />
       {sendError === undefined ? null : (
         <Text
@@ -171,7 +234,11 @@ function FinishedThreadRow({ thread }: { thread: EnvironmentThreadShell }) {
           {sendError}
         </Text>
       )}
-      {open ? <FinishedAnswer thread={thread} /> : null}
+      {open ? (
+        <SecondTapGuard>
+          <FinishedAnswer thread={thread} />
+        </SecondTapGuard>
+      ) : null}
     </View>
   );
 }
