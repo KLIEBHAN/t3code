@@ -43,7 +43,6 @@ export function WaitingThreadRow(props: {
   readonly thread: EnvironmentThreadShell;
   readonly open: boolean;
   readonly onToggle: () => void;
-  readonly onUse: () => void;
   /** Suggestions appeared under the focused field and pushed the rest down by this much. */
   readonly onGrow: (height: number) => void;
 }) {
@@ -70,7 +69,7 @@ export function WaitingThreadRow(props: {
         onToggle={props.onToggle}
       />
       {open ? (
-        <View className="gap-3 px-4 pt-1 pb-4" onTouchStart={props.onUse}>
+        <View className="gap-3 px-4 pt-1 pb-4">
           <NextRequest thread={thread} onGrow={props.onGrow} />
         </View>
       ) : null}

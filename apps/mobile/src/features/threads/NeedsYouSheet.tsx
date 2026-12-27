@@ -2,7 +2,6 @@
 import { useAtomValue } from "@effect/atom-react";
 import { useNavigation } from "@react-navigation/native";
 import { latestExchange, turnItemMessages } from "@t3tools/client-runtime/state/draft-completion";
-import { waitingSince } from "@t3tools/client-runtime/state/needs-you";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
 import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
 import { CommandId, MessageId } from "@t3tools/contracts/baseSchemas";
@@ -54,16 +53,18 @@ export function NeedsYouSheet() {
   const waiting = useAtomValue(threadsNeedingYouAtom);
   const finished = useAtomValue(finishedUnreadThreadsAtom);
   // Null once the user closed the open one. An answered request leaves the list, so the longest
-  // wait opens next. The key holds the time, or a thread that asks again would take the place of
-  // the one being read.
-  const [chosen, setChosen] = useState<string | null>();
+  // wait opens next. The key names the request, or a thread that asks again would take the place
+  // of the one being read.
+  const [openKey, setOpenKey] = useState<string | null>();
   const waitingKeys = waiting.map(
-    (thread) => `${scopedThreadKey(thread.environmentId, thread.id)}@${waitingSince(thread)}`,
+    ({ environmentId, id, source, pendingUserInputAt }) =>
+      `${scopedThreadKey(environmentId, id)}@${source.pendingRuntimeRequest?.id ?? pendingUserInputAt}`,
   );
-  const openKey =
-    chosen === null || (chosen !== undefined && waitingKeys.includes(chosen))
-      ? chosen
-      : waitingKeys[0];
+  if (openKey !== null && (openKey === undefined || !waitingKeys.includes(openKey))) {
+    // Kept in state: a longer wait can still turn up, and must not close the one that opened.
+    const next = waitingKeys[0];
+    if (next !== openKey) setOpenKey(next);
+  }
 
   const scroll = useRef<ComponentRef<typeof ScreenScrollView>>(null);
   const scrollOffset = useRef(0);
@@ -125,9 +126,7 @@ export function NeedsYouSheet() {
                     key={key}
                     thread={thread}
                     open={key === openKey}
-                    onToggle={() => setChosen(key === openKey ? null : key)}
-                    // A thread that has waited longer can still turn up, and must not close this one.
-                    onUse={() => setChosen(key)}
+                    onToggle={() => setOpenKey(key === openKey ? null : key)}
                     onGrow={(height) => scrollBy(height, false)}
                   />
                 );
