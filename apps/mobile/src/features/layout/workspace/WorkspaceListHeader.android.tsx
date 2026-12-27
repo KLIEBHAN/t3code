@@ -9,7 +9,7 @@ import { useHardwareKeyboardCommand } from "../../keyboard/hardwareKeyboardComma
 import { WorkspaceBrandTitle } from "./WorkspaceBrandTitle";
 import { useWorkspaceTabControls, useWorkspaceTabsSelector } from "./WorkspaceTabsContext";
 import { useRememberThreadSearch } from "../../home/useThreadSearchHistory";
-import { useFinishedThreadsAction } from "../../threads/useFinishedThreadsAction";
+import { useNeedsYouAction } from "../../threads/useNeedsYouAction";
 import {
   workspaceListFilterIcon,
   type WorkspaceListHeaderProps,
@@ -28,7 +28,7 @@ export function WorkspaceListHeader(props: WorkspaceListHeaderProps) {
   const onSearchQueryChange = search.onChangeText;
   const searchInputRef = useRef<TextInputInstance>(null);
   const rememberSearch = useRememberThreadSearch();
-  const finishedThreads = useFinishedThreadsAction();
+  const needsYou = useNeedsYouAction();
   const [searchOpen, setSearchOpen] = useState(() => search.value.length > 0);
   const searching = searchOpen || search.value.length > 0;
   const openSearch = () => {
@@ -98,7 +98,15 @@ export function WorkspaceListHeader(props: WorkspaceListHeaderProps) {
         },
       }}
       actions={
-        finishedThreads === null ? undefined : [{ icon: "checkmark.circle", ...finishedThreads }]
+        needsYou === null
+          ? undefined
+          : [
+              {
+                icon: needsYou.waiting > 0 ? "questionmark.bubble" : "checkmark.circle",
+                accessibilityLabel: needsYou.accessibilityLabel,
+                onPress: needsYou.onPress,
+              },
+            ]
       }
       menus={
         connectionState.hasConnections

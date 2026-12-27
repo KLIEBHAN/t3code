@@ -1,0 +1,85 @@
+// Fork: what the inbox's waiting and finished rows share.
+import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
+import type { ReactNode } from "react";
+import { Pressable, View } from "react-native";
+
+import { RelativeTime } from "../../components/RelativeTime";
+import { SymbolView } from "../../components/ui/AppSymbol";
+import { AppText as Text } from "../../components/ui/AppText";
+import { resolveMarkdownLinkPresentation } from "../../lib/markdownLinks";
+import { SelectableMarkdownText } from "../../native/SelectableMarkdownText";
+import { useOpenPullRequest } from "../../native/useOpenPullRequest";
+import { useProject } from "../../state/entities";
+import { useMarkdownPreviewStyles } from "../files/FileMarkdownPreview";
+import { useSelectWorkspaceDetail } from "../layout/workspace/useSelectWorkspaceDetail";
+
+export function NeedsYouRowHeader(props: {
+  readonly thread: EnvironmentThreadShell;
+  readonly since: string | null | undefined;
+  /** What the thread waits for, ahead of its project. */
+  readonly status?: ReactNode;
+  readonly open: boolean;
+  readonly onToggle: () => void;
+}) {
+  const { environmentId, projectId, title } = props.thread;
+  const project = useProject({ environmentId, projectId });
+  return (
+    <Pressable
+      accessibilityRole="button"
+      accessibilityState={{ expanded: props.open }}
+      onPress={props.onToggle}
+      className="min-h-[60px] flex-row items-center gap-3 px-4 py-2.5 active:bg-subtle"
+    >
+      <View className="min-w-0 flex-1 gap-0.5">
+        <Text
+          textRole="body"
+          numberOfLines={props.open ? undefined : 1}
+          className="font-t3-medium text-foreground"
+        >
+          {title}
+        </Text>
+        <Text textRole="footnote" numberOfLines={1} className="text-foreground-muted">
+          {props.status}
+          {project ? `${project.title} · ` : null}
+          {props.since ? <RelativeTime timestamp={props.since} /> : null}
+        </Text>
+      </View>
+      <SymbolView
+        name={props.open ? "chevron.up" : "chevron.down"}
+        size={14}
+        tintColorClassName="accent-chevron"
+        type="monochrome"
+        weight="semibold"
+      />
+    </Pressable>
+  );
+}
+
+/** An agent's text outside its thread. */
+export function ThreadMarkdown({
+  thread,
+  markdown,
+}: {
+  thread: EnvironmentThreadShell;
+  markdown: string;
+}) {
+  const { environmentId, id: threadId } = thread;
+  const styles = useMarkdownPreviewStyles();
+  const selectDetail = useSelectWorkspaceDetail();
+  const openPullRequest = useOpenPullRequest({ context: thread });
+  return (
+    <SelectableMarkdownText
+      markdown={markdown}
+      textStyle={styles.nativeTextStyle}
+      preserveSoftBreaks
+      onLinkPress={(href) => {
+        // A file opens in its thread, which knows the folder.
+        if (resolveMarkdownLinkPresentation(href).kind === "file") {
+          selectDetail({ name: "Thread", params: { environmentId, threadId } });
+        } else {
+          void openPullRequest(href);
+        }
+      }}
+    />
+  );
+}

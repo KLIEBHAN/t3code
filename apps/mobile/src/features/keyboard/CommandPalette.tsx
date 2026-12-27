@@ -403,6 +403,14 @@ export function CommandPalette(props: {
         run: () => openSettings(navigation, "SettingsTools"),
       },
       {
+        key: "needsYou",
+        kind: "action",
+        // oxlint-disable-next-line t3code/no-untranslated-copy -- fork text stays English
+        title: "Open questions and approvals",
+        searchTerms: ["needs you", "inbox", "notifications", "answer", "finished"],
+        run: () => navigation.navigate("NeedsYou"),
+      },
+      {
         key: "wrapped",
         kind: "action",
         title: gt`Open Wrapped 2026`,
