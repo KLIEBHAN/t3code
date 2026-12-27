@@ -147,6 +147,8 @@ export function seedPullRequestWatch(input: {
     conflicting: false,
     wakes: 0,
     awaitingBaseline: "all",
+    // As upstream does on a re-watch: a push after running checks still owes news if none show up.
+    ...(endedWatch?.checksExpected && { checksExpected: true }),
   };
   let initialWatch: ThreadPullRequestWatch = {
     ...evaluatePullRequestWatch(baseWatch, detail, null, nowMs).next,

@@ -344,6 +344,28 @@ describe("seedPullRequestWatch", () => {
     assert.isNotNull(unbaselinedEmpty.initialWatch.checksAwaitedSince);
   });
 
+  it("still reports a push that got no checks when endedWatch expected them", () => {
+    const detail = makeDetail({ checks: [] });
+    const { initialWatch: endedWatch } = seedPullRequestWatch({
+      detail,
+      activity: emptyActivity,
+      endedWatch: undefined,
+      nowMs: NOW_MS,
+    });
+    const changesAfterWait = (checksExpected: boolean) => {
+      const { initialWatch } = seedPullRequestWatch({
+        detail,
+        activity: emptyActivity,
+        endedWatch: { ...endedWatch, ...(checksExpected && { checksExpected }) },
+        nowMs: NOW_MS,
+      });
+      return evaluatePullRequestWatch(initialWatch, detail, [], NOW_MS + 16 * 60_000).changes;
+    };
+
+    assert.deepEqual(changesAfterWait(true), [{ kind: "no-checks", minutes: 16 }]);
+    assert.deepEqual(changesAfterWait(false), []);
+  });
+
   it("preserves checksPending across a partial [passed, placeholder] re-seed when endedWatch was pending on the same head", () => {
     const placeholder = check("Workflow approval status", "pending", { placeholder: true });
     const lint = check("lint", "success");
