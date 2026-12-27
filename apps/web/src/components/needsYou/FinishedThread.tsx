@@ -25,7 +25,6 @@ import { environmentThreadDetails, startComposerTurn } from "../../state/threads
 import { useAtomCommand } from "../../state/use-atom-command";
 import { textDirection } from "../../textDirection";
 import ChatMarkdown from "../ChatMarkdown";
-import { composerDraftContentChanged } from "../chat/composerSend.logic";
 import { useFreshSessionArmed } from "../chat/freshSessionArms";
 import { useQuickReplySuggestions } from "../chat/useQuickReplySuggestions";
 import { Badge } from "../ui/badge";
@@ -86,6 +85,25 @@ const showEnd = (answer: HTMLElement | null) => {
   if (viewport) viewport.scrollTop = viewport.scrollHeight;
 };
 
+/** Set when the user deals with a thread here, until the next one opens. */
+let dealtWithHere = false;
+const setDealtWithHere = (value: boolean) => {
+  dealtWithHere = value;
+};
+
+/**
+ * The thread just dealt with took the focus with it, so typing goes on here. Not after another
+ * device dealt with it: the rest of a reply being typed would end up in this thread. On a touch
+ * screen the focus would open the keyboard.
+ */
+const takeLostFocus = (field: HTMLTextAreaElement | null) => {
+  if (field === null || !dealtWithHere) return;
+  setDealtWithHere(false);
+  const { activeElement, body } = document;
+  if (activeElement !== body && activeElement !== field.closest('[role="dialog"]')) return;
+  if (!window.matchMedia("(pointer: coarse)").matches) field.focus({ preventScroll: true });
+};
+
 function FinishedAnswer({
   thread,
   threadRef,
@@ -134,11 +152,12 @@ function FinishedAnswer({
     model: useThreadCompletionModel(threadRef),
   });
 
-  const send = async (text: string, onSent?: () => void) => {
+  const send = async (text: string, prompt?: string) => {
     if (sending || !canOperate) return;
     setSending(true);
     setError(null);
-    const result = await startTurn({
+    setDealtWithHere(true);
+    const sent = startTurn({
       environmentId: threadRef.environmentId,
       input: {
         threadId: threadRef.threadId,
@@ -147,8 +166,17 @@ function FinishedAnswer({
         interactionMode: thread.interactionMode,
       },
     });
+    const { clearComposerContent, getComposerDraft, setPrompt } = useComposerDraftStore.getState();
+    // As in the composer: the thread can be opened meanwhile and must not offer the text again.
+    if (prompt !== undefined) clearComposerContent(threadRef, { keepSavedUntil: sent });
+    const result = await sent;
     // The thread leaves the list once its new turn shows, so a sent row stays disabled.
-    if (result._tag === "Success") return onSent?.();
+    if (result._tag === "Success") return;
+    setDealtWithHere(false);
+    if (prompt !== undefined) {
+      const later = getComposerDraft(threadRef)?.prompt ?? "";
+      setPrompt(threadRef, later.trim() ? `${later}\n\n${prompt}` : prompt);
+    }
     setSending(false);
     if (isAtomCommandInterrupted(result)) return;
     const failure = squashAtomCommandFailure(result);
@@ -156,14 +184,9 @@ function FinishedAnswer({
   };
 
   const sendDraft = () => {
-    if (!canSendDraft) return;
-    void send(draft.prompt.trim(), () => {
-      // The thread may have been opened meanwhile and its draft changed.
-      const { getComposerDraft, clearComposerContent } = useComposerDraftStore.getState();
-      if (!composerDraftContentChanged(draft, getComposerDraft(threadRef))) {
-        clearComposerContent(threadRef);
-      }
-    });
+    // The keys that sent the reply before must not send this one too.
+    if (!canSendDraft || Date.now() - shownAt < SECOND_CLICK_MS) return;
+    void send(draft.prompt.trim(), draft.prompt);
   };
 
   return (
@@ -175,8 +198,9 @@ function FinishedAnswer({
       }}
       onKeyDown={(event) => {
         if (event.key !== "Enter" || !(event.metaKey || event.ctrlKey)) return;
+        if (event.nativeEvent.isComposing) return;
         event.preventDefault();
-        sendDraft();
+        if (!event.repeat) sendDraft();
       }}
       // It can take the place of the thread just dealt with, so a double click there must not
       // send or mark this one.
@@ -225,6 +249,7 @@ function FinishedAnswer({
       )}
       {composerReason === null ? (
         <AnswerField
+          inputRef={takeLostFocus}
           threadRef={threadRef}
           targetKey={scopedThreadKey(threadRef)}
           disabled={sending || !canOperate}
@@ -249,7 +274,9 @@ function FinishedAnswer({
           disabled={sending}
           onClick={() => {
             const completedAt = thread.latestRun?.completedAt;
-            if (completedAt) markVisited(threadRef, completedAt);
+            if (!completedAt) return;
+            setDealtWithHere(true);
+            markVisited(threadRef, completedAt);
           }}
         >
           <CheckIcon />

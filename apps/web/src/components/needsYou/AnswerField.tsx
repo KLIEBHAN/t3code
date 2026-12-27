@@ -6,7 +6,7 @@ import {
   questionCompletionContext,
 } from "@t3tools/client-runtime/state/draft-completion";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
-import { type KeyboardEvent, useState } from "react";
+import { type KeyboardEvent, type Ref, useState } from "react";
 
 import { useServerConfigs } from "../../state/entities";
 import { composerGhostRemainder, nextComposerGhostWord } from "../composerGhostText";
@@ -27,6 +27,7 @@ export function AnswerField({
   value,
   disabled,
   onChange,
+  inputRef,
 }: {
   threadRef: ScopedThreadRef;
   /**
@@ -39,6 +40,7 @@ export function AnswerField({
   value: string;
   disabled: boolean;
   onChange: (value: string) => void;
+  inputRef?: Ref<HTMLTextAreaElement>;
 }) {
   const [focused, setFocused] = useState(false);
   const [caretAtEnd, setCaretAtEnd] = useState(true);
@@ -105,6 +107,7 @@ export function AnswerField({
     // Both layers share one grid cell, so the field grows with a suggestion that wraps.
     <div className="grid *:[grid-area:1/1]">
       <Textarea
+        ref={inputRef}
         aria-label={label}
         placeholder={
           ghost !== null
