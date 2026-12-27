@@ -2,7 +2,7 @@
 import { useAtomValue } from "@effect/atom-react";
 import { useNavigation } from "@react-navigation/native";
 import { latestExchange, turnItemMessages } from "@t3tools/client-runtime/state/draft-completion";
-import { advanceInboxOpenRow, type InboxOpenRow } from "@t3tools/client-runtime/state/needs-you";
+import { advanceInboxOpenRow, NO_OPEN_ROW } from "@t3tools/client-runtime/state/needs-you";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
 import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
 import { CommandId, MessageId } from "@t3tools/contracts/baseSchemas";
@@ -71,12 +71,8 @@ export function NeedsYouSheet() {
   );
   const finishedKeys = finished.map(({ environmentId, id }) => scopedThreadKey(environmentId, id));
   const keys = [...waitingKeys, ...finishedKeys];
-  const [stored, setRow] = useState<InboxOpenRow>(() => ({
-    keys,
-    open: waitingKeys[0] ?? null,
-    jumpedTo: null,
-  }));
-  const row = advanceInboxOpenRow(stored, keys);
+  const [stored, setRow] = useState(NO_OPEN_ROW);
+  const row = advanceInboxOpenRow(stored, keys, waitingKeys[0]);
   if (row !== stored) setRow(row);
   const toggle = (key: string) =>
     setRow({ ...row, open: key === row.open ? null : key, jumpedTo: null });

@@ -46,18 +46,27 @@ export const finishedUnreadThreads = (
 /** The inbox's one open row. `jumpedTo` is the row that opened because the one before it was done. */
 export interface InboxOpenRow {
   readonly keys: ReadonlyArray<string>;
-  readonly open: string | null;
+  /** Undefined until a row opens, null once the user closed it. */
+  readonly open: string | null | undefined;
   readonly jumpedTo: string | null;
 }
 
-export const NO_OPEN_ROW: InboxOpenRow = { keys: [], open: null, jumpedTo: null };
+export const NO_OPEN_ROW: InboxOpenRow = { keys: [], open: undefined, jumpedTo: null };
 
-/** Once the open row leaves the list, the one after it opens, or the first if it was the last. */
-export function advanceInboxOpenRow(row: InboxOpenRow, keys: ReadonlyArray<string>): InboxOpenRow {
+/**
+ * Once the open row leaves the list, the one after it opens, or the first if it was the last.
+ * `opensItself` is the row that opens while none has been open yet.
+ */
+export function advanceInboxOpenRow(
+  row: InboxOpenRow,
+  keys: ReadonlyArray<string>,
+  opensItself?: string,
+): InboxOpenRow {
   if (arrayElementsEqual(row.keys, keys)) return row;
   const { open } = row;
+  if (open === undefined) return { keys, open: opensItself, jumpedTo: null };
   if (open === null || keys.includes(open)) return { ...row, keys };
   const after = row.keys.slice(row.keys.indexOf(open) + 1);
-  const next = after.find((key) => keys.includes(key)) ?? keys[0] ?? null;
-  return { keys, open: next, jumpedTo: next };
+  const next = after.find((key) => keys.includes(key)) ?? keys[0];
+  return { keys, open: next, jumpedTo: next ?? null };
 }
