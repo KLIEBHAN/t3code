@@ -1,5 +1,6 @@
 import * as DateTime from "effect/DateTime";
 
+import { arrayElementsEqual } from "./entities.ts";
 import type { EnvironmentThreadShell } from "./models.ts";
 import { effectiveSnoozed } from "./threadSettled.ts";
 import { hasUnseenCompletion, resolveThreadListRowStatus } from "./threadStatus.ts";
@@ -41,3 +42,31 @@ export const finishedUnreadThreads = (
         !effectiveSnoozed(thread, { now }),
     )
     .sort((left, right) => finishedAt(right) - finishedAt(left));
+
+/** The inbox's one open row. `jumpedTo` is the row that opened because the one before it was done. */
+export interface InboxOpenRow {
+  readonly keys: ReadonlyArray<string>;
+  /** Undefined until a row opens, null once the user closed it. */
+  readonly open: string | null | undefined;
+  readonly jumpedTo: string | null;
+}
+
+export const NO_OPEN_ROW: InboxOpenRow = { keys: [], open: undefined, jumpedTo: null };
+
+/**
+ * Once the open row leaves the list, the one after it opens, or the first if it was the last.
+ * `opensItself` is the row that opens while none has been open yet.
+ */
+export function advanceInboxOpenRow(
+  row: InboxOpenRow,
+  keys: ReadonlyArray<string>,
+  opensItself?: string,
+): InboxOpenRow {
+  if (arrayElementsEqual(row.keys, keys)) return row;
+  const { open } = row;
+  if (open === undefined) return { keys, open: opensItself, jumpedTo: null };
+  if (open === null || keys.includes(open)) return { ...row, keys };
+  const after = row.keys.slice(row.keys.indexOf(open) + 1);
+  const next = after.find((key) => keys.includes(key)) ?? keys[0];
+  return { keys, open: next, jumpedTo: next ?? null };
+}

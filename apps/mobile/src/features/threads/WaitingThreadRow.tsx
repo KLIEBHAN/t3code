@@ -28,15 +28,13 @@ import { childThreadApprovalsAtom, environmentThreadDetails } from "../../state/
 import { useThreadRequests } from "../../state/use-selected-thread-requests";
 import { useSelectWorkspaceDetail } from "../layout/workspace/useSelectWorkspaceDetail";
 import { ChildApproval } from "./ChildThreadApprovals";
-import { NeedsYouRowHeader, ThreadMarkdown } from "./NeedsYouRow";
+import { NeedsYouRowHeader, SecondTapGuard, ThreadMarkdown } from "./NeedsYouRow";
 import { PendingApprovalCard } from "./PendingApprovalCard";
 import { type FocusedAnswer, QuestionAnswerSuggestions } from "./QuestionAnswerSuggestions";
 import { QuestionAttachments } from "./QuestionAttachments";
 
 type ThreadRequests = ReturnType<typeof useThreadRequests>;
 type Submit = (command: Promise<unknown>) => Promise<void>;
-
-const NEW_REQUEST_GUARD_MS = 400;
 
 /** Fork: a thread that waits on the user. Only the open one loads its requests. */
 export function WaitingThreadRow(props: {
@@ -207,7 +205,6 @@ function NextRequest({
 
 /** Runs one request's answer. Once sent it stays busy: the server takes it off the list. */
 function Request({ children }: { children: (submit: Submit, busy: boolean) => ReactNode }) {
-  const [shownAt] = useState(Date.now);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const submit: Submit = async (command) => {
@@ -221,12 +218,7 @@ function Request({ children }: { children: (submit: Submit, busy: boolean) => Re
     setError(failure instanceof Error ? failure.message : "Could not send your answer.");
   };
   return (
-    <View
-      className="gap-3"
-      // It takes the place of the request just answered, so a second tap meant for that one must
-      // not approve this one.
-      onStartShouldSetResponderCapture={() => Date.now() - shownAt < NEW_REQUEST_GUARD_MS}
-    >
+    <SecondTapGuard>
       {children(submit, busy)}
       {error === null ? null : (
         <Text
@@ -238,7 +230,7 @@ function Request({ children }: { children: (submit: Submit, busy: boolean) => Re
           {error}
         </Text>
       )}
-    </View>
+    </SecondTapGuard>
   );
 }
 

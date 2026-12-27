@@ -6,14 +6,16 @@ import {
   scopeThreadRef,
 } from "@t3tools/client-runtime/environment";
 import { formatRelativeTimeLabel } from "@t3tools/client-runtime/relative-time";
+import { advanceInboxOpenRow, NO_OPEN_ROW } from "@t3tools/client-runtime/state/needs-you";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
 import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import { useNavigate } from "@tanstack/react-router";
 import { useMessages } from "gt-react";
 import { InboxIcon } from "lucide-react";
-import type { ReactNode } from "react";
+import { type ReactNode, useState } from "react";
 
+import { observeResize } from "~/lib/observeResize";
 import { useNowMinute } from "../../hooks/useNowMinute";
 import { useProject } from "../../state/entities";
 import {
@@ -47,6 +49,12 @@ type OpenThread = (threadId: ThreadId, environmentId?: EnvironmentId) => void;
 export function NeedsYouDialog() {
   const waiting = useAtomValue(threadsNeedingYouAtom);
   const finished = useAtomValue(finishedUnreadThreadsAtom);
+  const finishedKeys = finished.map((thread) =>
+    scopedThreadKey(scopeThreadRef(thread.environmentId, thread.id)),
+  );
+  const [stored, setRow] = useState(NO_OPEN_ROW);
+  const row = advanceInboxOpenRow(stored, finishedKeys);
+  if (row !== stored) setRow(row);
   const navigate = useNavigate();
   const openThread = (threadRef: ScopedThreadRef) => {
     setNeedsYouOpen(false);
@@ -95,13 +103,21 @@ export function NeedsYouDialog() {
                 Finished
               </h3>
               <div className="divide-y divide-border overflow-hidden rounded-xl border border-border bg-card">
-                {finished.map((thread) => (
-                  <FinishedRow
-                    key={`${thread.environmentId}:${thread.id}`}
-                    thread={thread}
-                    onOpenThread={openThread}
-                  />
-                ))}
+                {finished.map((thread, index) => {
+                  const key = finishedKeys[index]!;
+                  return (
+                    <div key={key} ref={key === row.jumpedTo ? showRow : undefined}>
+                      <FinishedRow
+                        thread={thread}
+                        open={key === row.open}
+                        onOpenChange={(open) =>
+                          setRow({ ...row, open: open ? key : null, jumpedTo: null })
+                        }
+                        onOpenThread={openThread}
+                      />
+                    </div>
+                  );
+                })}
               </div>
             </section>
           )}
@@ -111,11 +127,28 @@ export function NeedsYouDialog() {
   );
 }
 
+/** Keeps the row in view while its answer expands and loads, until the user scrolls or clicks. */
+const showRow = (row: HTMLElement | null) => {
+  if (row === null) return;
+  const stop = observeResize(row, () => row.scrollIntoView({ block: "nearest" }));
+  window.addEventListener("wheel", stop, { once: true, passive: true });
+  window.addEventListener("pointerdown", stop, { once: true });
+  return () => {
+    stop();
+    window.removeEventListener("wheel", stop);
+    window.removeEventListener("pointerdown", stop);
+  };
+};
+
 function FinishedRow({
   thread,
+  open,
+  onOpenChange,
   onOpenThread,
 }: {
   thread: EnvironmentThreadShell;
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
   onOpenThread: (threadRef: ScopedThreadRef) => void;
 }) {
   const threadRef = scopeThreadRef(thread.environmentId, thread.id);
@@ -126,6 +159,8 @@ function FinishedRow({
       threadRef={threadRef}
       cwd={thread.worktreePath ?? project?.workspaceRoot}
       meta={<ThreadMeta project={project?.title} since={thread.latestRun?.completedAt ?? null} />}
+      open={open}
+      onOpenChange={onOpenChange}
       onOpenThread={() => onOpenThread(threadRef)}
     />
   );
