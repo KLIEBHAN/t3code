@@ -25,6 +25,7 @@ import { environmentThreadDetails, startComposerTurn } from "../../state/threads
 import { useAtomCommand } from "../../state/use-atom-command";
 import { textDirection } from "../../textDirection";
 import ChatMarkdown from "../ChatMarkdown";
+import { composerDraftContentChanged } from "../chat/composerSend.logic";
 import { useFreshSessionArmed } from "../chat/freshSessionArms";
 import { useQuickReplySuggestions } from "../chat/useQuickReplySuggestions";
 import { Badge } from "../ui/badge";
@@ -106,14 +107,19 @@ function FinishedAnswer({
   const { lastAssistant } = latestExchange(turnItemMessages(items));
   const draft = useComposerThreadDraft(threadRef);
   const freshSession = useFreshSessionArmed(scopedThreadKey(threadRef));
-  // The thread's composer uploads files, resolves context and applies a change of access.
+  // The thread's composer uploads files, resolves context, and applies a change
+  // of access or a switch to another provider.
   const composerReason = freshSession
     ? "The next message starts a fresh session. Open the thread to write it."
     : composerDraftHasNonPromptContent(draft)
       ? "Your draft has attachments. Open the thread to send it."
       : draft.runtimeMode !== null && draft.runtimeMode !== thread.runtimeMode
         ? "Your draft changes the access mode. Open the thread to send it."
-        : null;
+        : draft.modelSelectionExplicit === true &&
+            draft.activeProvider !== null &&
+            draft.activeProvider !== thread.modelSelection.instanceId
+          ? "Your draft switches the provider. Open the thread to send it."
+          : null;
   const command = replyIsComposerCommand(draft.prompt);
   const canSendDraft =
     canOperate && !sending && composerReason === null && !command && draft.prompt.trim().length > 0;
@@ -149,11 +155,12 @@ function FinishedAnswer({
 
   const sendDraft = () => {
     if (!canSendDraft) return;
-    const { prompt } = draft;
-    void send(prompt.trim(), () => {
+    void send(draft.prompt.trim(), () => {
       // The thread may have been opened meanwhile and its draft changed.
       const { getComposerDraft, clearComposerContent } = useComposerDraftStore.getState();
-      if (getComposerDraft(threadRef)?.prompt === prompt) clearComposerContent(threadRef);
+      if (!composerDraftContentChanged(draft, getComposerDraft(threadRef))) {
+        clearComposerContent(threadRef);
+      }
     });
   };
 
