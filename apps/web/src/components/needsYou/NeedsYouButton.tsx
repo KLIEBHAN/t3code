@@ -1,7 +1,7 @@
-/* oxlint-disable t3code/no-untranslated-copy -- fork text stays English */
 import { useAtomValue } from "@effect/atom-react";
 import { InboxIcon } from "lucide-react";
 
+import { isMacPlatform } from "../../lib/utils";
 import {
   finishedUnreadThreadsAtom,
   setNeedsYouOpen,
@@ -14,20 +14,21 @@ import { Badge } from "../ui/badge";
 export function NeedsYouButton() {
   const count = useAtomValue(threadsNeedingYouAtom, (threads) => threads.length);
   const finished = useAtomValue(finishedUnreadThreadsAtom, (threads) => threads.length);
+  const shortcut = isMacPlatform(navigator.platform) ? "⌘⇧I" : "Ctrl+Shift+I";
+  const baseLabel =
+    count === 0
+      ? finished
+        ? "Finished threads"
+        : "Needs you"
+      : count === 1
+        ? "1 thread needs you"
+        : `${count} threads need you`;
 
   return (
     // The button clips its overflow, so the count sits beside it.
     <span className="relative flex motion-safe:animate-step-in">
       <SidebarHeaderIconButton
-        label={
-          count === 0
-            ? finished
-              ? "Finished threads"
-              : "Needs you"
-            : count === 1
-              ? "1 thread needs you"
-              : `${count} threads need you`
-        }
+        label={`${baseLabel} (${shortcut})`}
         onClick={() => setNeedsYouOpen(true)}
       >
         <InboxIcon />

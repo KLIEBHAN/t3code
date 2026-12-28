@@ -1,10 +1,11 @@
 import { useAtomValue } from "@effect/atom-react";
 import { lazy, Suspense, useEffect } from "react";
 
+import { isMacPlatform } from "../lib/utils";
 import { finishCustomSnooze, useCustomSnoozeRequest } from "./customSnoozeDialogStore";
 import { DialogWindow } from "./DialogWindow";
 import { mcpAppDialogRequestAtom } from "./mcp/useInAnotherAppDialogStore";
-import { useNeedsYouOpen } from "../state/needsYou";
+import { setNeedsYouOpen, useNeedsYouOpen } from "../state/needsYou";
 
 const LazyCustomSnoozeDialog = lazy(() =>
   import("./CustomSnoozeDialog").then((module) => ({ default: module.CustomSnoozeDialog })),
@@ -44,9 +45,30 @@ const LazyNeedsYouDialog = lazy(() =>
   import("./needsYou/NeedsYouDialog").then((module) => ({ default: module.NeedsYouDialog })),
 );
 
-/** Fork: opened from the sidebar and Cmd-K. */
+/** Fork: opened from the sidebar, Cmd-K, or Cmd/Ctrl+Shift+I. */
 export function NeedsYouDialogHost() {
   const open = useNeedsYouOpen((state) => state.open);
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- global keyboard shortcut for toggling the fork Needs you dialog
+  useEffect(() => {
+    const isMac = isMacPlatform(navigator.platform);
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || event.altKey || !event.shiftKey) return;
+      const mod = isMac ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey;
+      if (!mod || event.key.toLowerCase() !== "i") return;
+      if (
+        event.target instanceof Element &&
+        event.target.closest(".xterm, [data-terminal-surface]") !== null
+      ) {
+        return;
+      }
+      event.preventDefault();
+      setNeedsYouOpen(!useNeedsYouOpen.getState().open);
+    };
+    window.addEventListener("keydown", onKeyDown, true);
+    return () => window.removeEventListener("keydown", onKeyDown, true);
+  }, []);
+
   if (!open) return null;
   return (
     <Suspense fallback={null}>

@@ -1,4 +1,10 @@
-import { EnvironmentId, RunId, RuntimeRequestId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import {
+  EnvironmentId,
+  ProjectId,
+  RunId,
+  RuntimeRequestId,
+  ThreadId,
+} from "@t3tools/contracts/baseSchemas";
 import type { ThreadPullRequestLink } from "@t3tools/contracts/threadPullRequest";
 import * as Atom from "effect/reactivity/Atom";
 import * as AtomRegistry from "effect/reactivity/AtomRegistry";
@@ -6,11 +12,15 @@ import { expect, it } from "vite-plus/test";
 
 import { presentThreadShell } from "./models.ts";
 import {
+  combineWorkGroups,
   deviceUpdateRows,
+  EMPTY_WORK_FILTER,
+  filterWorkGroups,
   forkUpdateActionState,
   inboxRows,
   makeNeedsYouAtoms,
   NO_OPEN_ROW,
+  workFilterOptions,
 } from "./needsYou.ts";
 import { v2Now, v2ThreadShell } from "./orchestrationV2TestFixtures.ts";
 
@@ -194,4 +204,81 @@ it("formats iOS provisioning profile expiry tones and gates update actions by sc
     canInstallIphone: false,
     activeAction: "check",
   });
+});
+
+it("exposes snoozed threads, direct stop/retry metadata, and filters work by status, machine, and project", () => {
+  const remote = EnvironmentId.make("remote");
+  const projA = ProjectId.make("project-a");
+  const projB = ProjectId.make("project-b");
+  const running = presentThreadShell(local, {
+    ...v2ThreadShell,
+    id: ThreadId.make("run-1"),
+    projectId: projA,
+    latestRunId: RunId.make("r-1"),
+    status: "running",
+  });
+  const failed = presentThreadShell(remote, {
+    ...v2ThreadShell,
+    id: ThreadId.make("fail-1"),
+    projectId: projB,
+    latestRunId: RunId.make("r-2"),
+    status: "failed",
+  });
+  const snoozed = {
+    ...presentThreadShell(local, {
+      ...v2ThreadShell,
+      id: ThreadId.make("snz-1"),
+      projectId: projA,
+    }),
+    snoozedUntil: "2099-01-01T00:00:00.000Z",
+  };
+
+  const { inboxWorkAtom, snoozedThreadsAtom } = makeNeedsYouAtoms(
+    Atom.make([running, failed, snoozed]),
+  );
+  const registry = AtomRegistry.make();
+  try {
+    const activeGroups = registry.get(inboxWorkAtom);
+    const snoozedThreads = registry.get(snoozedThreadsAtom);
+    expect(snoozedThreads.map((thread) => thread.id)).toEqual([snoozed.id]);
+
+    const combined = combineWorkGroups(activeGroups, snoozedThreads);
+    expect(combined.map((group) => group.kind)).toEqual(["failed", "running", "snoozed"]);
+    expect(combined[0]?.items[0]?.retryRunId).toBe(RunId.make("r-2"));
+    expect(combined[1]?.items[0]?.canStop).toBe(true);
+    expect(combined[2]?.items[0]?.snoozedUntil).toBe("2099-01-01T00:00:00.000Z");
+
+    const configs = new Map([
+      [local, { environment: { label: "Mac mini" } } as never],
+      [remote, { environment: { label: "MacBook" } } as never],
+    ]);
+    const options = workFilterOptions(
+      combined,
+      [
+        { environmentId: local, id: projA, title: "t3code" },
+        { environmentId: remote, id: projB, title: "tatex" },
+      ],
+      configs,
+    );
+    expect(options.totalCount).toBe(3);
+    expect(options.hosts.map((host) => host.label)).toEqual(["Mac mini", "MacBook"]);
+    expect(options.projects.map((project) => project.title)).toEqual(["t3code", "tatex"]);
+
+    expect(
+      filterWorkGroups(combined, { ...EMPTY_WORK_FILTER, kind: "snoozed" }).map((g) => g.kind),
+    ).toEqual(["snoozed"]);
+    expect(
+      filterWorkGroups(combined, { ...EMPTY_WORK_FILTER, environmentId: remote }).flatMap((g) =>
+        g.items.map((item) => item.thread.id),
+      ),
+    ).toEqual([failed.id]);
+    expect(
+      filterWorkGroups(combined, {
+        ...EMPTY_WORK_FILTER,
+        projectKey: options.projects[0]!.key,
+      }).flatMap((g) => g.items.map((item) => item.thread.id)),
+    ).toEqual([running.id, snoozed.id]);
+  } finally {
+    registry.dispose();
+  }
 });
