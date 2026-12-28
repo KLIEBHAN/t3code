@@ -1071,6 +1071,37 @@ ${button}`,
     });
     assert.include(message.text, "2 comments on " + reviewUrl);
     for (const comment of comments) assert.include(message.text, comment.url);
+
+    // Earlier findings can already be behind this watch's cursor when the index arrives.
+    const later = { ...index, id: "index", createdAt: "2026-10-02T12:06:01Z" };
+    assert.deepEqual(
+      evaluatePullRequestWatch(report.next, detail(), [...comments, later]).changes,
+      [{ kind: "remarks", remarks: [later] }],
+    );
+  });
+
+  it("limits the arrival list before grouping review comments", () => {
+    const at = "2026-10-02T12:06:00Z";
+    const inline = Array.from({ length: 10 }, (_, i) => ({
+      ...remark("reviewer", at, `Inline ${i}`),
+      id: String(i),
+      reviewUrl: "https://github.com/o/r/pull/1#review",
+    }));
+    const report = evaluatePullRequestWatch(watch(), detail(), [
+      ...inline.slice(0, 9),
+      remark("owner", at, "Please wait for me"),
+      inline[9]!,
+    ]);
+    const { text } = pullRequestWatchMessage({
+      number: 1,
+      url: "https://github.com/o/r/pull/1",
+      baseBranch: "main",
+      headSha: null,
+      report,
+    });
+    assert.include(text, "Please wait for me");
+    assert.notInclude(text, "Inline 9");
+    assert.include(text, "and 1 more");
   });
 
   it("reports a CodeRabbit limit notice only when its failed checks are news", () => {

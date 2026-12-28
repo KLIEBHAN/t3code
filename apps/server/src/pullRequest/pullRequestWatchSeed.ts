@@ -205,6 +205,12 @@ export function seedPullRequestWatch(input: {
 
   const relevant = actionableWatchRemarks(
     watchRemarks(nonOwnRemarks, activity?.reviewThreads ?? []),
+    {
+      limit:
+        activityComplete && !activity?.commentsTruncated && !activity?.reviewThreadsTruncated
+          ? MAX_SNAPSHOT_REMARKS
+          : 0,
+    },
   );
   const latestRemarks =
     relevant.length === 0

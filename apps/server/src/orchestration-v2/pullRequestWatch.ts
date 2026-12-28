@@ -201,21 +201,26 @@ const codexState = (body: string) =>
 
 export function actionableWatchRemarks(
   fresh: readonly WatchRemark[],
-  reported?: ThreadPullRequestWatch["reportedPreMergeFailures"],
-  all: readonly WatchRemark[] = fresh,
+  {
+    reported,
+    all = fresh,
+    limit = LISTED_ITEMS,
+  }: {
+    reported?: ThreadPullRequestWatch["reportedPreMergeFailures"];
+    all?: readonly WatchRemark[];
+    limit?: number;
+  },
 ) {
-  const reviews = new Set<string>();
   const completed = new Set<string>();
   for (const remark of all) {
     const login = botLogin(remark);
-    if (login === "coderabbitai" && remark.reviewUrl) reviews.add(remark.reviewUrl);
     if (login !== "chatgpt-codex-connector" || remark.kind !== "issue-comment") continue;
     const state = codexState(remark.body);
     if (!state) continue;
     const result = cleanReview(state);
     if (Option.isSome(result)) completed.add(result.value.code_review.commit_sha);
   }
-  return fresh.filter((remark) => {
+  const relevant = fresh.filter((remark) => {
     const login = botLogin(remark);
     if (remark.reviewState?.toUpperCase() === "CHANGES_REQUESTED") return true;
     if (
@@ -239,19 +244,30 @@ export function actionableWatchRemarks(
         )?.[1];
       if (sha && [...completed].some((commit) => commit.startsWith(sha))) return false;
     }
-    // CodeRabbit posts a second index of the inline comments in the same review.
+    return !isRoutineBotUpdate(remark, reported);
+  });
+  // Keep the index when a page, the preview limit or the watch cursor could hide a finding.
+  if (relevant.length > limit) return relevant;
+  return relevant.filter((remark) => {
     if (
-      login === "coderabbitai" &&
+      botLogin(remark) === "coderabbitai" &&
       remark.kind === "review" &&
+      remark.reviewState?.toUpperCase() !== "CHANGES_REQUESTED" &&
       remark.url &&
-      reviews.has(remark.url) &&
       remark.body.includes("<!-- actionable-findings-layout:v1 -->") &&
       remark.body.includes("#### Inline Comments") &&
       !remark.body.includes("#### Architecture Findings") &&
       !preMergeFailuresDigest(remark.body)
-    )
-      return false;
-    return !isRoutineBotUpdate(remark, reported);
+    ) {
+      const inline = all.filter(
+        (entry) =>
+          entry.kind === "review-comment" &&
+          entry.reviewUrl === remark.url &&
+          botLogin(entry) === "coderabbitai",
+      );
+      return !inline.length || inline.some((entry) => !relevant.includes(entry));
+    }
+    return true;
   });
 }
 
@@ -530,7 +546,10 @@ export function evaluatePullRequestWatch(
     );
   });
   let reportedPreMergeFailures = watch.reportedPreMergeFailures;
-  const actionable = actionableWatchRemarks(fresh, watch.reportedPreMergeFailures, remarks ?? []);
+  const actionable = actionableWatchRemarks(fresh, {
+    reported: watch.reportedPreMergeFailures,
+    all: remarks ?? [],
+  });
   for (const remark of actionable) {
     if (remark.kind !== "issue-comment" || botLogin(remark) !== "coderabbitai") continue;
     const digest = preMergeFailuresDigest(remark.body);
@@ -763,7 +782,7 @@ function changeLines(
       ];
     case "remarks": {
       const groups = new Map<string, WatchRemark[]>();
-      for (const remark of change.remarks) {
+      for (const remark of change.remarks.slice(0, LISTED_ITEMS)) {
         const key = remark.reviewUrl
           ? JSON.stringify([remark.author?.login, remark.reviewUrl])
           : remark.id;
@@ -774,13 +793,11 @@ function changeLines(
       const lines = [
         `- ${change.remarks.length} new ${change.remarks.length === 1 ? "comment" : "comments"}:`,
       ];
-      let remaining = LISTED_ITEMS;
       for (const group of groups.values()) {
-        if (remaining === 0) break;
         const author = group[0]!.author?.login ?? "someone";
         if (group.length > 1)
           lines.push(`  - ${author} · ${group.length} comments on ${group[0]!.reviewUrl}`);
-        for (const remark of group.slice(0, remaining)) {
+        for (const remark of group) {
           const where = remark.path === null ? "" : ` on ${remark.path}`;
           const body = snippet(remark.body);
           const verdict = remark.reviewState ?? "reviewed";
@@ -793,7 +810,6 @@ function changeLines(
           lines.push(
             `${group.length > 1 ? "    -" : `  - ${author}`}${where}: ${said}${remark.url ? ` ${remark.url}` : ""}`,
           );
-          remaining--;
         }
       }
       if (change.remarks.length > LISTED_ITEMS)

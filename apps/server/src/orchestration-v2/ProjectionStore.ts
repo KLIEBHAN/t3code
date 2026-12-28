@@ -2868,6 +2868,13 @@ function isBackgroundWakeRunForShell(
   projection: Pick<OrchestrationV2ThreadProjection, "messages">,
 ): boolean {
   const message = projection.messages.find((candidate) => candidate.id === run.userMessageId);
+  const source = message?.notification?.source;
+  // Closing without merging and mixed batches can end a watch with outcome "updated".
+  if (
+    source?.kind === "monitor" &&
+    (source.pullRequest?.watchEnded || source.otherPullRequests?.some((stamp) => stamp.watchEnded))
+  )
+    return false;
   return (
     message?.delegatedCompletion === undefined &&
     // Only progress wakes; a terminal one ("Command … finished") is the work reporting its end.
@@ -13333,6 +13340,11 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
             IN ('background_task', 'background_command', 'command', 'monitor')
           AND json_extract(wake.payload_json, '$.notification.source.work') IS NULL
           AND json_extract(wake.payload_json, '$.notification.outcome') = 'updated'
+          AND json_extract(wake.payload_json, '$.notification.source.pullRequest.watchEnded') IS NOT 1
+          AND NOT EXISTS (
+            SELECT 1 FROM json_each(wake.payload_json, '$.notification.source.otherPullRequests') other
+            WHERE json_extract(other.value, '$.watchEnded') = 1
+          )
           AND json_extract(wake.payload_json, '$.delegatedCompletion') IS NULL
       ) AND NOT EXISTS (
         SELECT 1 FROM orchestration_v2_projection_messages steer

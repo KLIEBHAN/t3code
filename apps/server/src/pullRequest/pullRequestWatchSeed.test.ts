@@ -200,6 +200,52 @@ describe("seedPullRequestWatch", () => {
     assert.equal(decoded.headSha, "e7cf68c111");
   });
 
+  it("keeps the review link unless the snapshot can show every replacement comment", () => {
+    const url = "https://github.com/o/r/pull/39#review";
+    const index = comment(
+      "index",
+      "coderabbitai",
+      "2026-11-22T17:45:02Z",
+      "<!-- actionable-findings-layout:v1 -->\n#### Inline Comments",
+      { kind: "review", url },
+    );
+    const preview = (count: number, more: boolean) => {
+      const comments = Array.from({ length: count }, (_, i) => ({
+        ...comment(String(i), "coderabbitai", "2026-11-22T17:45:01Z", "Finding", {
+          kind: "review-comment",
+        }),
+        reviewUrl: url,
+      }));
+      const { snapshot } = seedPullRequestWatch({
+        detail: makeDetail(),
+        nowMs: NOW_MS,
+        endedWatch: undefined,
+        activity: {
+          ...emptyActivity,
+          comments: [...comments, index],
+          commentCount: count + 1,
+          reviewThreads: [
+            {
+              id: "thread",
+              path: "src/app.ts",
+              side: "right",
+              line: 1,
+              isResolved: false,
+              isOutdated: false,
+              comments,
+              ...(more ? { nextCommentsCursor: "next" } : {}),
+            },
+          ],
+        },
+      });
+      assert.isDefined(snapshot.latestRemarks);
+      return snapshot.latestRemarks.map((row) => row.url);
+    };
+    assert.include(preview(1, true), url);
+    assert.include(preview(6, false), url);
+    assert.notInclude(preview(1, false), url);
+  });
+
   it("reports failing checks, approval-gated checks, and required-pass with pending advisory checks", () => {
     const failing = seedPullRequestWatch({
       detail: makeDetail({

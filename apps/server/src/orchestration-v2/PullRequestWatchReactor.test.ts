@@ -2021,6 +2021,15 @@ it.layer(layerTest)("PullRequestWatchReactor", (it) => {
         });
         const after = yield* orchestrator.getThreadProjection(threadId);
         const deliverable = mode === "open" || mode === "closed notice" || mode === "reopened";
+        if (deliverable) {
+          const progress = mode !== "closed notice";
+          const store = yield* ProjectionStore.ProjectionStoreV2;
+          assert.equal((yield* store.getThreadShell(threadId))?.latestRunBackgroundWake, progress);
+          assert.equal(
+            ProjectionStore.threadShellFromProjection(after).latestRunBackgroundWake,
+            progress,
+          );
+        }
         assert.deepEqual(
           after.runs.map((run) => [run.userMessageId, run.status]),
           deliverable ? [[wakeMessageId, "starting"]] : [],
