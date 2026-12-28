@@ -1,5 +1,6 @@
 import type { ServerProvider } from "@t3tools/contracts/server";
 import { formatModelSlugName, resolveSelectableModel } from "@t3tools/shared/model";
+import { monitorHoldsWakeCompletion } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 import * as DateTime from "effect/DateTime";
 import * as Atom from "effect/reactivity/Atom";
 
@@ -103,6 +104,7 @@ export function makeNeedsYouAtoms(
       if (needsYou(thread)) waiting.push(thread);
       else if (
         hasUnseenCompletion(thread) &&
+        !monitorHoldsWakeCompletion(thread.source) &&
         resolveThreadListRowStatus(thread) === "ready" &&
         !queued?.has(scopedThreadKey(scopeThreadRef(thread.environmentId, thread.id)))
       )
