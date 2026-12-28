@@ -120,6 +120,10 @@ apps/web/test/fakeEnvironment.ts
 apps/mobile/src/features/home/HomeRouteScreen.tsx
 apps/mobile/src/features/home/HomeScreen.tsx
 apps/mobile/src/features/keyboard/CommandPalette.tsx
+apps/mobile/src/features/keyboard/HardwareKeyboardCommandProvider.tsx
+apps/mobile/src/features/keyboard/hardwareKeyboardCommands.ts
+apps/mobile/modules/t3-native-controls/ios/T3KeyboardCommandsModule.swift
+apps/mobile/modules/t3-native-controls/android/src/main/java/expo/modules/t3nativecontrols/T3KeyboardCommandsModule.kt
 apps/mobile/src/features/keyboard/commandPaletteItems.ts
 apps/mobile/src/features/keyboard/commandPaletteItems.fork.test.ts
 apps/mobile/src/features/layout/workspace/WorkspaceListHeader.android.tsx
