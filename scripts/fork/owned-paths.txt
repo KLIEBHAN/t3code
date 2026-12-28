@@ -26,6 +26,7 @@ packages/contracts/src/index.ts
 packages/contracts/src/rpc.ts
 packages/contracts/src/server.ts
 apps/server/src/forkDeviceUpdates.ts
+apps/server/src/forkDeviceUpdates.test.ts
 apps/server/src/draftCompletion/
 apps/server/src/ws.ts
 apps/server/src/ws.test.ts
