@@ -1,8 +1,16 @@
 // Fork: touch-friendly prompt-suggestion and quick-reply bar rendered directly above the mobile composer.
 import IconCornerDownRight from "@tabler/icons-react-native/IconCornerDownRight";
 import * as Haptics from "expo-haptics";
-import { useEffect, useState } from "react";
-import { AccessibilityInfo, Platform, Pressable, ScrollView, StyleSheet, View } from "react-native";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import {
+  AccessibilityInfo,
+  type GestureResponderEvent,
+  Platform,
+  Pressable,
+  ScrollView,
+  StyleSheet,
+  View,
+} from "react-native";
 import Animated, { FadeIn, FadeOut, ReduceMotion } from "react-native-reanimated";
 import { withUniwind } from "uniwind";
 
@@ -13,6 +21,7 @@ import { useAndroidControlSizing } from "../../components/ui/useAndroidControlSi
 import { cn } from "../../lib/cn";
 import { formatSuggestionPreview, type QuickReplyOption } from "./composerSuggestions";
 import type { ComposerSuggestionNotice } from "./useComposerSuggestions";
+import { SECOND_TAP_MS } from "./useQuestionOptionPress";
 
 const BAR_ENTERING = FadeIn.duration(150).reduceMotion(ReduceMotion.System);
 const BAR_EXITING = FadeOut.duration(110).reduceMotion(ReduceMotion.System);
@@ -82,6 +91,24 @@ export function ComposerSuggestionBar(props: ComposerSuggestionBarProps) {
   const quickReplyScopeKey = props.quickReplyScopeKey ?? null;
   const showQuickReplies =
     props.draft.trim().length === 0 && (quickReplies.length > 0 || quickRepliesLoading);
+  const canSend = props.canSendQuickReply !== false && props.onSendQuickReply !== undefined;
+  const pendingTap = useRef<{
+    scopeKey: string | null;
+    option: QuickReplyOption;
+    timestamp: number;
+    timer: ReturnType<typeof setTimeout>;
+  } | null>(null);
+  const cancelTap = useCallback(() => {
+    if (pendingTap.current) clearTimeout(pendingTap.current.timer);
+    pendingTap.current = null;
+  }, []);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- cancel the preview timer when the reply target or send guard changes
+  useLayoutEffect(() => {
+    if (!showQuickReplies || quickRepliesLoading || !canSend) return;
+    return () => {
+      if (pendingTap.current?.scopeKey === quickReplyScopeKey) cancelTap();
+    };
+  }, [quickReplyScopeKey, showQuickReplies, quickRepliesLoading, canSend, cancelTap]);
 
   const selectedOption =
     showQuickReplies && selection !== null && selection.scopeKey === quickReplyScopeKey
@@ -123,7 +150,6 @@ export function ComposerSuggestionBar(props: ComposerSuggestionBarProps) {
     Platform.OS === "android" ? "min-h-[48px] min-w-[48px]" : "min-h-[44px] min-w-[44px]";
 
   if (showQuickReplies) {
-    const canSend = props.canSendQuickReply !== false && props.onSendQuickReply !== undefined;
     const showLoadingTitle = quickRepliesLoading && quickReplies.length === 0;
     const hasHeadline = !showLoadingTitle && props.quickReplyHeadline != null;
     const headerTitle = showLoadingTitle
@@ -161,6 +187,7 @@ export function ComposerSuggestionBar(props: ComposerSuggestionBarProps) {
               disabled={quickRepliesLoading}
               onPress={() => {
                 void Haptics.selectionAsync();
+                cancelTap();
                 setSelection(null);
                 props.onRefresh();
               }}
@@ -182,6 +209,7 @@ export function ComposerSuggestionBar(props: ComposerSuggestionBarProps) {
               accessibilityLabel="Dismiss replies"
               onPress={() => {
                 void Haptics.selectionAsync();
+                cancelTap();
                 setSelection(null);
                 props.onDismiss();
               }}
@@ -207,22 +235,53 @@ export function ComposerSuggestionBar(props: ComposerSuggestionBarProps) {
               const prevSelected = index > 0 && quickReplies[index - 1]?.id === selectedOption?.id;
               const showDivider = index > 0 && !isSelected && !prevSelected;
 
-              const handleToggle = () => {
-                void Haptics.selectionAsync();
-                const openingPreview = !(
-                  selection !== null &&
-                  selection.scopeKey === quickReplyScopeKey &&
-                  selection.optionId === option.id
-                );
-                if (openingPreview) {
-                  props.onPreviewQuickReply?.();
-                }
+              const send = () => {
+                cancelTap();
+                if (!canSend) return;
+                void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+                setSelection(null);
+                props.onSendQuickReply?.(option.prompt);
+              };
+
+              const togglePreview = () => {
+                if (!isSelected) props.onPreviewQuickReply?.();
                 setSelection(
-                  openingPreview ? { scopeKey: quickReplyScopeKey, optionId: option.id } : null,
+                  isSelected ? null : { scopeKey: quickReplyScopeKey, optionId: option.id },
                 );
               };
 
+              const handlePress = ({ nativeEvent: { timestamp } }: GestureResponderEvent) => {
+                const first = pendingTap.current;
+                cancelTap();
+                if (
+                  first?.scopeKey === quickReplyScopeKey &&
+                  first.option.id === option.id &&
+                  first.option.prompt === option.prompt &&
+                  timestamp > first.timestamp &&
+                  timestamp - first.timestamp <= SECOND_TAP_MS
+                ) {
+                  send();
+                  return;
+                }
+                void Haptics.selectionAsync();
+                if (!canSend || quickRepliesLoading || !Number.isFinite(timestamp)) {
+                  togglePreview();
+                  return;
+                }
+                // Expanding the bottom-anchored bar would move a different control under the finger.
+                pendingTap.current = {
+                  scopeKey: quickReplyScopeKey,
+                  option,
+                  timestamp,
+                  timer: setTimeout(() => {
+                    pendingTap.current = null;
+                    togglePreview();
+                  }, SECOND_TAP_MS),
+                };
+              };
+
               const handleLongPress = () => {
+                cancelTap();
                 void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
                 setSelection(null);
                 props.onFillQuickReply?.(option.prompt);
@@ -259,7 +318,7 @@ export function ComposerSuggestionBar(props: ComposerSuggestionBarProps) {
                             accessibilityLabel={accessibilityLabel}
                             accessibilityHint="Tap to hide preview, long press to edit in composer"
                             accessibilityState={{ expanded: true, selected: true }}
-                            onPress={handleToggle}
+                            onPress={handlePress}
                             onLongPress={handleLongPress}
                             className={cn(
                               touchTargetHeightClass,
@@ -301,6 +360,7 @@ export function ComposerSuggestionBar(props: ComposerSuggestionBarProps) {
                               accessibilityLabel="Edit reply in composer"
                               onPress={() => {
                                 void Haptics.selectionAsync();
+                                cancelTap();
                                 setSelection(null);
                                 props.onFillQuickReply?.(option.prompt);
                               }}
@@ -323,11 +383,7 @@ export function ComposerSuggestionBar(props: ComposerSuggestionBarProps) {
                               accessibilityRole="button"
                               accessibilityLabel="Send reply"
                               disabled={!canSend}
-                              onPress={() => {
-                                void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
-                                setSelection(null);
-                                props.onSendQuickReply?.(option.prompt);
-                              }}
+                              onPress={send}
                               className={cn(
                                 touchTargetHeightClass,
                                 "justify-center active:opacity-80",
@@ -356,7 +412,7 @@ export function ComposerSuggestionBar(props: ComposerSuggestionBarProps) {
                         accessibilityLabel={accessibilityLabel}
                         accessibilityHint="Tap to preview, long press to edit in composer"
                         accessibilityState={{ expanded: false, selected: false }}
-                        onPress={handleToggle}
+                        onPress={handlePress}
                         onLongPress={handleLongPress}
                         className={cn(
                           touchTargetHeightClass,
