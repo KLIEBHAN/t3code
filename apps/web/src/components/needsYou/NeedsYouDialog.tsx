@@ -1,14 +1,10 @@
 /* oxlint-disable t3code/no-untranslated-copy -- fork text stays English */
 import { useAtomValue } from "@effect/atom-react";
-import {
-  scopedThreadKey,
-  scopeProjectRef,
-  scopeThreadRef,
-} from "@t3tools/client-runtime/environment";
+import { scopeProjectRef, scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { formatRelativeTimeLabel } from "@t3tools/client-runtime/relative-time";
 import {
-  advanceInboxOpenRow,
   canSettleFromInbox,
+  desktopInboxRows,
   inboxModelName,
   inboxSettlementWarning,
   NO_OPEN_ROW,
@@ -83,13 +79,12 @@ export function NeedsYouDialog() {
   const detailTitle = useQuietThreadShellSelector(detail, (thread) => thread?.title ?? "Thread");
   const { settleThread, snoozeThread } = useThreadActions();
   const notice = useThreadUndoNotice((s) => s.notice);
-  const waiting = useAtomValue(threadsNeedingYouAtom);
-  const finished = useAtomValue(finishedUnreadThreadsAtom);
-  const finishedKeys = finished.map((thread) =>
-    scopedThreadKey(scopeThreadRef(thread.environmentId, thread.id)),
-  );
   const [stored, setRow] = useState(NO_OPEN_ROW);
-  const row = advanceInboxOpenRow(stored, finishedKeys);
+  const { row, waiting, finished, newCount, showNew } = desktopInboxRows(
+    stored,
+    useAtomValue(threadsNeedingYouAtom),
+    useAtomValue(finishedUnreadThreadsAtom),
+  );
   if (row !== stored) setRow(row);
   const router = useRouter();
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- links inside the embedded chat can navigate directly, bypassing openThread
@@ -144,11 +139,21 @@ export function NeedsYouDialog() {
         className="sm:max-w-4xl sm:data-[inbox-size=compact]:max-w-2xl sm:data-[inbox-size=large]:max-w-6xl sm:data-[inbox-size=max]:max-w-none"
       >
         <DialogHeader>
-          <div className="flex items-center justify-between gap-2 pe-6">
+          <div className="flex min-h-8 items-center gap-2 pe-6 sm:min-h-7">
             <DialogTitle>Needs you</DialogTitle>
+            <div className="flex flex-1" aria-live="polite" aria-atomic="true">
+              {newCount > 0 ? (
+                <Button size="sm" variant="secondary" onClick={() => setRow(showNew())}>
+                  <InboxIcon className="max-sm:hidden" /> Show {newCount} new
+                </Button>
+              ) : null}
+            </div>
             {notice?.action === "Snoozed" || notice?.action === "Settled" ? (
               <Button size="sm" variant="ghost" onClick={() => void notice.undo()}>
-                <Undo2Icon /> Undo {notice.action === "Snoozed" ? "snooze" : "settle"}
+                <Undo2Icon />
+                <span className="max-sm:sr-only">
+                  Undo {notice.action === "Snoozed" ? "snooze" : "settle"}
+                </span>
               </Button>
             ) : null}
           </div>
@@ -171,39 +176,38 @@ export function NeedsYouDialog() {
             </Empty>
           ) : null}
           <ThreadGroup title="Questions and approvals" count={waiting.length} waiting>
-            {waiting.map((thread) => {
-              const threadRef = scopeThreadRef(thread.environmentId, thread.id);
-              return (
+            {waiting.map(({ key, thread }) => (
+              <div
+                key={key}
+                className="flex flex-col gap-3"
+                ref={key === row.jumpedTo ? showRow : undefined}
+              >
                 <ThreadRequests
-                  key={scopedThreadKey(threadRef)}
                   thread={thread}
                   actions={actions(thread)}
-                  threadRef={threadRef}
+                  threadRef={scopeThreadRef(thread.environmentId, thread.id)}
                   onOpenThread={(threadId, environmentId) =>
                     openThread({ threadId, environmentId: environmentId ?? thread.environmentId })
                   }
                 />
-              );
-            })}
+              </div>
+            ))}
           </ThreadGroup>
           <ThreadGroup title="Finished" count={finished.length}>
             <div className="divide-y divide-border overflow-hidden rounded-xl border border-border bg-card">
-              {finished.map((thread, index) => {
-                const key = finishedKeys[index]!;
-                return (
-                  <div key={key} ref={key === row.open ? showRow : undefined}>
-                    <FinishedRow
-                      thread={thread}
-                      actions={actions(thread)}
-                      open={key === row.open}
-                      onOpenChange={(open) =>
-                        setRow({ ...row, open: open ? key : null, jumpedTo: null })
-                      }
-                      onOpenThread={openThread}
-                    />
-                  </div>
-                );
-              })}
+              {finished.map(({ key, thread }) => (
+                <div key={key} ref={key === row.open ? showRow : undefined}>
+                  <FinishedRow
+                    thread={thread}
+                    actions={actions(thread)}
+                    open={key === row.open}
+                    onOpenChange={(open) =>
+                      setRow({ ...row, open: open ? key : null, jumpedTo: null })
+                    }
+                    onOpenThread={openThread}
+                  />
+                </div>
+              ))}
             </div>
           </ThreadGroup>
         </DialogPanel>

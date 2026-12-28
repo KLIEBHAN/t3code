@@ -128,7 +128,7 @@ export const replyIsComposerCommand = (text: string): boolean =>
     fork: true,
   });
 
-/** The inbox's one open row. `jumpedTo` is the row that opened because the one before it was done. */
+/** The active inbox row. `jumpedTo` asks the client to bring a newly active row into view. */
 export interface InboxOpenRow {
   readonly keys: ReadonlyArray<string>;
   /** Undefined until a row opens, null once the user closed it. */
@@ -154,4 +154,43 @@ export function advanceInboxOpenRow(
   const after = row.keys.slice(row.keys.indexOf(open) + 1);
   const next = after.find((key) => keys.includes(key)) ?? keys[0];
   return { keys, open: next, jumpedTo: next ?? null };
+}
+
+/** Keep the cards in place until the active thread leaves or the user asks to see new arrivals.
+ * Only the keys are retained. The contents and available actions always come from live threads. */
+export function desktopInboxRows(
+  previous: InboxOpenRow,
+  waiting: ReadonlyArray<EnvironmentThreadShell>,
+  finished: ReadonlyArray<EnvironmentThreadShell>,
+) {
+  const rows = new Map<string, { thread: EnvironmentThreadShell; waiting: boolean }>();
+  // A thread finishing after a question is a new notification.
+  const add = (thread: EnvironmentThreadShell, waiting: boolean) => {
+    const key = scopedThreadKey(scopeThreadRef(thread.environmentId, thread.id));
+    rows.set(`${waiting ? "waiting" : "finished"}:${key}`, { thread, waiting });
+  };
+  for (const thread of waiting) add(thread, true);
+  for (const thread of finished) add(thread, false);
+
+  const hold = previous.open != null && rows.has(previous.open);
+  const keys = hold ? previous.keys.filter((key) => rows.has(key)) : [...rows.keys()];
+  // Don't skip past a newly arrived question to expand the next finished thread.
+  const row =
+    !hold && waiting.length > 0 && previous.open !== undefined
+      ? { keys, open: keys[0], jumpedTo: previous.open === null ? null : keys[0]! }
+      : advanceInboxOpenRow(previous, keys, keys[0]);
+  const visible = keys.map((key) => ({ key, ...rows.get(key)! }));
+  const showNew = (): InboxOpenRow => {
+    const shown = new Set(keys);
+    const all = [...rows.keys()];
+    const first = all.find((key) => !shown.has(key));
+    return { keys: all, open: first, jumpedTo: first ?? null };
+  };
+  return {
+    row,
+    waiting: visible.filter((entry) => entry.waiting),
+    finished: visible.filter((entry) => !entry.waiting),
+    newCount: rows.size - keys.length,
+    showNew,
+  };
 }

@@ -272,11 +272,12 @@ it("lists unread finished threads in Needs you and sends a suggested and an own 
   };
   const active = threadWithHistory("needs-you-read", 1);
   let holdSend = true;
-  using _environment = installFakeEnvironment([finished, settled, active], {
+  const options: Parameters<typeof installFakeEnvironment>[1] = {
     acceptCommands: true,
     holdCommand: (command) => holdSend && command.type === "message.dispatch",
     settings: { promptSuggestionsEnabled: true },
-  });
+  };
+  using _environment = installFakeEnvironment([finished, settled, active], options);
   let requests = 0;
   using _completion = answerRpc(WS_METHODS.serverCompleteDraft, () =>
     Effect.sync(() => {
@@ -303,12 +304,11 @@ it("lists unread finished threads in Needs you and sends a suggested and an own 
   const rows = section.getByRole("button", { name: /^Thread needs-you/ });
   await expect.element(rows).toHaveLength(1);
   await expect.element(rows).toMatchTextContent("GPT-5.4");
-  // Only an opened thread asks the model.
-  expect(requests).toBe(0);
-  await rows.click();
+  await expect.element(rows).toHaveAttribute("aria-expanded", "true");
   await expect.element(section.getByText("Answer 0 for needs-you-finished.")).toBeVisible();
   const reply = section.getByRole("button", { name: /^Ship it/ });
   await expect.element(reply).toBeVisible();
+  expect(requests).toBe(1);
   const finishedKey = scopedThreadKey({ environmentId: ENVIRONMENT_ID, threadId: finished.id });
   await act(() => armFreshSession(finishedKey));
   await expect.element(reply).not.toBeInTheDocument();
@@ -352,6 +352,16 @@ it("lists unread finished threads in Needs you and sends a suggested and an own 
   await expect.element(send).toBeDisabled();
   await field.fill("Use the other name");
   expect(storedPrompt()).toBe("Use the other name");
+  // A newer completion must not take over a reply in progress.
+  const newer = {
+    ...threadWithHistory("needs-you-newer", 1),
+    finishedAt: DateTime.makeUnsafe("2026-03-17T20:01:00.000Z"),
+  };
+  using _arrival = installFakeEnvironment([newer, finished, settled, active], options);
+  await expect.element(page.getByRole("button", { name: "Show 1 new" })).toBeVisible();
+  await expect.element(rows).toHaveLength(1);
+  await expect.element(field).toHaveFocus();
+  await expect.element(field).toHaveValue("Use the other name");
   await send.click();
   await vi.waitFor(() =>
     expect(dispatchedCommands()).toContainEqual(
