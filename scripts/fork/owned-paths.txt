@@ -27,6 +27,7 @@ packages/contracts/src/rpc.ts
 packages/contracts/src/server.ts
 apps/server/src/forkDeviceUpdates.ts
 apps/server/src/forkDeviceUpdates.test.ts
+apps/server/src/forkPhonePush/
 apps/server/src/draftCompletion/
 apps/server/src/ws.ts
 apps/server/src/ws.test.ts
@@ -91,6 +92,7 @@ apps/mobile/src/features/threads/ThreadComposer.tsx
 apps/mobile/src/features/threads/useForkThreadComposerSuggestions.tsx
 apps/mobile/src/features/threads/ThreadDetailScreen.tsx
 apps/mobile/src/features/settings/PromptSuggestionsBetaSection.tsx
+apps/mobile/src/features/settings/ForkPhonePushSection.tsx
 apps/mobile/src/features/settings/PromptSuggestionsBetaSection.test.tsx
 apps/mobile/src/features/settings/ThreadSettingsSections.tsx
 packages/shared/src/orchestrationV2PendingBackgroundWork.ts
