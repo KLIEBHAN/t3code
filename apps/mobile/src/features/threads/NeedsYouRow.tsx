@@ -22,8 +22,7 @@ import { useMarkdownPreviewStyles } from "../files/FileMarkdownPreview";
 import type { useThreadListActions } from "../home/useThreadListActions";
 import { useSelectWorkspaceDetail } from "../layout/workspace/useSelectWorkspaceDetail";
 import { useThreadTriageMenu } from "./ThreadHeader";
-
-const SECOND_TAP_MS = 400;
+import { SECOND_TAP_MS } from "./useQuestionOptionPress";
 
 export type InboxActions = ReturnType<typeof useThreadListActions>;
 

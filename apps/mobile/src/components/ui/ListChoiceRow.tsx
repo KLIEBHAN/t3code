@@ -1,5 +1,5 @@
 import type { ReactNode } from "react";
-import { Platform, View } from "react-native";
+import { type GestureResponderEvent, Platform, View } from "react-native";
 import { useResolveClassNames } from "uniwind";
 
 import { cn } from "../../lib/cn";
@@ -20,7 +20,8 @@ export function ListChoiceRow(props: {
   readonly disabled?: boolean;
   /** Drawn as disabled while it can still be pressed. */
   readonly dimmed?: boolean;
-  readonly onPress: () => void;
+  // Fork: question rows use the touch timestamp even when JS processes both taps together.
+  readonly onPress: (event: GestureResponderEvent) => void;
 }) {
   const rippleStyle = useResolveClassNames("bg-subtle-strong");
   return (

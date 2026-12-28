@@ -2,6 +2,7 @@ import { projectPanelPath } from "@t3tools/client-runtime/project-entry-path";
 import { Button } from "../../components/ui/Button";
 import { QuestionAnswerSuggestions, type FocusedAnswer } from "./QuestionAnswerSuggestions";
 import { QuestionAttachments } from "./QuestionAttachments";
+import { useQuestionOptionPress } from "./useQuestionOptionPress";
 import type { EnvironmentId, RuntimeRequestId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { ThreadUserInputQuestion } from "@t3tools/client-runtime/state/thread-requests";
 import {
@@ -147,6 +148,12 @@ export function PendingUserInputCard(props: PendingUserInputCardProps) {
   const canRespond = props.pendingUserInput.responseCapability !== "not_resumable";
   const isResponding = props.respondingUserInputId === props.pendingUserInput.requestId;
   const responseDisabled = !canRespond || isResponding;
+  const submitDisabled = !props.canOperateThread || responseDisabled || props.answers === null;
+  const pressOption = useQuestionOptionPress(
+    props.pendingUserInput.requestId,
+    props.onSelectOption,
+    submitDisabled ? null : props.onSubmit,
+  );
   const setDirection = markdownFieldsDirection(
     props.pendingUserInput.questions.flatMap((question) => [
       question.header,
@@ -329,12 +336,8 @@ export function PendingUserInputCard(props: PendingUserInputCardProps) {
                           "min-h-14 flex-row items-center gap-3 px-4 py-3 active:bg-subtle",
                           responseDisabled && "opacity-45",
                         )}
-                        onPress={() =>
-                          props.onSelectOption(
-                            props.pendingUserInput.requestId,
-                            question,
-                            optionValue,
-                          )
+                        onPress={({ nativeEvent }) =>
+                          pressOption(question, optionValue, selected, nativeEvent.timestamp)
                         }
                       >
                         <View className="min-w-0 flex-1 gap-0.5">
@@ -426,7 +429,7 @@ export function PendingUserInputCard(props: PendingUserInputCardProps) {
             label={count === 1 ? gt`Submit answer` : gt`Submit answers`}
             fullWidth
             tone={props.answers ? "primary" : "secondary"}
-            disabled={!props.canOperateThread || responseDisabled || props.answers === null}
+            disabled={submitDisabled}
             onPress={() => void props.onSubmit()}
           />
         </View>
