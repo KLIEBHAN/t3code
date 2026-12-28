@@ -256,6 +256,7 @@ type ThreadRouteScreenRouteProps = StaticScreenProps<{
 
 interface ThreadRouteScreenProps extends ThreadRouteScreenRouteProps {
   readonly inspectorPresentation?: ThreadInspectorPresentation;
+  readonly onReplyAccepted?: (() => void) | undefined;
   readonly onReturnToThread?: () => void;
   readonly renderInspector?: () => ReactNode;
 }
@@ -779,6 +780,7 @@ function ThreadRouteContent(
   const composer = useThreadComposerState({
     startSideChat,
     workspaceMissing: missingWorkspace !== null,
+    onReplyAccepted: props.onReplyAccepted,
   });
   const gitState = useSelectedThreadGitState();
   const gitActions = useSelectedThreadGitActions();
@@ -1780,7 +1782,11 @@ function ThreadRouteContent(
         onRespondToApproval={requests.onRespondToApproval}
         onSelectUserInputOption={requests.onSelectUserInputOption}
         onChangeUserInputCustomAnswer={requests.onChangeUserInputCustomAnswer}
-        onSubmitUserInput={requests.onSubmitUserInput}
+        onSubmitUserInput={async () => {
+          const result = await requests.onSubmitUserInput();
+          if (result?._tag === "Success") props.onReplyAccepted?.();
+          return result;
+        }}
         onDismissUserInput={requests.onDismissUserInput}
       />
     </>
@@ -1791,14 +1797,23 @@ export function FullscreenThreadRouteScreen(
   props: StaticScreenProps<{
     readonly environmentId: string;
     readonly threadId: string;
+    readonly fromInbox?: boolean;
   }>,
 ) {
   const navigation = useNavigation();
+  // Fork: a late send must not dismiss a new popup, even if it reused the same route.
+  const returnToInbox = () => {
+    const state = navigation.getState();
+    if (navigation.isFocused() && state?.routes[state.index]?.params === props.route.params) {
+      navigation.goBack();
+    }
+  };
   return (
     <InspectorContentScope>
       <ThreadRouteScreen
         route={props.route}
         inspectorPresentation={{ onClose: () => navigation.goBack() }}
+        onReplyAccepted={props.route.params.fromInbox ? returnToInbox : undefined}
       />
     </InspectorContentScope>
   );

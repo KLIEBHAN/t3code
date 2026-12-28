@@ -32,7 +32,10 @@ import {
 import { act, render } from "../../test/render";
 
 vi.mock("~/environments/primary/auth", { spy: true });
-vi.mock("~/components/ThreadRouteView", () => ({ ThreadRouteView: () => null }));
+vi.mock("~/components/ThreadRouteView", () => ({
+  ThreadRouteView: () => null,
+  useOpenThreadFamily: () => undefined,
+}));
 
 vi.mock("../../../../packages/client-runtime/src/connection/driver.ts", async (importOriginal) => {
   const [actual, { fakeDriver }, Layer] = await Promise.all([
@@ -197,7 +200,7 @@ it("answers another thread's question from the Needs you list and keeps it after
   await screen.getByRole("button", { name: "1 thread needs you" }).click();
   const dialog = page.getByRole("dialog", { name: "Needs you" });
   const send = dialog.getByRole("button", { name: "Send answer" });
-  await dialog.getByText("Monday", { exact: true }).click();
+  await dialog.getByText("Monday", { exact: true }).dblClick();
   await expect.element(send).toBeDisabled();
   const answer = dialog.getByRole("textbox", { name: "Answer", exact: true });
   await answer.fill("Ada");
@@ -235,16 +238,20 @@ it("answers another thread's question from the Needs you list and keeps it after
   await expect.element(send).toBeDisabled();
   await act(() => clearDraftThread(questionDraft));
 
-  await send.click();
+  await dialog.getByText("Today", { exact: true }).click();
+  await expect.element(send).toBeEnabled();
+  await dialog.getByRole("radio", { name: "Monday" }).dblClick();
   await vi.waitFor(() =>
-    expect(dispatchedCommands()).toContainEqual(
+    expect(
+      dispatchedCommands().filter((command) => command.type === "runtime-request.respond"),
+    ).toEqual([
       expect.objectContaining({
         type: "runtime-request.respond",
         threadId: asking.id,
         requestId,
         answers: { "0": "Monday", "1": "Ada Lovelace" },
       }),
-    ),
+    ]),
   );
   await expect.element(dialog.getByRole("button", { name: "Sending…" })).toBeDisabled();
 
@@ -264,8 +271,10 @@ it("lists unread finished threads in Needs you and sends a suggested and an own 
     olderSettled: true as const,
   };
   const active = threadWithHistory("needs-you-read", 1);
+  let holdSend = true;
   using _environment = installFakeEnvironment([finished, settled, active], {
-    holdCommand: (command) => command.type === "message.dispatch",
+    acceptCommands: true,
+    holdCommand: (command) => holdSend && command.type === "message.dispatch",
     settings: { promptSuggestionsEnabled: true },
   });
   let requests = 0;
@@ -293,6 +302,7 @@ it("lists unread finished threads in Needs you and sends a suggested and an own 
   const section = page.getByRole("dialog").getByRole("region", { name: "Finished" });
   const rows = section.getByRole("button", { name: /^Thread needs-you/ });
   await expect.element(rows).toHaveLength(1);
+  await expect.element(rows).toMatchTextContent("GPT-5.4");
   // Only an opened thread asks the model.
   expect(requests).toBe(0);
   await rows.click();
@@ -357,5 +367,22 @@ it("lists unread finished threads in Needs you and sends a suggested and an own 
   await rejectPendingCommand("The provider for this project is disabled.");
   await expect.element(send).toBeEnabled();
   await expect.element(field).toHaveValue("Use the other name");
+  expect(router.state.location.pathname).toBe(`/${ENVIRONMENT_ID}/${active.id}`);
+
+  await section.getByRole("button", { name: "Open in popup" }).click();
+  const popup = page.getByRole("dialog", { name: finished.title });
+  const submit = popup.getByRole("button", { name: "Submit message" });
+  const sends = () => dispatchedCommands().filter((command) => command.type === "message.dispatch");
+  const sentBefore = sends().length;
+  await expect.element(submit).toBeEnabled();
+  await submit.click();
+  await vi.waitFor(() => expect(sends()).toHaveLength(sentBefore + 1));
+  await rejectPendingCommand("The provider is unavailable.");
+  await expect.element(submit).toBeEnabled();
+  expect(storedPrompt()).toBe("Use the other name");
+  holdSend = false;
+  await submit.click();
+  await expect.element(popup).not.toBeInTheDocument();
+  await expect.element(page.getByRole("dialog", { name: "Needs you" })).toBeVisible();
   expect(router.state.location.pathname).toBe(`/${ENVIRONMENT_ID}/${active.id}`);
 });

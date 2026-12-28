@@ -1,6 +1,7 @@
 // Fork: what the inbox's waiting and finished rows share.
 /* oxlint-disable t3code/no-untranslated-copy -- fork text stays English */
 import { useNavigation } from "@react-navigation/native";
+import { inboxModelName } from "@t3tools/client-runtime/state/needs-you";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
 import { type ReactNode, useState } from "react";
 import { Pressable, View } from "react-native";
@@ -38,18 +39,24 @@ export function NeedsYouRowHeader(props: {
   const { environmentId, projectId, id: threadId, title } = props.thread;
   const project = useProject({ environmentId, projectId });
   const navigation = useNavigation();
-  const { titleMenu, customSnooze } = useThreadTriageMenu(
+  const { titleMenu, customSnooze, serverConfig } = useThreadTriageMenu(
     environmentId,
     props.thread,
     props.actions,
     "inbox",
   );
+  const model = inboxModelName(props.thread, serverConfig?.providers);
   const items = [
     {
       id: "inspect",
       title: "Open in popup",
       icon: "arrow.up.left.and.arrow.down.right",
-      onPress: () => navigation.navigate("ThreadInspectorFullscreen", { environmentId, threadId }),
+      onPress: () =>
+        navigation.navigate("ThreadInspectorFullscreen", {
+          environmentId,
+          threadId,
+          fromInbox: true,
+        }),
     },
     ...titleMenu,
   ];
@@ -68,9 +75,11 @@ export function NeedsYouRowHeader(props: {
         >
           {title}
         </Text>
-        <Text textRole="footnote" numberOfLines={1} className="text-foreground-muted">
+        <Text textRole="footnote" numberOfLines={2} className="text-foreground-muted">
           {props.status}
           {project ? `${project.title} · ` : null}
+          {model}
+          {props.since ? " · " : null}
           {props.since ? <RelativeTime timestamp={props.since} /> : null}
         </Text>
       </View>

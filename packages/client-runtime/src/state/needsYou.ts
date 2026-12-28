@@ -1,3 +1,5 @@
+import type { ServerProvider } from "@t3tools/contracts/server";
+import { formatModelSlugName, resolveSelectableModel } from "@t3tools/shared/model";
 import * as DateTime from "effect/DateTime";
 import * as Atom from "effect/reactivity/Atom";
 
@@ -10,6 +12,19 @@ import { type EnvironmentThreadShell, threadRuntimeIsActive } from "./models.ts"
 import { nextSnoozeWakeAfter } from "./threadListLayout.ts";
 import { effectiveSnoozed } from "./threadSettled.ts";
 import { hasUnseenCompletion, resolveThreadListRowStatus } from "./threadStatus.ts";
+
+export function inboxModelName(
+  { modelSelection: { instanceId, model } }: EnvironmentThreadShell,
+  providers: ReadonlyArray<ServerProvider> | undefined,
+) {
+  const provider = providers?.find((entry) => entry.instanceId === instanceId);
+  if (provider) {
+    const slug = resolveSelectableModel(provider.driver, model, provider.models);
+    const name = provider.models.find((entry) => entry.slug === slug)?.name;
+    if (name) return name;
+  }
+  return formatModelSlugName(model);
+}
 
 /** When the thread began to wait on the user, in epoch milliseconds. */
 export function waitingSince({

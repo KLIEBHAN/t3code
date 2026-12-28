@@ -279,6 +279,8 @@ export function useThreadDraftForThread(input: {
 
 export function useThreadComposerState(input: {
   readonly workspaceMissing?: boolean;
+  /** Fork: the inbox can return once a reply is saved, not merely shown optimistically. */
+  readonly onReplyAccepted?: (() => void) | undefined;
   /** Forks the thread into a side chat that gets `message`; resolves false when it did not start. */
   readonly startSideChat: (
     source: ScopedThreadRef,
@@ -955,6 +957,7 @@ export function useThreadComposerState(input: {
         return null;
       if (response === "responded") {
         clearComposerDraftContent(threadKey);
+        input.onReplyAccepted?.();
         return null;
       }
     }
@@ -1022,6 +1025,7 @@ export function useThreadComposerState(input: {
           console.warn("[composer-drafts] failed to persist a sent draft", error);
         });
         scheduleUnusedComposerAttachmentCleanup(attachments);
+        input.onReplyAccepted?.();
       },
       (error: unknown) => {
         // Restore with uncapped append; capped merge could drop attachments added during the failed write.

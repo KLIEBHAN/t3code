@@ -193,6 +193,11 @@ function Question({
     <label
       key={option.value}
       className="flex cursor-pointer items-start gap-2.5 rounded-md px-2 py-1.5 hover:bg-accent has-disabled:cursor-not-allowed"
+      onDoubleClick={(event) => {
+        if (!disabled && !question.multiSelect && option.selected) {
+          event.currentTarget.form?.requestSubmit();
+        }
+      }}
     >
       <span className="flex h-5 items-center">
         {question.multiSelect ? (
