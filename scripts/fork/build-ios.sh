@@ -830,6 +830,7 @@ fork_ios_meta_write "$FORK_IOS_STAGED_META" \
   "team_id=$team_id" \
   "bundle_id=$T3CODE_IOS_PERSONAL_TEAM_BUNDLE_ID"
 echo "build-ios: staged $FORK_IOS_STAGED_APP (${commit:0:10}, expires ${profile_expires:-unknown})"
+if [ "${FORK_IOS_UPDATE_LOCKED:-}" != 1 ]; then fork_report_devices; fi
 
 if [ "$mode" = "stage" ]; then
   exit 0
@@ -846,4 +847,5 @@ fork_ios_meta_write "$FORK_IOS_INSTALLED_META" \
   "profile_expires=$profile_expires" \
   "installed_at=$installed_at"
 rm -f "$FORK_STATE_DIR/ios-expiry-warned"
+fork_report_devices
 echo "build-ios: installed ${commit:0:10} on $device_udid"

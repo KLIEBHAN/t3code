@@ -148,4 +148,5 @@ fi
 rm -rf "$FORK_STAGED_APP"
 mkdir -p "$(dirname "$FORK_STAGED_APP")"
 mv "$incoming" "$FORK_STAGED_APP"
+if [ "${FORK_UPDATE_LOCKED:-}" != 1 ]; then fork_report_devices; fi
 echo "fetch: staged $FORK_STAGED_APP"

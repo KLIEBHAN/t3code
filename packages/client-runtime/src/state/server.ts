@@ -1714,6 +1714,13 @@ export function createServerEnvironmentAtoms<R, E>(
       tag: WS_METHODS.serverGetProviderRuntimeModeLimits,
       staleTimeMs: 5_000,
     }),
+    forkDeviceUpdates: createEnvironmentRpcQueryAtomFamily(runtime, {
+      label: "environment-data:server:fork-device-updates",
+      tag: WS_METHODS.serverForkDeviceUpdates,
+      staleTimeMs: 5_000,
+      idleTtlMs: 0,
+      refreshIntervalMs: 60_000,
+    }),
     traceDiagnostics: createEnvironmentRpcQueryAtomFamily(runtime, {
       label: "environment-data:server:trace-diagnostics",
       tag: WS_METHODS.serverGetTraceDiagnostics,

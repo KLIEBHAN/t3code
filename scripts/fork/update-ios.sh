@@ -244,4 +244,5 @@ if [ -n "$installed_expires" ] && [ "$((installed_expires - now))" -le "$warn_se
   fi
 fi
 
+fork_report_devices
 exit "$status"

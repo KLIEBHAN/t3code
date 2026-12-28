@@ -1,4 +1,4 @@
-import type { ServerProvider } from "@t3tools/contracts/server";
+import type { ForkDeviceUpdates, ServerConfig, ServerProvider } from "@t3tools/contracts/server";
 import { formatModelSlugName, resolveSelectableModel } from "@t3tools/shared/model";
 import { monitorHoldsWakeCompletion } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 import * as DateTime from "effect/DateTime";
@@ -342,3 +342,42 @@ export function inboxRows(
     select,
   };
 }
+
+// Fork: both clients show the same short revision and only locally verified PR numbers.
+export function deviceUpdateRows(report: ForkDeviceUpdates) {
+  type Build = NonNullable<ForkDeviceUpdates["mac"]["installed"]>;
+  const name = (build: Build) =>
+    [build.version, build.commit.slice(0, 10)].filter(Boolean).join(" · ");
+  const prs = (build: Build, previous?: Build | null) =>
+    build.pullRequests
+      .filter((number) => !previous?.pullRequests.includes(number))
+      .map((number) => `#${number}`)
+      .join(" · ");
+  const row = (device: "Mac" | "iPhone", { installed, staged }: ForkDeviceUpdates["mac"]) => ({
+    device,
+    installed: installed ? name(installed) : "No installation reported",
+    included: installed ? prs(installed) || "History unavailable" : "",
+    staged: staged ? name(staged) : null,
+    available: staged ? prs(staged, installed) || null : null,
+  });
+  return [row("Mac", report.mac), ...(report.iphone ? [row("iPhone", report.iphone)] : [])];
+}
+
+/* oxlint-disable t3code/no-untranslated-copy -- Fork copy stays English outside upstream catalogs. */
+export const inboxSections = [
+  { value: "Inbox", label: "Inbox" },
+  { value: "Updates", label: "Updates" },
+] as const;
+export type InboxSection = (typeof inboxSections)[number]["value"];
+
+export function updateReportUnavailable(
+  connected: boolean,
+  config: Pick<ServerConfig, "forkDeviceUpdates">,
+  permitted: boolean,
+) {
+  if (!connected) return "Reconnect to see this environment’s update report.";
+  if (!config.forkDeviceUpdates) return "This server doesn’t support update reports.";
+  if (!permitted) return "You need diagnostics access to view this report.";
+  return null;
+}
+/* oxlint-enable t3code/no-untranslated-copy */

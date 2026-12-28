@@ -5,6 +5,8 @@ import { latestExchange, turnItemMessages } from "@t3tools/client-runtime/state/
 import {
   anchorInboxRow,
   inboxRows,
+  inboxSections,
+  type InboxSection,
   NO_OPEN_ROW,
   replyIsComposerCommand,
 } from "@t3tools/client-runtime/state/needs-you";
@@ -39,6 +41,8 @@ import { EmptyState } from "../../components/ui/EmptyState";
 import { ListSection } from "../../components/ui/ListSection";
 import { ScreenContent } from "../../components/ui/ScreenContent";
 import { ScreenScrollView } from "../../components/ui/ScreenScrollView";
+import { SegmentedControl } from "../../components/ui/SegmentedControl";
+import { InboxUpdates } from "./InboxUpdates";
 import { SheetHeader } from "../../components/ui/SheetHeader";
 import { useReduceMotionEnabled } from "../../lib/appState";
 import { makeQueuedMessageMetadata } from "../../lib/commandMetadata";
@@ -94,6 +98,7 @@ export function NeedsYouSheet() {
   const reduceMotion = useReduceMotionEnabled();
   const actions = useThreadListActions();
   const notice = useThreadUndoNotice();
+  const [section, setSection] = useState<InboxSection>("Inbox");
   const [stored, setRow] = useState(NO_OPEN_ROW);
   const { row, waiting, finished, shortcuts, select } = inboxRows(
     stored,
@@ -235,7 +240,10 @@ export function NeedsYouSheet() {
                   <Pressable
                     accessibilityRole="button"
                     accessibilityLabel={shortcut.label}
-                    onPress={() => setRow(shortcut.jump())}
+                    onPress={() => {
+                      setSection("Inbox");
+                      setRow(shortcut.jump());
+                    }}
                     className="min-h-[44px] min-w-[44px] items-center justify-center px-2 active:opacity-70 android:min-h-[48px]"
                   >
                     {shortcut.kind !== "arrivals" &&
@@ -270,6 +278,7 @@ export function NeedsYouSheet() {
       />
       <ScreenContent avoidsKeyboard>
         <ScreenScrollView
+          key={section}
           ref={scroll}
           style={{ flex: 1 }}
           contentInsetAdjustmentBehavior="automatic"
@@ -299,26 +308,45 @@ export function NeedsYouSheet() {
           }}
         >
           <View ref={content} collapsable={false} className="gap-6">
-            {waiting.length + finished.length === 0 ? (
-              <Animated.View entering={rowMotion.entering}>
-                <EmptyState
-                  variant="plain"
-                  title="Nothing needs you"
-                  detail="When a thread asks a question, needs an approval or finishes, it shows here."
-                />
-              </Animated.View>
-            ) : null}
-            {waiting.length === 0 ? null : (
-              <ListSection separated title={`Waiting for you (${waiting.length})`}>
-                {waiting.map(renderRow)}
-              </ListSection>
-            )}
-            {finished.length === 0 ? null : (
-              <Animated.View layout={rowMotion.layout} className="overflow-hidden">
-                <ListSection separated title={`Finished (${finished.length})`}>
-                  {finished.map(renderRow)}
-                </ListSection>
-              </Animated.View>
+            <SegmentedControl<InboxSection>
+              role="tab"
+              options={inboxSections}
+              selected={section}
+              onSelect={(value) => {
+                if (value !== section) {
+                  Keyboard.dismiss();
+                  setAnchor(undefined);
+                  setSpacing(undefined);
+                  setSection(value);
+                }
+              }}
+            />
+            {section === "Updates" ? (
+              <InboxUpdates />
+            ) : (
+              <>
+                {waiting.length + finished.length === 0 ? (
+                  <Animated.View entering={rowMotion.entering}>
+                    <EmptyState
+                      variant="plain"
+                      title="Nothing needs you"
+                      detail="When a thread asks a question, needs an approval or finishes, it shows here."
+                    />
+                  </Animated.View>
+                ) : null}
+                {waiting.length === 0 ? null : (
+                  <ListSection separated title={`Waiting for you (${waiting.length})`}>
+                    {waiting.map(renderRow)}
+                  </ListSection>
+                )}
+                {finished.length === 0 ? null : (
+                  <Animated.View layout={rowMotion.layout} className="overflow-hidden">
+                    <ListSection separated title={`Finished (${finished.length})`}>
+                      {finished.map(renderRow)}
+                    </ListSection>
+                  </Animated.View>
+                )}
+              </>
             )}
           </View>
         </ScreenScrollView>

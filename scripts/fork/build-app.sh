@@ -97,5 +97,6 @@ codesign --verify --deep --strict "$app"
 rm -rf "$FORK_STAGED_APP"
 mkdir -p "$(dirname "$FORK_STAGED_APP")"
 mv "$app" "$FORK_STAGED_APP"
+if [ "${FORK_UPDATE_LOCKED:-}" != 1 ]; then fork_report_devices; fi
 rm -rf "$out"
 echo "build: staged $FORK_STAGED_APP"

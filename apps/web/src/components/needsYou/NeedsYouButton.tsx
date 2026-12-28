@@ -10,18 +10,20 @@ import {
 import { SidebarHeaderIconButton } from "../sidebar/SidebarThreadHeader";
 import { Badge } from "../ui/badge";
 
-/** Fork: shows only while the list has something, and counts only what waits on the user. */
+/** Fork: counts only what waits on the user. */
 export function NeedsYouButton() {
   const count = useAtomValue(threadsNeedingYouAtom, (threads) => threads.length);
   const finished = useAtomValue(finishedUnreadThreadsAtom, (threads) => threads.length);
-  if (count + finished === 0) return null;
+
   return (
     // The button clips its overflow, so the count sits beside it.
     <span className="relative flex motion-safe:animate-step-in">
       <SidebarHeaderIconButton
         label={
           count === 0
-            ? "Finished threads"
+            ? finished
+              ? "Finished threads"
+              : "Needs you"
             : count === 1
               ? "1 thread needs you"
               : `${count} threads need you`

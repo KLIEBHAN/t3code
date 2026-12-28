@@ -355,6 +355,7 @@ import * as PullRequestSyncReactor from "./orchestration-v2/PullRequestSyncReact
 import * as SourceControlDiscovery from "./sourceControl/SourceControlDiscovery.ts";
 import * as OtlpEndpointCheck from "./observability/OtlpEndpointCheck.ts";
 // Fork: draft completion.
+import { readForkDeviceUpdates } from "./forkDeviceUpdates.ts";
 import * as DraftCompletion from "./draftCompletion/DraftCompletion.ts";
 import * as TextGenerators from "./textGeneration/TextGenerators.ts";
 import * as SourceControlRepositoryService from "./sourceControl/SourceControlRepositoryService.ts";
@@ -2440,6 +2441,7 @@ export const layerServerConfigWsRpc = (options: {
           auth,
           cwd: config.cwd,
           hostname: yield* HostProcess.Hostname,
+          forkDeviceUpdates: (yield* HostProcess.Platform) === "darwin",
           homeDirectory: yield* HostProcess.HomeDirectory,
           keybindingsConfigPath: config.keybindingsConfigPath,
           keybindings: keybindingsConfig.keybindings,
@@ -4492,6 +4494,7 @@ const layerWsRpc = (
               traceFilePath: config.serverTracePath,
               maxFiles: config.traceMaxFiles,
             }),
+          [WS_METHODS.serverForkDeviceUpdates]: () => readForkDeviceUpdates(),
           [WS_METHODS.serverGetProcessDiagnostics]: (_input) => processDiagnostics.read,
           [WS_METHODS.serverGetHostResources]: (_input) => hostResources.read,
           [WS_METHODS.serverGetProcessResourceHistory]: (input) =>

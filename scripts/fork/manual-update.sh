@@ -42,10 +42,7 @@ else
   echo "[$(date '+%Y-%m-%d %H:%M:%S')] update: manual run" >>"$log"
 fi
 before="$(fork_app_commit "$FORK_APP_PATH")"
-version_of() {
-  plutil -extract CFBundleShortVersionString raw "$1/Contents/Info.plist" 2>/dev/null || true
-}
-current="$(version_of "$FORK_APP_PATH")"
+current="$(fork_app_version "$FORK_APP_PATH")"
 
 # Every line goes to the log; a few also become the progress line. The last
 # line is update.sh's exit code, added below.
@@ -117,9 +114,9 @@ else
   status=current
 fi
 if [ "$status" = waiting ]; then
-  version="$(version_of "$FORK_STAGED_APP")"
+  version="$(fork_app_version "$FORK_STAGED_APP")"
 else
-  version="$(version_of "$FORK_APP_PATH")"
+  version="$(fork_app_version "$FORK_APP_PATH")"
 fi
 summary="status=$status version=$version current=$current runs=$runs host=$FORK_BUILD_HOST"
 # Written in one step, so the app never reads half a line.
