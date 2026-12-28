@@ -105,6 +105,7 @@ apps/web/src/components/Sidebar.tsx
 apps/web/src/components/Sidebar.search.fork.browser.test.tsx
 apps/web/src/components/sidebar/SidebarThreadHeader.tsx
 apps/web/src/components/sidebar/SidebarThreadRow.tsx
+apps/web/src/components/chat/ThreadVisitWatermark.tsx
 apps/web/src/components/chat/ThreadVisitWatermark.browser.test.tsx
 apps/web/test/fakeEnvironment.ts
 apps/mobile/src/features/home/HomeRouteScreen.tsx
