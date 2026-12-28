@@ -46,7 +46,7 @@ export function InboxUpdates() {
 function HostUpdates({
   config,
 }: {
-  config: Pick<ServerConfig, "forkDeviceUpdates" | "environment">;
+  config: Pick<ServerConfig, "forkDeviceUpdates" | "forkDeviceUpdateControls" | "environment">;
 }) {
   const { environmentId, label } = config.environment;
   const { connection } = useEnvironmentConnection(environmentId);
@@ -59,7 +59,11 @@ function HostUpdates({
   const runUpdate = useAtomCommand(serverEnvironment.runForkDeviceUpdate);
   const [submitting, setSubmitting] = useState<ForkDeviceUpdateAction | null>(null);
   const nowMs = Date.parse(`${useNowMinute()}Z`);
-  const actions = forkUpdateActionState(data, canMaintain);
+  const actions = forkUpdateActionState(
+    data,
+    canMaintain,
+    config.forkDeviceUpdateControls === true,
+  );
   const activeAction = actions.activeAction;
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- poll the host report while a detached updater run is active

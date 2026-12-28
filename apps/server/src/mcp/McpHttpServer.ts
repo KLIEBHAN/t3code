@@ -136,6 +136,8 @@ import * as MessageHandlers from "./toolkits/message/handlers.ts";
 import * as AskUserHandlers from "./toolkits/askUser/handlers.ts";
 import { applyForkToolHardening, normalizeForkToolArguments } from "./toolHardening.fork.ts";
 import { AskUserToolkit } from "./toolkits/askUser/tools.ts";
+import * as ForkUpdatesHandlers from "./toolkits/forkUpdates/handlers.ts";
+import { ForkUpdatesToolkit } from "./toolkits/forkUpdates/tools.ts";
 import { HtmlPreviewTool, HtmlPreviewToolkit, HtmlRenderToolkit } from "./toolkits/html/tools.ts";
 import { MCP_HTTP_PATH } from "../httpCors.ts";
 import { requestUrl } from "../requestUrl.ts";
@@ -1721,6 +1723,12 @@ const layerAskUserToolkit = servedToolkitRegistration(AskUserToolkit, AskUserHan
   Layer.provide(UserQuestions.layer),
 );
 
+// Fork: read and trigger macOS/iPhone fork device updates.
+const layerForkUpdatesToolkit = servedToolkitRegistration(
+  ForkUpdatesToolkit,
+  ForkUpdatesHandlers.layer,
+).pipe(Layer.provide(ThreadCommandExecutor.layer));
+
 const layerWorktreeToolkitRegistration = servedToolkitRegistration(
   WorktreeToolkit,
   WorktreeHandlers.layer,
@@ -1844,6 +1852,7 @@ export const layerTools = Layer.mergeAll(
   layerHtmlToolkit,
   layerMessageToolkit,
   layerAskUserToolkit,
+  layerForkUpdatesToolkit,
 );
 
 const enabledWhenFallbackClient = {

@@ -71,7 +71,11 @@ function HostUpdates({
   const [notice, setNotice] = useState<string | null>(null);
   const nowMs = useNowMinuteMs();
   const host = config.environment.label;
-  const actions = forkUpdateActionState(data, canMaintain);
+  const actions = forkUpdateActionState(
+    data,
+    canMaintain,
+    config.forkDeviceUpdateControls === true,
+  );
   const activeAction = actions.activeAction;
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- poll the host report while a detached updater run is active

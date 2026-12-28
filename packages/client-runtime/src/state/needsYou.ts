@@ -451,12 +451,16 @@ export function deviceUpdateRows(
   return [row("Mac", report.mac), ...(report.iphone ? [row("iPhone", report.iphone)] : [])];
 }
 
-export function forkUpdateActionState(report: ForkDeviceUpdates | null, canMaintain: boolean) {
+export function forkUpdateActionState(
+  report: ForkDeviceUpdates | null,
+  canMaintain: boolean,
+  supportsControls = false,
+) {
   const control = report?.control;
   const available = new Set(control?.availableActions ?? []);
   const busy = control?.activeAction != null;
   return {
-    canCheck: canMaintain && !busy && (control ? available.has("check") : true),
+    canCheck: canMaintain && !busy && (control ? available.has("check") : supportsControls),
     canInstallMac:
       canMaintain && !busy && available.has("install_mac") && report?.mac.staged != null,
     canInstallIphone: canMaintain && !busy && available.has("install_iphone"),

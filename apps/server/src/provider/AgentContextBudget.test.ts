@@ -36,6 +36,7 @@ import * as IssueTrackerConnections from "../issue/IssueTrackerConnections.ts";
 import * as IssueTrackerRegistry from "../issue/IssueTrackerRegistry.ts";
 import * as LaunchNotices from "../mcp/LaunchNotices.ts";
 import * as McpHttpServer from "../mcp/McpHttpServer.ts";
+import * as ForkDeviceUpdates from "../forkDeviceUpdates.ts";
 import { stripForkToolHardening } from "../mcp/toolHardening.fork.ts";
 import * as McpInvocationContext from "../mcp/McpInvocationContext.ts";
 import * as McpSessionRegistryTestkit from "../mcp/McpSessionRegistry.testkit.ts";
@@ -314,6 +315,7 @@ const layerPeersAndHandoff = Layer.mergeAll(
 const layerAdvertisedTools = McpHttpServer.layerTools.pipe(
   Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
   Layer.provide(PullRequestSyncReactor.layer),
+  Layer.provide(ForkDeviceUpdates.layer),
   Layer.provide(layerPeersAndHandoff),
 );
 
@@ -374,8 +376,13 @@ it.layer(layerAdvertisedTools)("AgentContextBudget", (it) => {
         mcpToolListJsonBytes: utf8Bytes(
           JSON.stringify(
             mcp.tools
-              // Fork: its own tool stays out, or every upstream change to the budget file conflicts.
-              .filter(({ tool }) => tool.name !== "t3_ask_user")
+              // Fork: its own tools stay out, or every upstream change to the budget file conflicts.
+              .filter(
+                ({ tool }) =>
+                  tool.name !== "t3_ask_user" &&
+                  tool.name !== "t3_fork_device_updates_read" &&
+                  tool.name !== "t3_fork_device_update_run",
+              )
               // No agent in a thread is offered these, so they cost no agent any context.
               .filter(({ annotations }) => {
                 const enabledWhen = Context.getOrUndefined(annotations, McpSchema.EnabledWhen);

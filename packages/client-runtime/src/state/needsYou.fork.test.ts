@@ -164,6 +164,22 @@ it("formats iOS provisioning profile expiry tones and gates update actions by sc
     canInstallMac: true,
     canInstallIphone: true,
   });
+  const legacyReport = { reportedAt: report.reportedAt, mac: report.mac, iphone: report.iphone };
+  expect(forkUpdateActionState(legacyReport, true, false)).toMatchObject({
+    canCheck: false,
+    canInstallMac: false,
+    canInstallIphone: false,
+  });
+  expect(forkUpdateActionState(null, true, false)).toMatchObject({
+    canCheck: false,
+    canInstallMac: false,
+    canInstallIphone: false,
+  });
+  expect(forkUpdateActionState(null, true, true)).toMatchObject({
+    canCheck: true,
+    canInstallMac: false,
+    canInstallIphone: false,
+  });
   expect(
     forkUpdateActionState(
       {

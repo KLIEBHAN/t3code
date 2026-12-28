@@ -1281,6 +1281,7 @@ export class ForkDeviceUpdateError extends Schema.TaggedError<ForkDeviceUpdateEr
 
 export const ServerConfig = Schema.Struct({
   forkDeviceUpdates: Schema.optionalKey(Schema.Boolean),
+  forkDeviceUpdateControls: Schema.optionalKey(Schema.Boolean),
   environment: ExecutionEnvironmentDescriptor,
   auth: ServerAuthDescriptor,
   cwd: TrimmedNonEmptyString,

@@ -2442,6 +2442,7 @@ export const layerServerConfigWsRpc = (options: {
           cwd: config.cwd,
           hostname: yield* HostProcess.Hostname,
           forkDeviceUpdates: (yield* HostProcess.Platform) === "darwin",
+          forkDeviceUpdateControls: (yield* HostProcess.Platform) === "darwin",
           homeDirectory: yield* HostProcess.HomeDirectory,
           keybindingsConfigPath: config.keybindingsConfigPath,
           keybindings: keybindingsConfig.keybindings,
@@ -5416,8 +5417,4 @@ export const layer = Layer.unwrap(
       ),
     );
   }),
-).pipe(
-  Layer.provide(NpmRelease.layer),
-  Layer.provide(DraftCompletion.layer),
-  Layer.provide(ForkDeviceUpdates.layer),
-);
+).pipe(Layer.provide(NpmRelease.layer), Layer.provide(DraftCompletion.layer));
