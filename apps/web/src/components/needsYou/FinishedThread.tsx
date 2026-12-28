@@ -42,6 +42,7 @@ export function FinishedThread({
   heading,
   actions,
   open,
+  advancing,
   onOpenChange,
   onOpenThread,
 }: {
@@ -51,6 +52,7 @@ export function FinishedThread({
   heading: ReactNode;
   actions: ReactNode;
   open: boolean;
+  advancing: boolean;
   onOpenChange: (open: boolean) => void;
   onOpenThread: () => void;
 }) {
@@ -61,12 +63,12 @@ export function FinishedThread({
           {heading}
           <ChevronDownIcon
             aria-hidden
-            className="size-4 shrink-0 text-muted-foreground transition-transform group-data-panel-open:rotate-180"
+            className="size-4 shrink-0 text-muted-foreground transition-transform duration-200 ease-out motion-reduce:transition-none group-data-panel-open:rotate-180"
           />
         </CollapsibleTrigger>
         {actions}
       </div>
-      <CollapsiblePanel>
+      <CollapsiblePanel animate={!advancing}>
         <FinishedAnswer
           thread={thread}
           threadRef={threadRef}
@@ -192,7 +194,7 @@ function FinishedAnswer({
 
   return (
     <form
-      className="flex flex-col gap-3 p-4"
+      className="flex flex-col gap-3 p-4 motion-safe:animate-step-in"
       onSubmit={(event) => {
         event.preventDefault();
         sendDraft();

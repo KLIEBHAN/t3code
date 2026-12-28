@@ -142,7 +142,7 @@ export const NO_OPEN_ROW: InboxOpenRow = { keys: [], open: undefined, jumpedTo: 
  * Once the open row leaves the list, the one after it opens, or the first if it was the last.
  * `opensItself` is the row that opens while none has been open yet.
  */
-export function advanceInboxOpenRow(
+function advanceInboxOpenRow(
   row: InboxOpenRow,
   keys: ReadonlyArray<string>,
   opensItself?: string,
@@ -158,16 +158,22 @@ export function advanceInboxOpenRow(
 
 /** Keep the cards in place until the active thread leaves or the user asks to see new arrivals.
  * Only the keys are retained. The contents and available actions always come from live threads. */
-export function desktopInboxRows(
+export function inboxRows(
   previous: InboxOpenRow,
   waiting: ReadonlyArray<EnvironmentThreadShell>,
   finished: ReadonlyArray<EnvironmentThreadShell>,
+  surface: "desktop" | "mobile",
 ) {
   const rows = new Map<string, { thread: EnvironmentThreadShell; waiting: boolean }>();
   // A thread finishing after a question is a new notification.
   const add = (thread: EnvironmentThreadShell, waiting: boolean) => {
     const key = scopedThreadKey(scopeThreadRef(thread.environmentId, thread.id));
-    rows.set(`${waiting ? "waiting" : "finished"}:${key}`, { thread, waiting });
+    // Mobile presents one request at a time. A follow-up question needs its own tap guard.
+    const request =
+      waiting && surface === "mobile"
+        ? `@${thread.source.pendingRuntimeRequest?.id ?? thread.pendingUserInputAt}`
+        : "";
+    rows.set(`${waiting ? "waiting" : "finished"}:${key}${request}`, { thread, waiting });
   };
   for (const thread of waiting) add(thread, true);
   for (const thread of finished) add(thread, false);
@@ -176,9 +182,13 @@ export function desktopInboxRows(
   const keys = hold ? previous.keys.filter((key) => rows.has(key)) : [...rows.keys()];
   // Don't skip past a newly arrived question to expand the next finished thread.
   const row =
-    !hold && waiting.length > 0 && previous.open !== undefined
-      ? { keys, open: keys[0], jumpedTo: previous.open === null ? null : keys[0]! }
-      : advanceInboxOpenRow(previous, keys, keys[0]);
+    !hold && waiting.length > 0 && previous.open != null
+      ? { keys, open: keys[0], jumpedTo: keys[0]! }
+      : advanceInboxOpenRow(
+          previous,
+          keys,
+          surface === "desktop" || waiting.length > 0 ? keys[0] : undefined,
+        );
   const visible = keys.map((key) => ({ key, ...rows.get(key)! }));
   const showNew = (): InboxOpenRow => {
     const shown = new Set(keys);

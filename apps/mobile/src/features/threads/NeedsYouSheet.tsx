@@ -3,7 +3,7 @@ import { useAtomValue } from "@effect/atom-react";
 import { useNavigation } from "@react-navigation/native";
 import { latestExchange, turnItemMessages } from "@t3tools/client-runtime/state/draft-completion";
 import {
-  advanceInboxOpenRow,
+  inboxRows,
   NO_OPEN_ROW,
   replyIsComposerCommand,
 } from "@t3tools/client-runtime/state/needs-you";
@@ -20,6 +20,7 @@ import {
   View,
   type ViewInstance,
 } from "react-native";
+import Animated, { FadeIn, FadeOut, ReduceMotion } from "react-native-reanimated";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { AppText as Text } from "../../components/ui/AppText";
@@ -29,6 +30,7 @@ import { ListSection } from "../../components/ui/ListSection";
 import { ScreenContent } from "../../components/ui/ScreenContent";
 import { ScreenScrollView } from "../../components/ui/ScreenScrollView";
 import { SheetHeader } from "../../components/ui/SheetHeader";
+import { useReduceMotionEnabled } from "../../lib/appState";
 import { makeQueuedMessageMetadata } from "../../lib/commandMetadata";
 import { scopedThreadKey } from "../../lib/scopedEntities";
 import { NativeLayoutObserver } from "../../native/NativeLayoutObserver";
@@ -62,11 +64,14 @@ import {
 } from "./NeedsYouRow";
 import { useThreadSuggestions } from "./useThreadSuggestions";
 import { WaitingThreadRow } from "./WaitingThreadRow";
+import { THREAD_LIST_ROW_LAYOUT } from "./threadListAnimations";
 
 const ANSWER_MAX_HEIGHT = 280;
 /** The send button under an answer field, with the gaps around it. */
 const SEND_BUTTON_SPACE = 72;
 const LIST_PADDING_TOP = 8;
+const ENTER = FadeIn.duration(180).reduceMotion(ReduceMotion.System);
+const EXIT = FadeOut.duration(100).reduceMotion(ReduceMotion.System);
 
 /**
  * Fork: the open questions and approvals of all threads, answered here one after the other, and
@@ -76,23 +81,26 @@ export function NeedsYouSheet() {
   const navigation = useNavigation();
   const insets = useSafeAreaInsets();
   const paddingBottom = Math.max(insets.bottom, 18) + 18;
-  const waiting = useAtomValue(threadsNeedingYouAtom);
-  const finished = useAtomValue(finishedUnreadThreadsAtom);
+  const reduceMotion = useReduceMotionEnabled();
   const actions = useThreadListActions();
   const notice = useThreadUndoNotice();
-  // The key names the request, or a thread that asks again would take the place of the one being
-  // read.
-  const waitingKeys = waiting.map(
-    ({ environmentId, id, source, pendingUserInputAt }) =>
-      `${scopedThreadKey(environmentId, id)}@${source.pendingRuntimeRequest?.id ?? pendingUserInputAt}`,
-  );
-  const finishedKeys = finished.map(({ environmentId, id }) => scopedThreadKey(environmentId, id));
-  const keys = [...waitingKeys, ...finishedKeys];
   const [stored, setRow] = useState(NO_OPEN_ROW);
-  const row = advanceInboxOpenRow(stored, keys, waitingKeys[0]);
+  const { row, waiting, finished, newCount, showNew } = inboxRows(
+    stored,
+    useAtomValue(threadsNeedingYouAtom),
+    useAtomValue(finishedUnreadThreadsAtom),
+    "mobile",
+  );
   if (row !== stored) setRow(row);
   const toggle = (key: string) =>
     setRow({ ...row, open: key === row.open ? null : key, jumpedTo: null });
+  const rowMotion = reduceMotion
+    ? {}
+    : {
+        layout: THREAD_LIST_ROW_LAYOUT,
+        entering: ENTER,
+        exiting: EXIT,
+      };
 
   const content = useRef<ViewInstance>(null);
   // The sheet's glass bar on iOS covers the top of the list; Android draws it above.
@@ -109,6 +117,7 @@ export function NeedsYouSheet() {
         const end = LIST_PADDING_TOP + height + paddingBottom - viewportHeight.current;
         scroll.current?.scrollTo({
           y: Math.max(-barHeight.current, Math.min(y - barHeight.current, end)),
+          animated: !reduceMotion,
         });
       }),
     );
@@ -118,7 +127,26 @@ export function NeedsYouSheet() {
   const scrollOffset = useRef(0);
   const scrollBy = (distance: number, animated: boolean) =>
     scroll.current?.scrollTo({ y: scrollOffset.current + distance, animated });
-  const revealSend = useEffectEvent(() => scrollBy(SEND_BUTTON_SPACE, true));
+  const renderRow = ({ key, thread, waiting: pending }: (typeof waiting)[number]) => {
+    const Row = pending ? WaitingThreadRow : FinishedThreadRow;
+    return (
+      <Animated.View
+        key={key}
+        {...rowMotion}
+        className="overflow-hidden"
+        onLayout={key === row.jumpedTo ? showRow : undefined}
+      >
+        <Row
+          thread={thread}
+          actions={actions}
+          open={key === row.open}
+          onToggle={() => toggle(key)}
+          onGrow={(height) => scrollBy(height, false)}
+        />
+      </Animated.View>
+    );
+  };
+  const revealSend = useEffectEvent(() => scrollBy(SEND_BUTTON_SPACE, !reduceMotion));
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- subscribes to the native keyboard, which covers the send button: the scroll view only brings the field itself into view
   useEffect(() => {
     // The event repeats when the open keyboard changes its height.
@@ -141,7 +169,21 @@ export function NeedsYouSheet() {
         title="Needs you"
         onClose={() => navigation.goBack()}
         trailing={
-          notice ? <Button tone="text" label="Undo" onPress={() => void notice.undo()} /> : null
+          notice || newCount > 0 ? (
+            <View className="flex-row items-center">
+              {newCount > 0 ? (
+                <Animated.View
+                  entering={reduceMotion ? undefined : ENTER}
+                  accessibilityLiveRegion="polite"
+                >
+                  <Button tone="text" label={`${newCount} new`} onPress={() => setRow(showNew())} />
+                </Animated.View>
+              ) : null}
+              {notice ? (
+                <Button tone="text" label="Undo" onPress={() => void notice.undo()} />
+              ) : null}
+            </View>
+          ) : null
         }
       />
       <ScreenContent avoidsKeyboard>
@@ -173,47 +215,25 @@ export function NeedsYouSheet() {
         >
           <View ref={content} collapsable={false} className="gap-6">
             {waiting.length + finished.length === 0 ? (
-              <EmptyState
-                variant="plain"
-                title="Nothing needs you"
-                detail="When a thread asks a question, needs an approval or finishes, it shows here."
-              />
+              <Animated.View entering={rowMotion.entering}>
+                <EmptyState
+                  variant="plain"
+                  title="Nothing needs you"
+                  detail="When a thread asks a question, needs an approval or finishes, it shows here."
+                />
+              </Animated.View>
             ) : null}
             {waiting.length === 0 ? null : (
               <ListSection separated title={`Waiting for you (${waiting.length})`}>
-                {waiting.map((thread, index) => {
-                  const key = waitingKeys[index]!;
-                  return (
-                    <View key={key} onLayout={key === row.jumpedTo ? showRow : undefined}>
-                      <WaitingThreadRow
-                        thread={thread}
-                        actions={actions}
-                        open={key === row.open}
-                        onToggle={() => toggle(key)}
-                        onGrow={(height) => scrollBy(height, false)}
-                      />
-                    </View>
-                  );
-                })}
+                {waiting.map(renderRow)}
               </ListSection>
             )}
             {finished.length === 0 ? null : (
-              <ListSection separated title={`Finished (${finished.length})`}>
-                {finished.map((thread, index) => {
-                  const key = finishedKeys[index]!;
-                  return (
-                    <View key={key} onLayout={key === row.jumpedTo ? showRow : undefined}>
-                      <FinishedThreadRow
-                        thread={thread}
-                        actions={actions}
-                        open={key === row.open}
-                        onToggle={() => toggle(key)}
-                        onGrow={(height) => scrollBy(height, false)}
-                      />
-                    </View>
-                  );
-                })}
-              </ListSection>
+              <Animated.View layout={rowMotion.layout} className="overflow-hidden">
+                <ListSection separated title={`Finished (${finished.length})`}>
+                  {finished.map(renderRow)}
+                </ListSection>
+              </Animated.View>
             )}
           </View>
         </ScreenScrollView>

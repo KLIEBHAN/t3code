@@ -17,7 +17,7 @@ export function NeedsYouButton() {
   if (count + finished === 0) return null;
   return (
     // The button clips its overflow, so the count sits beside it.
-    <span className="relative flex">
+    <span className="relative flex motion-safe:animate-step-in">
       <SidebarHeaderIconButton
         label={
           count === 0
@@ -31,7 +31,10 @@ export function NeedsYouButton() {
         <InboxIcon />
       </SidebarHeaderIconButton>
       {count === 0 ? null : (
-        <span aria-hidden className="pointer-events-none absolute -top-1 -right-1 flex">
+        <span
+          aria-hidden
+          className="pointer-events-none absolute -top-1 -right-1 flex motion-safe:animate-step-in"
+        >
           <Badge size="sm">{count > 9 ? "9+" : count}</Badge>
         </span>
       )}
