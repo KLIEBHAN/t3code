@@ -21,7 +21,14 @@ import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import { useRouter } from "@tanstack/react-router";
 import { useMessages } from "gt-react";
-import { AppWindowIcon, ArrowLeftIcon, CircleCheckIcon, InboxIcon, Undo2Icon } from "lucide-react";
+import {
+  AppWindowIcon,
+  ArrowLeftIcon,
+  CircleCheckIcon,
+  HistoryIcon,
+  InboxIcon,
+  Undo2Icon,
+} from "lucide-react";
 import { type MouseEvent, type ReactNode, useEffect, useId, useRef, useState } from "react";
 
 import { requestConfirmDialog } from "~/confirmDialog";
@@ -80,9 +87,11 @@ export function NeedsYouDialog() {
   const [detail, setDetail] = useState<ScopedThreadRef | null>(null);
   const detailTitle = useQuietThreadShellSelector(detail, (thread) => thread?.title ?? "Thread");
   const { settleThread, snoozeThread } = useThreadActions();
-  const notice = useThreadUndoNotice((s) => s.notice);
+  const notice = useThreadUndoNotice(({ notice }) =>
+    notice?.action === "Snoozed" || notice?.action === "Settled" ? notice : null,
+  );
   const [stored, setRow] = useState(NO_OPEN_ROW);
-  const { row, waiting, finished, shortcut, select } = inboxRows(
+  const { row, waiting, finished, shortcuts, select } = inboxRows(
     stored,
     useAtomValue(threadsNeedingYouAtom),
     useAtomValue(finishedUnreadThreadsAtom),
@@ -90,6 +99,7 @@ export function NeedsYouDialog() {
   );
   if (row !== stored) setRow(row);
   const focus = useInboxFocus(row);
+  const crowded = shortcuts.length + (notice ? 1 : 0) > 2;
   const router = useRouter();
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- links inside the embedded chat can navigate directly, bypassing openThread
   useEffect(() => {
@@ -144,29 +154,42 @@ export function NeedsYouDialog() {
       >
         <DialogHeader>
           <div className="flex min-h-8 items-center gap-2 pe-6 sm:min-h-7">
-            <DialogTitle>Needs you</DialogTitle>
-            <div className="flex min-w-0 flex-1" aria-live="polite" aria-atomic="true">
-              {shortcut ? (
-                <div className="min-w-0 motion-safe:transition-opacity motion-safe:duration-150 motion-safe:starting:opacity-0">
+            <DialogTitle>
+              <span className={crowded ? "max-[440px]:sr-only" : undefined}>Needs you</span>
+            </DialogTitle>
+            <div
+              className="flex min-w-0 flex-1 items-center gap-1"
+              aria-live="polite"
+              aria-atomic="true"
+            >
+              {shortcuts.map((shortcut) => (
+                <div
+                  key={shortcut.kind}
+                  className="grid min-w-0 grid-cols-1 motion-safe:transition-opacity motion-safe:duration-150 motion-safe:starting:opacity-0"
+                >
                   <Button
                     size="sm"
                     variant="secondary"
                     onClick={() => setRow(shortcut.jump())}
                     aria-label={shortcut.label}
                   >
-                    {shortcut.back ? <ArrowLeftIcon /> : <InboxIcon className="max-sm:hidden" />}
+                    {shortcut.kind === "back" && <ArrowLeftIcon />}
+                    {shortcut.kind === "restored" && <HistoryIcon />}
+                    {shortcut.kind === "arrivals" && <InboxIcon className="max-sm:hidden" />}
                     <span
                       key={shortcut.label}
                       className="max-w-[29vw] truncate tabular-nums motion-safe:animate-step-in"
                     >
-                      <span className="sm:hidden">{shortcut.compact}</span>
+                      {shortcut.kind === "arrivals" || shortcuts.length === 1 ? (
+                        <span className="text-xs sm:hidden">{shortcut.compact}</span>
+                      ) : null}
                       <span className="max-sm:hidden">{shortcut.label}</span>
                     </span>
                   </Button>
                 </div>
-              ) : null}
+              ))}
             </div>
-            {notice?.action === "Snoozed" || notice?.action === "Settled" ? (
+            {notice ? (
               <Button size="sm" variant="ghost" onClick={() => void notice.undo()}>
                 <Undo2Icon />
                 <span className="max-sm:sr-only">

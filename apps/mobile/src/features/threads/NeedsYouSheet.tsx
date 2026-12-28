@@ -32,6 +32,7 @@ import {
 import Animated, { FadeIn, FadeOut, ReduceMotion } from "react-native-reanimated";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
+import { SymbolView } from "../../components/ui/AppSymbol";
 import { AppText as Text } from "../../components/ui/AppText";
 import { Button } from "../../components/ui/Button";
 import { EmptyState } from "../../components/ui/EmptyState";
@@ -94,7 +95,7 @@ export function NeedsYouSheet() {
   const actions = useThreadListActions();
   const notice = useThreadUndoNotice();
   const [stored, setRow] = useState(NO_OPEN_ROW);
-  const { row, waiting, finished, shortcut, select } = inboxRows(
+  const { row, waiting, finished, shortcuts, select } = inboxRows(
     stored,
     useAtomValue(threadsNeedingYouAtom),
     useAtomValue(finishedUnreadThreadsAtom),
@@ -223,10 +224,11 @@ export function NeedsYouSheet() {
         title={editing?.thread.title ?? "Needs you"}
         onClose={() => navigation.goBack()}
         trailing={
-          notice || shortcut ? (
+          notice || shortcuts.length > 0 ? (
             <View className="flex-row items-center">
-              {shortcut ? (
+              {shortcuts.map((shortcut) => (
                 <Animated.View
+                  key={shortcut.kind}
                   entering={reduceMotion ? undefined : ENTER}
                   accessibilityLiveRegion="polite"
                 >
@@ -236,12 +238,21 @@ export function NeedsYouSheet() {
                     onPress={() => setRow(shortcut.jump())}
                     className="min-h-[44px] min-w-[44px] items-center justify-center px-2 active:opacity-70 android:min-h-[48px]"
                   >
-                    <Text textRole="footnote" className="font-t3-medium text-primary-text">
-                      {shortcut.compact}
-                    </Text>
+                    {shortcut.kind !== "arrivals" &&
+                    (shortcuts.length > 2 || (shortcuts.length > 1 && notice)) ? (
+                      <SymbolView
+                        name={shortcut.kind === "back" ? "arrow.left" : "arrow.uturn.backward"}
+                        size={18}
+                        tintColorClassName="accent-primary-text"
+                      />
+                    ) : (
+                      <Text textRole="footnote" className="font-t3-medium text-primary-text">
+                        {shortcut.compact}
+                      </Text>
+                    )}
                   </Pressable>
                 </Animated.View>
-              ) : null}
+              ))}
               {notice ? (
                 <Pressable
                   accessibilityRole="button"

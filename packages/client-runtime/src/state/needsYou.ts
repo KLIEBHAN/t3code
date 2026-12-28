@@ -271,8 +271,10 @@ export function inboxRows(
         );
   if (!hold && row.keys !== previous.keys) {
     const shown = new Set(previous.keys);
-    restored = keys.find((key) => key !== row.open && !shown.has(key) && unchanged(key)) ?? null;
+    restored =
+      keys.find((key) => key !== row.open && !shown.has(key) && unchanged(key)) ?? restored;
   }
+  if (restored === row.open) restored = null;
   const returnTo = hold ? resume : null;
   if (previous.resume !== returnTo || previous.restored !== restored) {
     row = { ...row, resume: returnTo, restored };
@@ -294,41 +296,47 @@ export function inboxRows(
     resume: null,
     restored: null,
   });
-  const destination = firstNew ?? row.restored ?? row.resume;
-  const shortcut = () => {
-    if (!destination) return null;
-    const back = destination === row.resume;
-    const label = back ? `Back to ${rows.get(destination)!.thread.title}` : "Show restored";
-    const count = rows.size - keys.length;
-    const done = count - approvals - questions;
-    const types = [
-      approvals && `${approvals} approval${approvals === 1 ? "" : "s"}`,
-      questions && `${questions} question${questions === 1 ? "" : "s"}`,
-      done && `${done} finished`,
-    ].filter(Boolean);
-    const extra = count - (approvals || questions || done);
-    return {
-      back,
-      label: firstNew ? types.join(" · ") : label,
-      compact: firstNew
-        ? extra
-          ? `${types[0]} +${extra}`
-          : types.join("")
-        : back
-          ? "Back"
-          : "Restored",
-      jump: (): InboxOpenRow => ({
+  // Jumping to a restored card must leave unrelated arrivals behind their count.
+  const shortcuts = [firstNew, row.restored, row.resume]
+    .filter((key): key is string => key != null)
+    .map((destination) => {
+      const back = destination === row.resume;
+      const reveal = destination === firstNew;
+      const jump = (): InboxOpenRow => ({
         ...select(destination, true),
-        keys: firstNew ? [...rows.keys()] : keys,
+        keys: reveal ? [...rows.keys()] : keys,
         resume: back ? null : (row.resume ?? row.open ?? null),
-      }),
-    };
-  };
+        restored: destination === row.restored ? null : row.restored,
+      });
+      if (!reveal) {
+        return {
+          kind: back ? "back" : "restored",
+          // oxlint-disable-next-line t3code/no-untranslated-copy -- Fork copy stays English outside upstream catalogs.
+          label: back ? `Back to ${rows.get(destination)!.thread.title}` : "Show restored",
+          compact: back ? "Back" : "Restored",
+          jump,
+        };
+      }
+      const count = rows.size - keys.length;
+      const done = count - approvals - questions;
+      const types = [
+        approvals && `${approvals} approval${approvals === 1 ? "" : "s"}`,
+        questions && `${questions} question${questions === 1 ? "" : "s"}`,
+        done && `${done} finished`,
+      ].filter(Boolean);
+      const extra = count - (approvals || questions || done);
+      return {
+        kind: "arrivals",
+        label: types.join(" · "),
+        compact: extra ? `${types[0]} +${extra}` : types.join(""),
+        jump,
+      };
+    });
   return {
     row,
     waiting: visible.filter((entry) => entry.waiting),
     finished: visible.filter((entry) => !entry.waiting),
-    shortcut: shortcut(),
+    shortcuts,
     select,
   };
 }
