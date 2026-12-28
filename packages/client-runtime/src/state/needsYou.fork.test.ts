@@ -18,8 +18,11 @@ import {
   filterWorkGroups,
   forkUpdateActionState,
   inboxRows,
+  isWorkFilterActive,
   makeNeedsYouAtoms,
   NO_OPEN_ROW,
+  normalizeWorkFilter,
+  visibleWorkProjects,
   workFilterOptions,
 } from "./needsYou.ts";
 import { v2Now, v2ThreadShell } from "./orchestrationV2TestFixtures.ts";
@@ -224,6 +227,14 @@ it("exposes snoozed threads, direct stop/retry metadata, and filters work by sta
     latestRunId: RunId.make("r-2"),
     status: "failed",
   });
+  const limited = presentThreadShell(remote, {
+    ...v2ThreadShell,
+    id: ThreadId.make("limit-1"),
+    projectId: projB,
+    latestRunId: RunId.make("r-3"),
+    status: "failed",
+    lastErrorClass: "usage_limit",
+  });
   const snoozed = {
     ...presentThreadShell(local, {
       ...v2ThreadShell,
@@ -234,7 +245,7 @@ it("exposes snoozed threads, direct stop/retry metadata, and filters work by sta
   };
 
   const { inboxWorkAtom, snoozedThreadsAtom } = makeNeedsYouAtoms(
-    Atom.make([running, failed, snoozed]),
+    Atom.make([running, failed, limited, snoozed]),
   );
   const registry = AtomRegistry.make();
   try {
@@ -244,7 +255,10 @@ it("exposes snoozed threads, direct stop/retry metadata, and filters work by sta
 
     const combined = combineWorkGroups(activeGroups, snoozedThreads);
     expect(combined.map((group) => group.kind)).toEqual(["failed", "running", "snoozed"]);
-    expect(combined[0]?.items[0]?.retryRunId).toBe(RunId.make("r-2"));
+    expect(combined[0]?.items.map((item) => [item.thread.id, item.retryRunId])).toEqual([
+      [failed.id, null],
+      [limited.id, RunId.make("r-3")],
+    ]);
     expect(combined[1]?.items[0]?.canStop).toBe(true);
     expect(combined[2]?.items[0]?.snoozedUntil).toBe("2099-01-01T00:00:00.000Z");
 
@@ -260,9 +274,34 @@ it("exposes snoozed threads, direct stop/retry metadata, and filters work by sta
       ],
       configs,
     );
-    expect(options.totalCount).toBe(3);
+    expect(options.totalCount).toBe(4);
     expect(options.hosts.map((host) => host.label)).toEqual(["Mac mini", "MacBook"]);
     expect(options.projects.map((project) => project.title)).toEqual(["t3code", "tatex"]);
+
+    expect(
+      normalizeWorkFilter(
+        {
+          kind: "pull_request",
+          environmentId: EnvironmentId.make("missing"),
+          projectKey: "stale",
+        },
+        options,
+      ),
+    ).toEqual(EMPTY_WORK_FILTER);
+    expect(
+      normalizeWorkFilter(
+        {
+          kind: "failed",
+          environmentId: remote,
+          projectKey: options.projects[0]!.key,
+        },
+        options,
+      ),
+    ).toEqual({ kind: "failed", environmentId: remote, projectKey: null });
+    expect(isWorkFilterActive(EMPTY_WORK_FILTER)).toBe(false);
+    expect(visibleWorkProjects(options, { environmentId: remote }).map((p) => p.title)).toEqual([
+      "tatex",
+    ]);
 
     expect(
       filterWorkGroups(combined, { ...EMPTY_WORK_FILTER, kind: "snoozed" }).map((g) => g.kind),
@@ -271,7 +310,7 @@ it("exposes snoozed threads, direct stop/retry metadata, and filters work by sta
       filterWorkGroups(combined, { ...EMPTY_WORK_FILTER, environmentId: remote }).flatMap((g) =>
         g.items.map((item) => item.thread.id),
       ),
-    ).toEqual([failed.id]);
+    ).toEqual([failed.id, limited.id]);
     expect(
       filterWorkGroups(combined, {
         ...EMPTY_WORK_FILTER,

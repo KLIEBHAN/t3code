@@ -585,7 +585,9 @@ function workGroups(
     });
     const canStop = threadRuntimeIsActive(thread.runtime);
     const retryRunId =
-      (status === "failed" || status === "limited") && thread.latestRun?.status === "failed"
+      status === "limited" &&
+      thread.latestRun?.status === "failed" &&
+      thread.runtime?.lastErrorClass === "usage_limit"
         ? thread.latestRun.runId
         : null;
     const item = {
@@ -743,6 +745,44 @@ export function workFilterOptions(
     .sort((a, b) => a.label.localeCompare(b.label));
 
   return { totalCount, kinds, hosts, projects: projectOptions };
+}
+
+export function normalizeWorkFilter(
+  filter: InboxWorkFilter,
+  options: ReturnType<typeof workFilterOptions>,
+): InboxWorkFilter {
+  const kind =
+    filter.kind !== "all" && !options.kinds.some((entry) => entry.kind === filter.kind)
+      ? "all"
+      : filter.kind;
+  const environmentId =
+    filter.environmentId !== null &&
+    !options.hosts.some((entry) => entry.environmentId === filter.environmentId)
+      ? null
+      : filter.environmentId;
+  const projectKey =
+    filter.projectKey !== null &&
+    !options.projects.some(
+      (entry) =>
+        entry.key === filter.projectKey &&
+        (environmentId === null || entry.environmentId === environmentId),
+    )
+      ? null
+      : filter.projectKey;
+  return { kind, environmentId, projectKey };
+}
+
+export function isWorkFilterActive(filter: InboxWorkFilter): boolean {
+  return filter.kind !== "all" || filter.environmentId !== null || filter.projectKey !== null;
+}
+
+export function visibleWorkProjects(
+  options: ReturnType<typeof workFilterOptions>,
+  filter: Pick<InboxWorkFilter, "environmentId">,
+) {
+  return options.projects.filter(
+    (project) => filter.environmentId === null || project.environmentId === filter.environmentId,
+  );
 }
 
 export function filterWorkGroups(

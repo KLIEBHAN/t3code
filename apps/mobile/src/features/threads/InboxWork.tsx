@@ -6,6 +6,9 @@ import {
   filterWorkGroups,
   type InboxWorkFilter,
   type InboxWorkItem,
+  isWorkFilterActive,
+  normalizeWorkFilter,
+  visibleWorkProjects,
   workFilterOptions,
 } from "@t3tools/client-runtime/state/needs-you";
 import {
@@ -61,27 +64,9 @@ export function InboxWork({
 
   const allGroups = combineWorkGroups(activeGroups, snoozed);
   const options = workFilterOptions(allGroups, projects, configs);
-  const effectiveFilter: InboxWorkFilter = {
-    kind:
-      filter.kind !== "all" && !options.kinds.some((entry) => entry.kind === filter.kind)
-        ? "all"
-        : filter.kind,
-    environmentId:
-      filter.environmentId !== null &&
-      !options.hosts.some((entry) => entry.environmentId === filter.environmentId)
-        ? null
-        : filter.environmentId,
-    projectKey:
-      filter.projectKey !== null &&
-      !options.projects.some((entry) => entry.key === filter.projectKey)
-        ? null
-        : filter.projectKey,
-  };
+  const effectiveFilter = normalizeWorkFilter(filter, options);
   const filteredGroups = filterWorkGroups(allGroups, effectiveFilter);
-  const hasFilter =
-    effectiveFilter.kind !== "all" ||
-    effectiveFilter.environmentId !== null ||
-    effectiveFilter.projectKey !== null;
+  const hasFilter = isWorkFilterActive(effectiveFilter);
 
   if (!allGroups.length)
     return (
@@ -147,11 +132,7 @@ export function InboxWork({
     setBusyKey(null);
   };
 
-  const visibleProjects = options.projects.filter(
-    (project) =>
-      effectiveFilter.environmentId === null ||
-      project.environmentId === effectiveFilter.environmentId,
-  );
+  const visibleProjects = visibleWorkProjects(options, effectiveFilter);
 
   return (
     <View className="gap-4">

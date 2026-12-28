@@ -20,7 +20,10 @@ import {
   type InboxWorkItem,
   inboxModelName,
   inboxSettlementWarning,
+  isWorkFilterActive,
   NO_OPEN_ROW,
+  normalizeWorkFilter,
+  visibleWorkProjects,
   workFilterOptions,
 } from "@t3tools/client-runtime/state/needs-you";
 import {
@@ -503,27 +506,9 @@ function InboxWork({
 
   const allGroups = combineWorkGroups(activeGroups, snoozed);
   const options = workFilterOptions(allGroups, projects, configs);
-  const effectiveFilter: InboxWorkFilter = {
-    kind:
-      filter.kind !== "all" && !options.kinds.some((entry) => entry.kind === filter.kind)
-        ? "all"
-        : filter.kind,
-    environmentId:
-      filter.environmentId !== null &&
-      !options.hosts.some((entry) => entry.environmentId === filter.environmentId)
-        ? null
-        : filter.environmentId,
-    projectKey:
-      filter.projectKey !== null &&
-      !options.projects.some((entry) => entry.key === filter.projectKey)
-        ? null
-        : filter.projectKey,
-  };
+  const effectiveFilter = normalizeWorkFilter(filter, options);
   const filteredGroups = filterWorkGroups(allGroups, effectiveFilter);
-  const hasFilter =
-    effectiveFilter.kind !== "all" ||
-    effectiveFilter.environmentId !== null ||
-    effectiveFilter.projectKey !== null;
+  const hasFilter = isWorkFilterActive(effectiveFilter);
 
   if (!allGroups.length)
     return (
@@ -603,11 +588,7 @@ function InboxWork({
     setBusyKey(null);
   };
 
-  const visibleProjects = options.projects.filter(
-    (project) =>
-      effectiveFilter.environmentId === null ||
-      project.environmentId === effectiveFilter.environmentId,
-  );
+  const visibleProjects = visibleWorkProjects(options, effectiveFilter);
   const selectedHostLabel =
     effectiveFilter.environmentId === null
       ? "All machines"
