@@ -381,7 +381,10 @@ it.layer(layerAdvertisedTools)("AgentContextBudget", (it) => {
                 ({ tool }) =>
                   tool.name !== "t3_ask_user" &&
                   tool.name !== "t3_fork_device_updates_read" &&
-                  tool.name !== "t3_fork_device_update_run",
+                  tool.name !== "t3_fork_device_update_run" &&
+                  tool.name !== "t3_fork_phone_push_read" &&
+                  tool.name !== "t3_fork_phone_push_update" &&
+                  tool.name !== "t3_fork_phone_push_test",
               )
               // No agent in a thread is offered these, so they cost no agent any context.
               .filter(({ annotations }) => {

@@ -1,3 +1,4 @@
+import { AuthSettingsWriteScope } from "@t3tools/contracts/auth";
 import {
   DraftCompletionThinking,
   ForkPhonePushEvents,
@@ -14,6 +15,7 @@ import { useState } from "react";
 import { useProjects } from "../../state/entities";
 import { useEnvironmentProviders } from "../../state/environments";
 import { serverEnvironment } from "../../state/server";
+import { useEnvironmentScope } from "../../state/session";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { Button } from "../ui/button";
 import { Kbd } from "../ui/kbd";
@@ -348,6 +350,9 @@ function ForkPhonePushRows() {
 
   const push = resolveForkPhonePushSettings(settings);
   const environmentId = environment?.environmentId;
+  const canWrite = useEnvironmentScope(environmentId ?? null, AuthSettingsWriteScope);
+  const canTestPush =
+    environmentId !== undefined && canWrite && environment?.serverConfig?.forkPhonePush === true;
   const projects =
     environmentId === undefined
       ? []
@@ -397,7 +402,7 @@ function ForkPhonePushRows() {
         description="Pushes approvals, questions, and failed runs from this Mac to your phone through the local Bark/ntfy senders set up by scripts/fork/setup.sh. Bursts are combined."
         control={
           <div className="flex items-center gap-2">
-            {environmentId !== undefined && (
+            {canTestPush && (
               <Button
                 size="sm"
                 variant="outline"

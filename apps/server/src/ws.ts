@@ -2444,6 +2444,7 @@ export const layerServerConfigWsRpc = (options: {
           hostname: yield* HostProcess.Hostname,
           forkDeviceUpdates: (yield* HostProcess.Platform) === "darwin",
           forkDeviceUpdateControls: (yield* HostProcess.Platform) === "darwin",
+          forkPhonePush: true,
           homeDirectory: yield* HostProcess.HomeDirectory,
           keybindingsConfigPath: config.keybindingsConfigPath,
           keybindings: keybindingsConfig.keybindings,

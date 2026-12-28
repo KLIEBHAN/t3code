@@ -215,13 +215,15 @@ export function ForkPhonePushSection() {
                 ) : null}
               </>
             ) : null}
-            <ListActionRow
-              icon="bell.badge"
-              label="Send test push"
-              disabled={!canWrite || testingEnv !== null}
-              loading={testingEnv === environment.environmentId}
-              onPress={() => void runTest(environment.environmentId, environment.label)}
-            />
+            {config?.forkPhonePush === true ? (
+              <ListActionRow
+                icon="bell.badge"
+                label="Send test push"
+                disabled={!canWrite || testingEnv !== null}
+                loading={testingEnv === environment.environmentId}
+                onPress={() => void runTest(environment.environmentId, environment.label)}
+              />
+            ) : null}
           </SettingsSection>
         );
       })}

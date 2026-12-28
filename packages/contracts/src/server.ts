@@ -1291,6 +1291,7 @@ export type ForkPhonePushTestResult = typeof ForkPhonePushTestResult.Type;
 export const ServerConfig = Schema.Struct({
   forkDeviceUpdates: Schema.optionalKey(Schema.Boolean),
   forkDeviceUpdateControls: Schema.optionalKey(Schema.Boolean),
+  forkPhonePush: Schema.optionalKey(Schema.Boolean),
   environment: ExecutionEnvironmentDescriptor,
   auth: ServerAuthDescriptor,
   cwd: TrimmedNonEmptyString,

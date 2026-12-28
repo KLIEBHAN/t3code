@@ -15,6 +15,7 @@ import * as Path from "effect/Path";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
+import * as Semaphore from "effect/Semaphore";
 import * as Stream from "effect/Stream";
 
 import * as BackgroundPolicy from "../background/BackgroundPolicy.ts";
@@ -97,6 +98,7 @@ export const makeForkPhonePush = Effect.fn("ForkPhonePush.make")(function* (
       ));
 
   const bufferRef = yield* Ref.make<BufferState>(EMPTY_BUFFER);
+  const bufferLock = yield* Semaphore.make(1);
 
   const appendLog = Effect.fnUntraced(
     function* (entry: Record<string, unknown>) {
@@ -109,12 +111,24 @@ export const makeForkPhonePush = Effect.fn("ForkPhonePush.make")(function* (
   );
 
   const flushEffect = Effect.fn("ForkPhonePush.flush")(function* () {
-    const drained = yield* Ref.modify(bufferRef, (state) => [
-      state.items,
-      { items: [], hasUrgent: false, flushFiber: null },
-    ]);
+    const drained = yield* bufferLock.withPermits(1)(
+      Ref.modify(bufferRef, (state) => [
+        state.items,
+        { items: [], hasUrgent: false, flushFiber: null },
+      ]),
+    );
     const formatted = formatPhonePushBatch(hostLabel, drained);
     if (formatted === null) return;
+    // Re-check enabled state and foreground activity in case settings or focus changed during coalescing.
+    const rawSettings = yield* serverSettings.getSettings.pipe(
+      Effect.orElseSucceed(() => undefined),
+    );
+    const settings = resolveForkPhonePushSettings(rawSettings);
+    if (!settings.enabled) return;
+    if (settings.skipWhenActive) {
+      const bgSnapshot = yield* background.snapshot.pipe(Effect.orElseSucceed(() => null));
+      if ((bgSnapshot?.activeForegroundLeaseCount ?? 0) > 0) return;
+    }
     const result = yield* deliver({
       barkEvent: formatted.barkEvent,
       ntfyPriority: formatted.ntfyPriority,
@@ -142,20 +156,24 @@ export const makeForkPhonePush = Effect.fn("ForkPhonePush.make")(function* (
   });
 
   const enqueue = Effect.fnUntraced(function* (item: PendingPhonePush) {
-    const previous = yield* Ref.get(bufferRef);
-    const shouldEscalate = item.urgent && !previous.hasUrgent && previous.flushFiber !== null;
-    if (shouldEscalate && previous.flushFiber !== null) {
-      yield* Fiber.interrupt(previous.flushFiber);
-    }
-    const needsTimer = previous.flushFiber === null || shouldEscalate;
-    const nextFiber = needsTimer
-      ? yield* scheduleFlush(item.urgent ? urgentCoalesceMs : normalCoalesceMs)
-      : previous.flushFiber;
-    yield* Ref.update(bufferRef, (state) => ({
-      items: [...state.items, item],
-      hasUrgent: state.hasUrgent || item.urgent,
-      flushFiber: nextFiber,
-    }));
+    yield* bufferLock.withPermits(1)(
+      Effect.gen(function* () {
+        const previous = yield* Ref.get(bufferRef);
+        const shouldEscalate = item.urgent && !previous.hasUrgent && previous.flushFiber !== null;
+        if (shouldEscalate && previous.flushFiber !== null) {
+          yield* Fiber.interrupt(previous.flushFiber);
+        }
+        const needsTimer = previous.flushFiber === null || shouldEscalate;
+        const nextFiber = needsTimer
+          ? yield* scheduleFlush(item.urgent ? urgentCoalesceMs : normalCoalesceMs)
+          : previous.flushFiber;
+        yield* Ref.update(bufferRef, (state) => ({
+          items: [...state.items, item],
+          hasUrgent: state.hasUrgent || item.urgent,
+          flushFiber: nextFiber,
+        }));
+      }),
+    );
   });
 
   // Runs per milestone event; returns before DB lookups when phone push is off.

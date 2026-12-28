@@ -496,6 +496,18 @@ const T3_MCP_TOOL_DEFINITIONS = {
     ["Run", "Running", "Ran", "a fork device update"],
     "environment-update",
   ),
+  t3_fork_phone_push_read: tool(
+    ["Read", "Reading", "Read", "fork phone push settings"],
+    "environment-read",
+  ),
+  t3_fork_phone_push_update: tool(
+    ["Update", "Updating", "Updated", "fork phone push settings"],
+    "environment-update",
+  ),
+  t3_fork_phone_push_test: tool(
+    ["Send", "Sending", "Sent", "a test fork phone push"],
+    "environment-update",
+  ),
   t3_feedback: tool(["Write", "Writing", "Wrote", "T3 feedback"], "feedback"),
   tool_search: tool(["Search", "Searching", "Searched", "T3 tools"], "tool-search"),
 } satisfies Record<string, T3McpToolDefinition>;
