@@ -256,7 +256,7 @@ type ThreadRouteScreenRouteProps = StaticScreenProps<{
 
 interface ThreadRouteScreenProps extends ThreadRouteScreenRouteProps {
   readonly inspectorPresentation?: ThreadInspectorPresentation;
-  readonly onReplyAccepted?: (() => void) | undefined;
+  readonly onInboxReplyAccepted?: (() => void) | undefined;
   readonly onReturnToThread?: () => void;
   readonly renderInspector?: () => ReactNode;
 }
@@ -780,7 +780,7 @@ function ThreadRouteContent(
   const composer = useThreadComposerState({
     startSideChat,
     workspaceMissing: missingWorkspace !== null,
-    onReplyAccepted: props.onReplyAccepted,
+    onReplyAccepted: props.onInboxReplyAccepted,
   });
   const gitState = useSelectedThreadGitState();
   const gitActions = useSelectedThreadGitActions();
@@ -1690,6 +1690,7 @@ function ThreadRouteContent(
         canOperateThread={canOperateThread}
         selectedThread={selectedThreadWithDraftSettings ?? selectedThread}
         selectedThreadDetailRef={selectedThreadDetailRef}
+        inboxPreview={props.onInboxReplyAccepted !== undefined}
         sideChats={activity?.kind === "side-chats" ? sideChats : pendingSideChats}
         onCloseSideChats={activity?.kind === "side-chats" ? hideActivity : undefined}
         onCloseBackground={activity?.kind === "background" ? hideActivity : undefined}
@@ -1784,7 +1785,7 @@ function ThreadRouteContent(
         onChangeUserInputCustomAnswer={requests.onChangeUserInputCustomAnswer}
         onSubmitUserInput={async () => {
           const result = await requests.onSubmitUserInput();
-          if (result?._tag === "Success") props.onReplyAccepted?.();
+          if (result?._tag === "Success") props.onInboxReplyAccepted?.();
           return result;
         }}
         onDismissUserInput={requests.onDismissUserInput}
@@ -1813,7 +1814,7 @@ export function FullscreenThreadRouteScreen(
       <ThreadRouteScreen
         route={props.route}
         inspectorPresentation={{ onClose: () => navigation.goBack() }}
-        onReplyAccepted={props.route.params.fromInbox ? returnToInbox : undefined}
+        onInboxReplyAccepted={props.route.params.fromInbox ? returnToInbox : undefined}
       />
     </InspectorContentScope>
   );

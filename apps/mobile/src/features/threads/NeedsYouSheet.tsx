@@ -23,6 +23,7 @@ import {
   Keyboard,
   type LayoutChangeEvent,
   Platform,
+  Pressable,
   ScrollView,
   type TextInputInstance,
   View,
@@ -31,6 +32,7 @@ import {
 import Animated, { FadeIn, FadeOut, ReduceMotion } from "react-native-reanimated";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
+import { SymbolView } from "../../components/ui/AppSymbol";
 import { AppText as Text } from "../../components/ui/AppText";
 import { Button } from "../../components/ui/Button";
 import { EmptyState } from "../../components/ui/EmptyState";
@@ -93,7 +95,7 @@ export function NeedsYouSheet() {
   const actions = useThreadListActions();
   const notice = useThreadUndoNotice();
   const [stored, setRow] = useState(NO_OPEN_ROW);
-  const { row, waiting, finished, newCount, showNew } = inboxRows(
+  const { row, waiting, finished, shortcuts, select } = inboxRows(
     stored,
     useAtomValue(threadsNeedingYouAtom),
     useAtomValue(finishedUnreadThreadsAtom),
@@ -105,13 +107,14 @@ export function NeedsYouSheet() {
   const toggle = (key: string) => {
     const open = key === row.open ? null : key;
     manual.current = open;
-    setRow({ ...row, open, jumpedTo: open });
+    setRow(select(open, true));
   };
   const scroll = useRef<ComponentRef<typeof ScreenScrollView>>(null);
   const scrollOffset = useRef(0);
   const content = useRef<ViewInstance>(null);
   const [anchor, setAnchor] = useState<{
     key: string;
+    card: ViewInstance;
     measure: ReturnType<typeof anchorInboxRow>;
   }>();
   const [spacing, setSpacing] = useState<{ paddingTop: number; paddingBottom: number }>();
@@ -171,13 +174,8 @@ export function NeedsYouSheet() {
         }}
         onFocusCapture={(event) => {
           if (content.current && key === row.open) {
-            setAnchor({
-              key,
-              measure: anchorInboxRow(
-                content.current,
-                event.currentTarget as unknown as ViewInstance,
-              ),
-            });
+            const card = event.currentTarget as unknown as ViewInstance;
+            setAnchor({ key, card, measure: anchorInboxRow(content.current, card) });
           }
         }}
         onBlurCapture={() => {
@@ -195,13 +193,17 @@ export function NeedsYouSheet() {
       </Animated.View>
     );
   };
-  const revealSend = useEffectEvent(() => scrollBy(SEND_BUTTON_SPACE, !reduceMotion));
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- subscribes to the native keyboard, which covers the send button: the scroll view only brings the field itself into view
+  const revealSend = useEffectEvent((keyboardTop: number) => {
+    if (!anchor || !navigation.isFocused()) return;
+    const clipped = anchor.card.getBoundingClientRect().bottom - keyboardTop;
+    if (clipped > 0) scrollBy(Math.min(clipped, SEND_BUTTON_SPACE), !reduceMotion);
+  });
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- native insets reveal the input, but may leave the send button behind the keyboard
   useEffect(() => {
-    // The event repeats when the open keyboard changes its height.
+    // The keyboard can report another show event when its suggestion bar changes height.
     let shown = false;
-    const show = Keyboard.addListener("keyboardDidShow", () => {
-      if (!shown && navigation.isFocused()) revealSend();
+    const show = Keyboard.addListener("keyboardDidShow", (event) => {
+      if (!shown) revealSend(event.endCoordinates.screenY);
       shown = true;
     });
     const hide = Keyboard.addListener("keyboardDidHide", () => {
@@ -211,25 +213,56 @@ export function NeedsYouSheet() {
       show.remove();
       hide.remove();
     };
-  }, [navigation]);
+  }, []);
+  const editing =
+    anchor &&
+    (waiting.find((entry) => entry.key === anchor.key) ??
+      finished.find((entry) => entry.key === anchor.key));
   return (
     <View collapsable={false} className="flex-1 bg-sheet">
       <SheetHeader
-        title="Needs you"
+        title={editing?.thread.title ?? "Needs you"}
         onClose={() => navigation.goBack()}
         trailing={
-          notice || newCount > 0 ? (
+          notice || shortcuts.length > 0 ? (
             <View className="flex-row items-center">
-              {newCount > 0 ? (
+              {shortcuts.map((shortcut) => (
                 <Animated.View
+                  key={shortcut.kind}
                   entering={reduceMotion ? undefined : ENTER}
                   accessibilityLiveRegion="polite"
                 >
-                  <Button tone="text" label={`${newCount} new`} onPress={() => setRow(showNew())} />
+                  <Pressable
+                    accessibilityRole="button"
+                    accessibilityLabel={shortcut.label}
+                    onPress={() => setRow(shortcut.jump())}
+                    className="min-h-[44px] min-w-[44px] items-center justify-center px-2 active:opacity-70 android:min-h-[48px]"
+                  >
+                    {shortcut.kind !== "arrivals" &&
+                    (shortcuts.length > 2 || (shortcuts.length > 1 && notice)) ? (
+                      <SymbolView
+                        name={shortcut.kind === "back" ? "arrow.left" : "arrow.uturn.backward"}
+                        size={18}
+                        tintColorClassName="accent-primary-text"
+                      />
+                    ) : (
+                      <Text textRole="footnote" className="font-t3-medium text-primary-text">
+                        {shortcut.compact}
+                      </Text>
+                    )}
+                  </Pressable>
                 </Animated.View>
-              ) : null}
+              ))}
               {notice ? (
-                <Button tone="text" label="Undo" onPress={() => void notice.undo()} />
+                <Pressable
+                  accessibilityRole="button"
+                  onPress={() => void notice.undo()}
+                  className="min-h-[44px] min-w-[44px] items-center justify-center px-2 active:opacity-70 android:min-h-[48px]"
+                >
+                  <Text textRole="footnote" className="font-t3-medium text-primary-text">
+                    Undo ({notice.count ?? 1})
+                  </Text>
+                </Pressable>
               ) : null}
             </View>
           ) : null
