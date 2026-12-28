@@ -3,6 +3,7 @@ import { useAtomValue } from "@effect/atom-react";
 import { useNavigation } from "@react-navigation/native";
 import { latestExchange, turnItemMessages } from "@t3tools/client-runtime/state/draft-completion";
 import {
+  anchorInboxRow,
   inboxRows,
   NO_OPEN_ROW,
   replyIsComposerCommand,
@@ -10,7 +11,14 @@ import {
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
 import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
 import { CommandId, MessageId } from "@t3tools/contracts/baseSchemas";
-import { type ComponentRef, useEffect, useEffectEvent, useRef, useState } from "react";
+import {
+  type ComponentRef,
+  useEffect,
+  useEffectEvent,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
 import {
   Keyboard,
   type LayoutChangeEvent,
@@ -93,39 +101,61 @@ export function NeedsYouSheet() {
     useAtomValue(threadComposerErrorsAtom),
   );
   if (row !== stored) setRow(row);
-  const toggle = (key: string) =>
-    setRow({ ...row, open: key === row.open ? null : key, jumpedTo: null });
-  const rowMotion = reduceMotion
-    ? {}
-    : {
-        layout: THREAD_LIST_ROW_LAYOUT,
-        entering: ENTER,
-        exiting: EXIT,
-      };
-
+  const manual = useRef<string | null>(null);
+  const toggle = (key: string) => {
+    const open = key === row.open ? null : key;
+    manual.current = open;
+    setRow({ ...row, open, jumpedTo: open });
+  };
+  const scroll = useRef<ComponentRef<typeof ScreenScrollView>>(null);
+  const scrollOffset = useRef(0);
   const content = useRef<ViewInstance>(null);
+  const [anchor, setAnchor] = useState<{
+    key: string;
+    measure: ReturnType<typeof anchorInboxRow>;
+  }>();
+  const [spacing, setSpacing] = useState<{ paddingTop: number; paddingBottom: number }>();
+  if (anchor && anchor.key !== row.open) {
+    setAnchor(undefined);
+    setSpacing(undefined);
+  }
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- keep the native editor at its measured position as other rows disappear
+  useLayoutEffect(() => {
+    if (anchor && content.current && row.keys.includes(anchor.key)) {
+      setSpacing(anchor.measure(content.current));
+    }
+  }, [anchor, row.keys]);
+  const rowMotion =
+    reduceMotion || anchor
+      ? {}
+      : {
+          layout: THREAD_LIST_ROW_LAYOUT,
+          entering: ENTER,
+          exiting: EXIT,
+        };
+
   // The sheet's glass bar on iOS covers the top of the list; Android draws it above.
   const barHeight = useRef(0);
   const viewportHeight = useRef(0);
-  // The row before it is gone and may have been scrolled, so the new one starts under the bar. It
-  // runs again as the row's answer loads, until the user touches the list.
+  // An automatic successor starts under the bar. For a tap, reveal only the clipped
+  // part of the row. A long answer still starts at the top.
   const showRow = ({ currentTarget }: LayoutChangeEvent) => {
     const list = content.current;
-    if (list === null) return;
+    if (list === null || viewportHeight.current === 0) return;
     // React Native types it as a handle, but the new architecture passes the view.
-    (currentTarget as unknown as ViewInstance).measureLayout(list, (_x, y) =>
-      list.measure((_left, _top, _width, height) => {
-        const end = LIST_PADDING_TOP + height + paddingBottom - viewportHeight.current;
-        scroll.current?.scrollTo({
-          y: Math.max(-barHeight.current, Math.min(y - barHeight.current, end)),
-          animated: !reduceMotion,
-        });
-      }),
-    );
+    const card = (currentTarget as unknown as ViewInstance).getBoundingClientRect();
+    const bounds = list.getBoundingClientRect();
+    const top = card.top - bounds.top - barHeight.current;
+    const end = LIST_PADDING_TOP + bounds.height + paddingBottom - viewportHeight.current;
+    const bottom =
+      LIST_PADDING_TOP + card.bottom - bounds.top + paddingBottom - viewportHeight.current;
+    const target = manual.current === row.open ? Math.max(scrollOffset.current, bottom) : top;
+    scroll.current?.scrollTo({
+      y: Math.max(-barHeight.current, Math.min(top, target, end)),
+      animated: !reduceMotion,
+    });
   };
 
-  const scroll = useRef<ComponentRef<typeof ScreenScrollView>>(null);
-  const scrollOffset = useRef(0);
   const scrollBy = (distance: number, animated: boolean) =>
     scroll.current?.scrollTo({ y: scrollOffset.current + distance, animated });
   const renderRow = ({ key, thread, waiting: pending }: (typeof waiting)[number]) => {
@@ -135,7 +165,25 @@ export function NeedsYouSheet() {
         key={key}
         {...rowMotion}
         className="overflow-hidden"
-        onLayout={key === row.jumpedTo ? showRow : undefined}
+        // Keep listening while closed. Fabric can otherwise skip a second expansion to the same height.
+        onLayout={(event) => {
+          if (!anchor && key === row.jumpedTo) showRow(event);
+        }}
+        onFocusCapture={(event) => {
+          if (content.current && key === row.open) {
+            setAnchor({
+              key,
+              measure: anchorInboxRow(
+                content.current,
+                event.currentTarget as unknown as ViewInstance,
+              ),
+            });
+          }
+        }}
+        onBlurCapture={() => {
+          setAnchor(undefined);
+          setSpacing(undefined);
+        }}
       >
         <Row
           thread={thread}
@@ -199,6 +247,7 @@ export function NeedsYouSheet() {
             viewportHeight.current = nativeEvent.layout.height;
           }}
           onTouchStart={() => {
+            manual.current = null;
             if (row.jumpedTo !== null) setRow({ ...row, jumpedTo: null });
           }}
           // As in SheetFormScrollView: "handled" loses taps in an iOS sheet while the keyboard is up.
@@ -209,9 +258,11 @@ export function NeedsYouSheet() {
             scrollOffset.current = nativeEvent.contentOffset.y;
           }}
           contentContainerStyle={{
+            // UIKit clamps the keyboard's scroll offset if the list shrinks below the viewport.
+            minHeight: anchor ? "100%" : undefined,
             paddingHorizontal: 16,
-            paddingTop: LIST_PADDING_TOP,
-            paddingBottom,
+            paddingTop: LIST_PADDING_TOP + (spacing?.paddingTop ?? 0),
+            paddingBottom: paddingBottom + (spacing?.paddingBottom ?? 0),
           }}
         >
           <View ref={content} collapsable={false} className="gap-6">

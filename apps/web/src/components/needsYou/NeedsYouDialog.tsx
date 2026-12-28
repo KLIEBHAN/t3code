@@ -3,6 +3,7 @@ import { useAtomValue } from "@effect/atom-react";
 import { scopeProjectRef, scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { formatRelativeTimeLabel } from "@t3tools/client-runtime/relative-time";
 import {
+  anchorInboxRow,
   canSettleFromInbox,
   inboxRows,
   inboxModelName,
@@ -21,7 +22,7 @@ import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import { useRouter } from "@tanstack/react-router";
 import { useMessages } from "gt-react";
 import { AppWindowIcon, ArrowLeftIcon, CircleCheckIcon, InboxIcon, Undo2Icon } from "lucide-react";
-import { type ReactNode, useEffect, useId, useState } from "react";
+import { type MouseEvent, type ReactNode, useEffect, useId, useRef, useState } from "react";
 
 import { requestConfirmDialog } from "~/confirmDialog";
 import { isEditableFocused } from "~/lib/editableFocus";
@@ -63,7 +64,7 @@ import {
 } from "../ui/dialog";
 import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "../ui/empty";
 import { ConnectedThreadPane } from "../workflows/WorkflowThreadPane";
-import { FinishedThread } from "./FinishedThread";
+import { FinishedThread, SECOND_CLICK_MS, useInboxFocus } from "./FinishedThread";
 import { InboxReplySentContext } from "./inboxReply";
 import { QuestionCard } from "./QuestionCard";
 
@@ -87,6 +88,19 @@ export function NeedsYouDialog() {
     "desktop",
   );
   if (row !== stored) setRow(row);
+  const focus = useInboxFocus(row);
+  const lastSettle = useRef<{ timeStamp: number; clientX: number; clientY: number } | null>(null);
+  // When a new button moves under the pointer the browser reports both clicks as singles.
+  const secondClick = ({ detail, timeStamp, clientX, clientY }: MouseEvent) => {
+    if (detail === 0) return false;
+    const last = lastSettle.current;
+    lastSettle.current = { timeStamp, clientX, clientY };
+    return (
+      last !== null &&
+      timeStamp - last.timeStamp < SECOND_CLICK_MS &&
+      Math.hypot(clientX - last.clientX, clientY - last.clientY) < 8
+    );
+  };
   const router = useRouter();
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- links inside the embedded chat can navigate directly, bypassing openThread
   useEffect(() => {
@@ -105,6 +119,7 @@ export function NeedsYouDialog() {
     return (
       <ThreadControls
         thread={thread}
+        secondClick={secondClick}
         onInspect={() => {
           // A late send must not close a newer popup, even for the same thread.
           if (!revealThreadPopout(ref)) setDetail({ ...ref });
@@ -187,8 +202,19 @@ export function NeedsYouDialog() {
             {waiting.map(({ key, thread }) => (
               <div
                 key={key}
+                data-inbox-row={key}
                 className="flex flex-col gap-3 motion-safe:animate-step-in"
                 ref={key === row.jumpedTo ? showRow : undefined}
+                onFocus={(event) => {
+                  // All questions are expanded. Hold arrivals for the one being edited.
+                  if (
+                    key !== row.open &&
+                    isEditableFocused(event.target) &&
+                    !finished.some((entry) => entry.key === row.open)
+                  ) {
+                    setRow({ ...row, open: key, jumpedTo: null });
+                  }
+                }}
               >
                 <ThreadRequests
                   thread={thread}
@@ -206,11 +232,13 @@ export function NeedsYouDialog() {
               {finished.map(({ key, thread }) => (
                 <div
                   key={key}
+                  data-inbox-row={key}
                   ref={key === row.open ? showRow : undefined}
                   className="motion-safe:animate-step-in"
                 >
                   <FinishedRow
                     thread={thread}
+                    focus={focus}
                     actions={actions(thread)}
                     open={key === row.open}
                     advancing={row.jumpedTo !== null}
@@ -257,16 +285,34 @@ export function NeedsYouDialog() {
 
 // Measure the natural content, never the animated wrapper. A short dialog stays centered as
 // rows leave, and an interrupted resize continues from the height already on screen.
-function easeInboxHeight(content: HTMLDivElement | null) {
+function easeInboxHeight(list: HTMLDivElement | null) {
+  const content = list?.parentElement;
   const frame = content?.parentElement;
   const view = content?.ownerDocument.defaultView;
   const viewport = frame?.closest<HTMLElement>('[data-slot="scroll-area-viewport"]');
-  if (!content || !frame || !view || !viewport) return;
+  if (!list || !content || !frame || !view || !viewport) return;
   const reduced = view.matchMedia("(prefers-reduced-motion: reduce)");
   let height = content.offsetHeight;
   let animation: Animation | undefined;
   const cancel = () => animation?.cancel();
-  const stop = observeResize(content, () => {
+  let anchor: { field: Element; measure: ReturnType<typeof anchorInboxRow> } | undefined;
+  const onFocus = () => {
+    const field = list.ownerDocument.activeElement;
+    const card = field?.closest("[data-inbox-row]");
+    if (!field || !card || !isEditableFocused(field)) return;
+    // Carry existing padding across fields, but never into a replacement for a removed card.
+    const baseline = anchor?.field.isConnected ? content : list;
+    anchor = { field, measure: anchorInboxRow(baseline, card) };
+  };
+  list.addEventListener("focusin", onFocus);
+  const stop = observeResize(list, () => {
+    // A question can shrink before its row disappears from the thread list.
+    if (anchor) {
+      if (anchor.field !== list.ownerDocument.activeElement) anchor = undefined;
+      const spacing = anchor?.measure(list);
+      content.style.paddingTop = spacing ? `${spacing.paddingTop}px` : "";
+      content.style.paddingBottom = spacing ? `${spacing.paddingBottom}px` : "";
+    }
     const next = content.offsetHeight;
     if (height === next) return;
     const from = animation?.playState === "running" ? frame.offsetHeight : height;
@@ -296,6 +342,7 @@ function easeInboxHeight(content: HTMLDivElement | null) {
   return () => {
     stop();
     cancel();
+    list.removeEventListener("focusin", onFocus);
     reduced.removeEventListener("change", cancel);
   };
 }
@@ -304,8 +351,10 @@ function InboxPanel({ children }: { children: ReactNode }) {
   return (
     <DialogPanel>
       <div className="overflow-clip">
-        <div ref={easeInboxHeight} className="space-y-4">
-          {children}
+        <div>
+          <div ref={easeInboxHeight} className="space-y-4">
+            {children}
+          </div>
         </div>
       </div>
     </DialogPanel>
@@ -314,10 +363,12 @@ function InboxPanel({ children }: { children: ReactNode }) {
 
 function ThreadControls({
   thread,
+  secondClick,
   onInspect,
   onMove,
 }: {
   thread: EnvironmentThreadShell;
+  secondClick: (event: MouseEvent) => boolean;
   onInspect: () => void;
   onMove: (until?: string) => Promise<void>;
 }) {
@@ -378,7 +429,9 @@ function ThreadControls({
               variant="ghost-muted"
               size="icon-sm"
               disabled={busy}
-              onClick={() => void move()}
+              onClick={(event) => {
+                if (!secondClick(event)) void move();
+              }}
             />
           }
         >
@@ -442,6 +495,7 @@ const showRow = (row: HTMLElement | null) => {
 
 function FinishedRow({
   thread,
+  focus,
   actions,
   open,
   advancing,
@@ -449,6 +503,7 @@ function FinishedRow({
   onOpenThread,
 }: {
   thread: EnvironmentThreadShell;
+  focus: ReturnType<typeof useInboxFocus>;
   actions: ReactNode;
   open: boolean;
   advancing: boolean;
@@ -460,6 +515,7 @@ function FinishedRow({
   return (
     <FinishedThread
       thread={thread}
+      focus={focus}
       actions={actions}
       threadRef={threadRef}
       cwd={thread.worktreePath ?? project?.workspaceRoot}

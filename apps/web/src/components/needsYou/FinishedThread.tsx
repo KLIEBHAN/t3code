@@ -2,7 +2,7 @@
 import { useAtomValue } from "@effect/atom-react";
 import { scopedThreadKey } from "@t3tools/client-runtime/environment";
 import { latestExchange, turnItemMessages } from "@t3tools/client-runtime/state/draft-completion";
-import { replyIsComposerCommand } from "@t3tools/client-runtime/state/needs-you";
+import { type InboxOpenRow, replyIsComposerCommand } from "@t3tools/client-runtime/state/needs-you";
 import {
   isAtomCommandInterrupted,
   squashAtomCommandFailure,
@@ -11,7 +11,7 @@ import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell
 import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import { CheckIcon, ChevronDownIcon, CornerDownRightIcon } from "lucide-react";
-import { type ReactNode, useState } from "react";
+import { type ReactNode, useLayoutEffect, useRef, useState } from "react";
 
 import {
   composerDraftHasNonPromptContent,
@@ -42,6 +42,7 @@ export function FinishedThread({
   heading,
   actions,
   open,
+  focus,
   advancing,
   onOpenChange,
   onOpenThread,
@@ -52,6 +53,7 @@ export function FinishedThread({
   heading: ReactNode;
   actions: ReactNode;
   open: boolean;
+  focus: ReturnType<typeof useInboxFocus>;
   advancing: boolean;
   onOpenChange: (open: boolean) => void;
   onOpenThread: () => void;
@@ -73,6 +75,7 @@ export function FinishedThread({
           thread={thread}
           threadRef={threadRef}
           cwd={cwd}
+          focus={focus}
           onOpenThread={onOpenThread}
         />
       </CollapsiblePanel>
@@ -80,7 +83,7 @@ export function FinishedThread({
   );
 }
 
-const SECOND_CLICK_MS = 400;
+export const SECOND_CLICK_MS = 400;
 
 /** A long answer opens at its end, where the agent says what it needs next. */
 const showEnd = (answer: HTMLElement | null) => {
@@ -88,32 +91,41 @@ const showEnd = (answer: HTMLElement | null) => {
   if (viewport) viewport.scrollTop = viewport.scrollHeight;
 };
 
-/** Set when the user deals with a thread here, until the next one opens. */
-let dealtWithHere = false;
-const setDealtWithHere = (value: boolean) => {
-  dealtWithHere = value;
-};
-
-/**
- * The thread just dealt with took the focus with it, so typing goes on here. Not after another
- * device dealt with it: the rest of a reply being typed would end up in this thread. On a touch
- * screen the focus would open the keyboard.
- */
-const takeLostFocus = (field: HTMLTextAreaElement | null) => {
-  if (field === null || !dealtWithHere) return;
-  setDealtWithHere(false);
-  const { activeElement, body } = document;
-  if (activeElement !== body && activeElement !== field.closest('[role="dialog"]')) return;
-  if (!window.matchMedia("(pointer: coarse)").matches) field.focus({ preventScroll: true });
-};
+/** Only a local action can hand typing to its immediate successor. */
+export function useInboxFocus({ open, jumpedTo, keys }: InboxOpenRow) {
+  const pending = useRef<string | null>(null);
+  const input = useRef<HTMLTextAreaElement>(null);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- restore DOM focus once the old card has taken its field out of the document
+  useLayoutEffect(() => {
+    if (pending.current === null || pending.current === open) return;
+    const previous = pending.current;
+    pending.current = null;
+    const field = input.current;
+    if (!field || !open || open !== jumpedTo || keys.includes(previous)) return;
+    const { activeElement, body, defaultView } = field.ownerDocument;
+    if (activeElement !== body && activeElement !== field.closest('[role="dialog"]')) return;
+    if (!defaultView?.matchMedia("(pointer: coarse)").matches) field.focus({ preventScroll: true });
+  }, [open, jumpedTo, keys]);
+  return {
+    input,
+    handOff: () => {
+      if (open) pending.current = open;
+    },
+    cancel: () => {
+      if (pending.current === open) pending.current = null;
+    },
+  };
+}
 
 function FinishedAnswer({
   thread,
+  focus,
   threadRef,
   cwd,
   onOpenThread,
 }: {
   thread: EnvironmentThreadShell;
+  focus: ReturnType<typeof useInboxFocus>;
   threadRef: ScopedThreadRef;
   cwd: string | undefined;
   onOpenThread: () => void;
@@ -159,7 +171,7 @@ function FinishedAnswer({
     if (sending || !canOperate) return;
     setSending(true);
     setError(null);
-    setDealtWithHere(true);
+    focus.handOff();
     const sent = startTurn({
       environmentId: threadRef.environmentId,
       input: {
@@ -175,7 +187,7 @@ function FinishedAnswer({
     const result = await sent;
     // The thread leaves the list once its new turn shows, so a sent row stays disabled.
     if (result._tag === "Success") return;
-    setDealtWithHere(false);
+    focus.cancel();
     if (prompt !== undefined) {
       const later = getComposerDraft(threadRef)?.prompt ?? "";
       setPrompt(threadRef, later.trim() ? `${later}\n\n${prompt}` : prompt);
@@ -256,7 +268,7 @@ function FinishedAnswer({
       )}
       {composerReason === null ? (
         <AnswerField
-          inputRef={takeLostFocus}
+          inputRef={focus.input}
           threadRef={threadRef}
           targetKey={scopedThreadKey(threadRef)}
           disabled={sending || !canOperate}
@@ -282,7 +294,7 @@ function FinishedAnswer({
           onClick={() => {
             const completedAt = thread.latestRun?.completedAt;
             if (!completedAt) return;
-            setDealtWithHere(true);
+            focus.handOff();
             markVisited(threadRef, completedAt);
           }}
         >
