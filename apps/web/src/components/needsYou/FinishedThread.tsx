@@ -19,7 +19,7 @@ import {
   useComposerThreadDraft,
 } from "../../composerDraftStore";
 import { useMarkThreadVisited } from "../../hooks/useThreadActions";
-import { newMessageId } from "../../lib/utils";
+import { isMacPlatform, newMessageId } from "../../lib/utils";
 import { useEnvironmentScope } from "../../state/session";
 import { environmentThreadDetails, startComposerTurn } from "../../state/threads";
 import { useAtomCommand } from "../../state/use-atom-command";
@@ -277,7 +277,7 @@ export function FinishedAnswer({
             {sending ? "Sending…" : "Send reply"}
             {!sending ? (
               <span aria-hidden className="ms-0.5 text-xs opacity-75">
-                ⌘↵
+                {isMacPlatform(navigator.platform) ? "⌘↵" : "Ctrl+↵"}
               </span>
             ) : null}
           </Button>

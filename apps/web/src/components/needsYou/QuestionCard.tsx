@@ -31,7 +31,7 @@ import { useEnvironmentScope } from "../../state/session";
 import { threadEnvironment } from "../../state/threads";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { textDirection } from "../../textDirection";
-import { cn } from "../../lib/utils";
+import { cn, isMacPlatform } from "../../lib/utils";
 import ChatMarkdown from "../ChatMarkdown";
 import { Button } from "../ui/button";
 import { Checkbox } from "../ui/checkbox";
@@ -168,7 +168,7 @@ export function QuestionCard({
           {sending ? "Sending…" : "Send answer"}
           {!sending ? (
             <span aria-hidden className="ms-0.5 text-xs opacity-75">
-              ⌘↵
+              {isMacPlatform(navigator.platform) ? "⌘↵" : "Ctrl+↵"}
             </span>
           ) : null}
         </Button>

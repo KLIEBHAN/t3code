@@ -149,7 +149,8 @@ export function NeedsYouDialog() {
   const allWorkGroups = combineWorkGroups(activeWorkGroups, snoozedThreads);
   const tabSummary = needsYouTabSummary(waiting.length, finished.length, allWorkGroups);
   const allInboxEntries = [...waiting, ...finished];
-  const activeKey = resolveActiveInboxKey(row.keys, row.open);
+  const displayedInboxKeys = allInboxEntries.map((entry) => entry.key);
+  const activeKey = resolveActiveInboxKey(displayedInboxKeys, row.open);
   const activeEntry =
     allInboxEntries.find((entry) => entry.key === activeKey) ?? allInboxEntries[0] ?? null;
   const crowded = shortcuts.length + (notice ? 1 : 0) > 2;
@@ -183,7 +184,11 @@ export function NeedsYouDialog() {
       ) {
         return;
       }
-      const next = stepInboxRowKey(row.keys, activeKey, event.key === "ArrowDown" ? 1 : -1);
+      const next = stepInboxRowKey(
+        displayedInboxKeys,
+        activeKey,
+        event.key === "ArrowDown" ? 1 : -1,
+      );
       if (next !== null && next !== activeKey) {
         event.preventDefault();
         setRow(select(next, true));
@@ -191,7 +196,7 @@ export function NeedsYouDialog() {
     };
     ownerWindow.addEventListener("keydown", onKeyDown);
     return () => ownerWindow.removeEventListener("keydown", onKeyDown);
-  }, [activeKey, detail, ownerWindow, row.keys, section, select]);
+  }, [activeKey, detail, displayedInboxKeys, ownerWindow, section, select]);
 
   const openThread = (threadRef: ScopedThreadRef) => {
     setNeedsYouOpen(false);
@@ -643,7 +648,7 @@ function InboxDetailPane({
         </div>
       </div>
 
-      <ScrollArea className="min-h-0 flex-1" scrollFade>
+      <ScrollArea key={entry.key} className="min-h-0 flex-1" scrollFade>
         <div className="flex flex-col gap-4 p-5">
           {waiting ? (
             <ThreadDetailRequests
@@ -997,6 +1002,7 @@ function InboxWork({
                         host={host}
                         busy={busyKey !== null}
                         onOpen={() => (item.inInbox ? onDecision(thread) : openThread(ref))}
+                        onOpenThread={() => openThread(ref)}
                         onStop={() => void runStop(item)}
                         onRetry={() => void runRetry(item)}
                         onWake={() => void runWake(item)}
@@ -1064,6 +1070,7 @@ function WorkListRow({
   host,
   busy,
   onOpen,
+  onOpenThread,
   onStop,
   onRetry,
   onWake,
@@ -1075,6 +1082,7 @@ function WorkListRow({
   host: string | undefined;
   busy: boolean;
   onOpen: () => void;
+  onOpenThread: () => void;
   onStop: () => void;
   onRetry: () => void;
   onWake: () => void;
@@ -1160,7 +1168,7 @@ function WorkListRow({
             thread={thread}
             onInspect={onInspect}
             onMove={onMove}
-            onOpen={onOpen}
+            onOpenThread={onOpenThread}
           />
         </div>
       </div>
@@ -1184,12 +1192,12 @@ function WorkRowOverflowMenu({
   thread,
   onInspect,
   onMove,
-  onOpen,
+  onOpenThread,
 }: {
   thread: EnvironmentThreadShell;
   onInspect: () => void;
   onMove: (until?: string) => Promise<void>;
-  onOpen: () => void;
+  onOpenThread: () => void;
 }) {
   const { environmentId } = thread;
   const [snoozeOpen, setSnoozeOpen] = useState(false);
@@ -1241,7 +1249,7 @@ function WorkRowOverflowMenu({
             <AppWindowIcon />
             Open in popup
           </MenuItem>
-          <MenuItem onClick={onOpen}>
+          <MenuItem onClick={onOpenThread}>
             <ExternalLinkIcon />
             Open thread
           </MenuItem>

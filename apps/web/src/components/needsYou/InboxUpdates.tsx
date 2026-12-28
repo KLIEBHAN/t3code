@@ -140,14 +140,20 @@ function HostDeviceRailItems({
   const { connection } = useEnvironmentConnection(environmentId);
   const permitted = useEnvironmentScope(environmentId, AuthDiagnosticsReadScope);
   const unavailable = updateReportUnavailable(connection?.phase === "connected", config, permitted);
-  const { data, error } = useEnvironmentQuery(
+  const { data, error, isSuccess } = useEnvironmentQuery(
     unavailable ? null : serverEnvironment.forkDeviceUpdates({ environmentId, input: {} }),
   );
   const nowMs = Date.parse(`${useNowMinute()}Z`);
 
   if (!data) {
     const isSelected = selected.environmentId === environmentId && selected.device === "Mac";
-    const statusText = unavailable ? "Unavailable" : error ? "Report error" : "Loading…";
+    const statusText = unavailable
+      ? "Unavailable"
+      : error
+        ? "Report error"
+        : isSuccess
+          ? "No report yet"
+          : "Loading…";
     return (
       <button
         type="button"
@@ -338,7 +344,7 @@ function HostDeviceDetail({
         </div>
       </div>
 
-      <ScrollArea className="min-h-0 flex-1" scrollFade>
+      <ScrollArea key={activeDevice} className="min-h-0 flex-1" scrollFade>
         <div className="space-y-4 p-5">
           {actions.activeDetail ? (
             <div
