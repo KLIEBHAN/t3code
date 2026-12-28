@@ -158,6 +158,8 @@ describe("ComposerSuggestionBar", () => {
   });
 
   it("renders borderless quick-reply rows, expands preview inline in place, and wires Edit/Send/LongPress/Refresh/Dismiss", async () => {
+    using _timers = { [Symbol.dispose]: () => vi.useRealTimers() };
+    vi.useFakeTimers();
     const onPreviewQuickReply = vi.fn();
     const onFillQuickReply = vi.fn();
     const onSendQuickReply = vi.fn();
@@ -180,32 +182,34 @@ describe("ComposerSuggestionBar", () => {
 
     using root = nativeRoot();
     const { container } = root;
-    await act(async () =>
-      root.render(
-        <ComposerSuggestionBar
-          draft=""
-          suggestion={null}
-          hasNextWord={false}
-          pending={false}
-          alternativeIndex={null}
-          alternativeCount={0}
-          quickReplyScopeKey="scope-1"
-          quickReplyHeadline="Should I merge now?"
-          quickReplies={options}
-          quickRepliesLoading={false}
-          canSendQuickReply
-          onPreviewQuickReply={onPreviewQuickReply}
-          onFillQuickReply={onFillQuickReply}
-          onSendQuickReply={onSendQuickReply}
-          onAcceptAll={vi.fn()}
-          onAcceptNextWord={vi.fn()}
-          onCycle={vi.fn()}
-          onRefresh={onRefresh}
-          onDismiss={onDismiss}
-        />,
-      ),
-    );
+    const renderReplies = (scope = "scope-1", canSend = true) =>
+      act(async () =>
+        root.render(
+          <ComposerSuggestionBar
+            draft=""
+            suggestion={null}
+            hasNextWord={false}
+            pending={false}
+            alternativeIndex={null}
+            alternativeCount={0}
+            quickReplyScopeKey={scope}
+            quickReplyHeadline="Should I merge now?"
+            quickReplies={options}
+            quickRepliesLoading={false}
+            canSendQuickReply={canSend}
+            onPreviewQuickReply={onPreviewQuickReply}
+            onFillQuickReply={onFillQuickReply}
+            onSendQuickReply={onSendQuickReply}
+            onAcceptAll={vi.fn()}
+            onAcceptNextWord={vi.fn()}
+            onCycle={vi.fn()}
+            onRefresh={onRefresh}
+            onDismiss={onDismiss}
+          />,
+        ),
+      );
 
+    await renderReplies();
     const replyList = container.querySelector(
       '[data-testid="quick-reply-list"]',
     ) as HTMLDivElement | null;
@@ -231,10 +235,29 @@ describe("ComposerSuggestionBar", () => {
     expect(getFirstRow()?.className).toContain("w-full");
     expect(getFirstRow()?.dataset.maxWidth).toBeUndefined();
 
-    // First tap expands inline inside the tapped row with the full prompt and Edit/Send actions.
-    await act(async () => {
-      getFirstRow()?.click();
-    });
+    const tap = (button: HTMLButtonElement | null, timestamp: number) => {
+      const event = new MouseEvent("click", { bubbles: true });
+      Object.defineProperty(event, "timestamp", { value: timestamp });
+      act(() => {
+        button!.dispatchEvent(event);
+      });
+    };
+    const finishTap = () =>
+      act(() => {
+        vi.advanceTimersByTime(500);
+      });
+    tap(getFirstRow(), 100);
+    expect(getFirstRow()?.getAttribute("aria-expanded")).toBe("false");
+    tap(getFirstRow(), 250);
+    finishTap();
+    expect(onSendQuickReply.mock.calls).toEqual([[options[0]!.prompt]]);
+    expect(onPreviewQuickReply).not.toHaveBeenCalled();
+    onSendQuickReply.mockClear();
+
+    // A rapid change of choice previews only the last row.
+    tap(getSecondRow(), 1000);
+    tap(getFirstRow(), 1150);
+    finishTap();
     expect(onPreviewQuickReply).toHaveBeenCalledTimes(1);
     const expandedFirstRow = getFirstRow();
     const secondRow = getSecondRow();
@@ -329,6 +352,15 @@ describe("ComposerSuggestionBar", () => {
     });
     expect(onRefresh).toHaveBeenCalledOnce();
     expect(onDismiss).toHaveBeenCalledOnce();
+    onSendQuickReply.mockClear();
+    tap(getFirstRow(), 2000);
+    await renderReplies("scope-2");
+    tap(getFirstRow(), 2100);
+    await renderReplies("scope-2", false);
+    tap(getFirstRow(), 2200);
+    tap(getFirstRow(), 2300);
+    finishTap();
+    expect(onSendQuickReply).not.toHaveBeenCalled();
   });
 
   it("shows quick-reply loading copy, disables refresh while loading, and hands off to inline mode when typing", async () => {
