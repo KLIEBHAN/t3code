@@ -378,7 +378,47 @@ export function inboxRows(
 }
 
 // Fork: both clients show the same short revision and only locally verified PR numbers.
-export function deviceUpdateRows(report: ForkDeviceUpdates) {
+const PROFILE_WARNING_MS = 36 * 3_600_000;
+
+export interface ProfileExpiryPresentation {
+  readonly label: string;
+  readonly tone: "normal" | "warning" | "expired";
+  readonly expiresAt: string;
+}
+
+/* oxlint-disable t3code/no-untranslated-copy -- Fork copy stays English outside upstream catalogs. */
+function formatProfileExpiry(
+  expiresAt: string | undefined,
+  nowMs: number,
+): ProfileExpiryPresentation | null {
+  if (!expiresAt) return null;
+  const expiresMs = Date.parse(expiresAt);
+  if (!Number.isFinite(expiresMs)) return null;
+  const remaining = expiresMs - nowMs;
+  if (remaining <= 0) {
+    return { label: "Profile expired", tone: "expired", expiresAt };
+  }
+  if (remaining <= PROFILE_WARNING_MS) {
+    const hours = Math.max(1, Math.ceil(remaining / 3_600_000));
+    return {
+      label: `Profile expires in ${hours}h`,
+      tone: "warning",
+      expiresAt,
+    };
+  }
+  const days = Math.floor(remaining / 86_400_000);
+  const hours = Math.floor((remaining % 86_400_000) / 3_600_000);
+  return {
+    label: hours > 0 ? `Profile valid ${days}d ${hours}h` : `Profile valid ${days}d`,
+    tone: "normal",
+    expiresAt,
+  };
+}
+
+export function deviceUpdateRows(
+  report: ForkDeviceUpdates,
+  nowMs: number = DateTime.toEpochMillis(DateTime.nowUnsafe()),
+) {
   type Build = NonNullable<ForkDeviceUpdates["mac"]["installed"]>;
   const name = (build: Build) =>
     [build.version, build.commit.slice(0, 10)].filter(Boolean).join(" · ");
@@ -387,17 +427,61 @@ export function deviceUpdateRows(report: ForkDeviceUpdates) {
       .filter((number) => !previous?.pullRequests.includes(number))
       .map((number) => `#${number}`)
       .join(" · ");
-  const row = (device: "Mac" | "iPhone", { installed, staged }: ForkDeviceUpdates["mac"]) => ({
-    device,
-    installed: installed ? name(installed) : "No installation reported",
-    included: installed ? prs(installed) || "History unavailable" : "",
-    staged: staged ? name(staged) : null,
-    available: staged ? prs(staged, installed) || null : null,
-  });
+  const row = (device: "Mac" | "iPhone", { installed, staged }: ForkDeviceUpdates["mac"]) => {
+    const installedExpiresMs = installed?.profileExpiresAt
+      ? Date.parse(installed.profileExpiresAt)
+      : Number.NaN;
+    const stagedExpiresMs = staged?.profileExpiresAt
+      ? Date.parse(staged.profileExpiresAt)
+      : Number.NaN;
+    const stagedRenewsProfile =
+      Number.isFinite(stagedExpiresMs) &&
+      (!Number.isFinite(installedExpiresMs) || stagedExpiresMs > installedExpiresMs);
+    return {
+      device,
+      installed: installed ? name(installed) : "No installation reported",
+      included: installed ? prs(installed) || "History unavailable" : "",
+      profileExpiry: formatProfileExpiry(installed?.profileExpiresAt, nowMs),
+      staged: staged ? name(staged) : null,
+      available: staged ? prs(staged, installed) || null : null,
+      stagedRenewsProfile,
+      stagedProfileExpiry: formatProfileExpiry(staged?.profileExpiresAt, nowMs),
+    };
+  };
   return [row("Mac", report.mac), ...(report.iphone ? [row("iPhone", report.iphone)] : [])];
 }
 
-/* oxlint-disable t3code/no-untranslated-copy -- Fork copy stays English outside upstream catalogs. */
+export function forkUpdateActionState(
+  report: ForkDeviceUpdates | null,
+  canMaintain: boolean,
+  supportsControls = false,
+) {
+  const control = report?.control;
+  const available = new Set(control?.availableActions ?? []);
+  const busy = control?.activeAction != null;
+  return {
+    canCheck: canMaintain && !busy && (control ? available.has("check") : supportsControls),
+    canInstallMac:
+      canMaintain && !busy && available.has("install_mac") && report?.mac.staged != null,
+    canInstallIphone: canMaintain && !busy && available.has("install_iphone"),
+    activeAction: control?.activeAction ?? null,
+    activeDetail: control?.activeDetail ?? null,
+    lastResult: control?.lastResult ?? null,
+  };
+}
+
+export function runningThreadsOnEnvironment(
+  threads: ReadonlyArray<EnvironmentThreadShell>,
+  environmentId: EnvironmentThreadShell["environmentId"],
+): number {
+  let count = 0;
+  for (const thread of threads) {
+    if (thread.environmentId === environmentId && threadRuntimeIsActive(thread.runtime)) {
+      count += 1;
+    }
+  }
+  return count;
+}
 export const inboxSections = [
   { value: "Inbox", label: "Inbox" },
   { value: "Work", label: "Work" },

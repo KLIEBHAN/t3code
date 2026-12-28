@@ -354,8 +354,8 @@ import * as SqlClient from "effect/sql/SqlClient";
 import * as PullRequestSyncReactor from "./orchestration-v2/PullRequestSyncReactor.ts";
 import * as SourceControlDiscovery from "./sourceControl/SourceControlDiscovery.ts";
 import * as OtlpEndpointCheck from "./observability/OtlpEndpointCheck.ts";
-// Fork: draft completion.
-import { readForkDeviceUpdates } from "./forkDeviceUpdates.ts";
+// Fork: draft completion and device update control.
+import * as ForkDeviceUpdates from "./forkDeviceUpdates.ts";
 import * as DraftCompletion from "./draftCompletion/DraftCompletion.ts";
 import * as TextGenerators from "./textGeneration/TextGenerators.ts";
 import * as SourceControlRepositoryService from "./sourceControl/SourceControlRepositoryService.ts";
@@ -2442,6 +2442,7 @@ export const layerServerConfigWsRpc = (options: {
           cwd: config.cwd,
           hostname: yield* HostProcess.Hostname,
           forkDeviceUpdates: (yield* HostProcess.Platform) === "darwin",
+          forkDeviceUpdateControls: (yield* HostProcess.Platform) === "darwin",
           homeDirectory: yield* HostProcess.HomeDirectory,
           keybindingsConfigPath: config.keybindingsConfigPath,
           keybindings: keybindingsConfig.keybindings,
@@ -3576,6 +3577,7 @@ const layerWsRpc = (
         const secretCheck = yield* SecretCheck.SecretCheck;
         const otlpEndpointCheck = yield* OtlpEndpointCheck.OtlpEndpointCheck;
         const draftCompletion = yield* DraftCompletion.DraftCompletion;
+        const forkDeviceUpdates = yield* ForkDeviceUpdates.ForkDeviceUpdates;
         const textGenerators = yield* TextGenerators.TextGenerators;
         const sourceControlRepositories =
           yield* SourceControlRepositoryService.SourceControlRepositoryService;
@@ -4494,7 +4496,8 @@ const layerWsRpc = (
               traceFilePath: config.serverTracePath,
               maxFiles: config.traceMaxFiles,
             }),
-          [WS_METHODS.serverForkDeviceUpdates]: () => readForkDeviceUpdates(),
+          [WS_METHODS.serverForkDeviceUpdates]: () => forkDeviceUpdates.read,
+          [WS_METHODS.serverRunForkDeviceUpdate]: (input) => forkDeviceUpdates.run(input),
           [WS_METHODS.serverGetProcessDiagnostics]: (_input) => processDiagnostics.read,
           [WS_METHODS.serverGetHostResources]: (_input) => hostResources.read,
           [WS_METHODS.serverGetProcessResourceHistory]: (input) =>
@@ -5326,6 +5329,7 @@ export const layer = Layer.unwrap(
     const providerMaintenanceRunner = yield* ProviderMaintenanceRunner.ProviderMaintenanceRunner;
     const npmRelease = yield* NpmRelease.NpmRelease;
     const draftCompletion = yield* DraftCompletion.DraftCompletion;
+    const forkDeviceUpdates = yield* ForkDeviceUpdates.ForkDeviceUpdates;
     const pullRequests = yield* PullRequestService.PullRequestService;
     const issues = yield* IssueService.IssueService;
     const threadIssues = yield* ThreadIssueService.ThreadIssueService;
@@ -5376,8 +5380,13 @@ export const layer = Layer.unwrap(
                 Layer.succeed(IssueTrackerConnections.IssueTrackerConnections, issueTrackers),
               ),
               Layer.provide(OtlpEndpointCheck.layer),
-              // Fork: one draft-completion process for the server, shared by every client.
-              Layer.provide(Layer.succeed(DraftCompletion.DraftCompletion, draftCompletion)),
+              // Fork: one draft-completion process and device update controller for the server.
+              Layer.provide(
+                Layer.merge(
+                  Layer.succeed(DraftCompletion.DraftCompletion, draftCompletion),
+                  Layer.succeed(ForkDeviceUpdates.ForkDeviceUpdates, forkDeviceUpdates),
+                ),
+              ),
               Layer.provide(
                 Layer.succeed(
                   PullRequestReviewGuideService.PullRequestReviewGuideService,

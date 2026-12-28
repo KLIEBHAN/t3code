@@ -1214,26 +1214,74 @@ export const ServerUpdateRefusal = Schema.Struct({
 export type ServerUpdateRefusal = typeof ServerUpdateRefusal.Type;
 
 // Fork: only the public build metadata crosses the connection, never signing or pairing details.
+const ForkUtcIsoDateTime = Schema.String.check(
+  Schema.isPattern(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|\+00:00)$/),
+);
 const ForkDeviceBuild = Schema.Struct({
   commit: Schema.String.check(Schema.isPattern(/^[a-f0-9]{40}$/)),
   version: Schema.String.check(Schema.isMaxLength(100)),
   pullRequests: Schema.Array(PositiveInt).check(Schema.isMaxLength(12)),
+  profileExpiresAt: Schema.optionalKey(ForkUtcIsoDateTime),
 });
 const ForkDeviceBuilds = Schema.Struct({
   installed: Schema.NullOr(ForkDeviceBuild),
   staged: Schema.NullOr(ForkDeviceBuild),
 });
+export const ForkDeviceUpdateAction = Schema.Literals(["check", "install_mac", "install_iphone"]);
+export type ForkDeviceUpdateAction = typeof ForkDeviceUpdateAction.Type;
+export const ForkDeviceUpdateLastResult = Schema.Struct({
+  action: ForkDeviceUpdateAction,
+  status: Schema.Literals(["succeeded", "failed", "busy"]),
+  finishedAt: ForkUtcIsoDateTime,
+  summary: Schema.String.check(Schema.isMaxLength(200)),
+});
+export type ForkDeviceUpdateLastResult = typeof ForkDeviceUpdateLastResult.Type;
+export const ForkDeviceUpdateControl = Schema.Struct({
+  availableActions: Schema.Array(ForkDeviceUpdateAction),
+  activeAction: Schema.NullOr(ForkDeviceUpdateAction),
+  activeDetail: Schema.NullOr(Schema.String.check(Schema.isMaxLength(200))),
+  lastResult: Schema.NullOr(ForkDeviceUpdateLastResult),
+});
+export type ForkDeviceUpdateControl = typeof ForkDeviceUpdateControl.Type;
 export const ForkDeviceUpdates = Schema.Struct({
-  reportedAt: Schema.String.check(
-    Schema.isPattern(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|\+00:00)$/),
-  ),
+  reportedAt: ForkUtcIsoDateTime,
   mac: ForkDeviceBuilds,
   iphone: Schema.NullOr(ForkDeviceBuilds),
+  control: Schema.optionalKey(ForkDeviceUpdateControl),
 });
 export type ForkDeviceUpdates = typeof ForkDeviceUpdates.Type;
+export const ForkDeviceUpdateRunInput = Schema.Struct({
+  action: ForkDeviceUpdateAction,
+});
+export type ForkDeviceUpdateRunInput = typeof ForkDeviceUpdateRunInput.Type;
+export const ForkDeviceUpdateRunResult = Schema.Struct({
+  started: Schema.Boolean,
+  status: Schema.Literals(["started", "busy", "unavailable"]),
+  message: Schema.String.check(Schema.isMaxLength(200)),
+});
+export type ForkDeviceUpdateRunResult = typeof ForkDeviceUpdateRunResult.Type;
+export class ForkDeviceUpdateError extends Schema.TaggedError<ForkDeviceUpdateError>()(
+  "ForkDeviceUpdateError",
+  {
+    reason: Schema.Literals(["unsupported", "unavailable", "spawn_failed"]),
+    cause: Schema.optional(Schema.Defect()),
+  },
+) {
+  override get message(): string {
+    switch (this.reason) {
+      case "unsupported":
+        return "Fork device updates are only supported on macOS.";
+      case "unavailable":
+        return "Fork update scripts are not available on this Mac.";
+      case "spawn_failed":
+        return "Could not start the fork updater on this Mac.";
+    }
+  }
+}
 
 export const ServerConfig = Schema.Struct({
   forkDeviceUpdates: Schema.optionalKey(Schema.Boolean),
+  forkDeviceUpdateControls: Schema.optionalKey(Schema.Boolean),
   environment: ExecutionEnvironmentDescriptor,
   auth: ServerAuthDescriptor,
   cwd: TrimmedNonEmptyString,

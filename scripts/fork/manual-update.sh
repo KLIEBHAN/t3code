@@ -31,8 +31,9 @@ done
 
 log="$FORK_STATE_DIR/logs/update.log"
 run_id="${MANUAL_RUN_ID:-last}"
-progress="$FORK_STATE_DIR/manual-progress.$run_id"
-result="$FORK_STATE_DIR/manual-result.$run_id"
+file_prefix="${MANUAL_FILE_PREFIX:-manual}"
+progress="$FORK_STATE_DIR/${file_prefix}-progress.$run_id"
+result="$FORK_STATE_DIR/${file_prefix}-result.$run_id"
 mkdir -p "$(dirname "$log")"
 if [ "$restart" = 1 ]; then
   echo "4|Installiert die neue Version …" >"$progress"

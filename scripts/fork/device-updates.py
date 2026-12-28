@@ -44,12 +44,27 @@ def pull_requests(commit):
     return [number for number, kind in zip(candidates, kinds.splitlines()) if kind == "tree"]
 
 
-def build(commit, version):
+def iso_utc(epoch):
+    if not epoch or not epoch.isdecimal():
+        return None
+    seconds = int(epoch)
+    if seconds <= 0:
+        return None
+    return datetime.datetime.fromtimestamp(seconds, datetime.timezone.utc).isoformat(
+        timespec="seconds"
+    )
+
+
+def build(commit, version, profile_expires=""):
     if not re.fullmatch(r"[a-f0-9]{40}", commit):
         return None
     if not re.fullmatch(r"[0-9][a-zA-Z0-9.+_-]{0,99}", version):
         version = ""
-    return {"commit": commit, "version": version, "pullRequests": pull_requests(commit)}
+    result = {"commit": commit, "version": version, "pullRequests": pull_requests(commit)}
+    expires_at = iso_utc(profile_expires)
+    if expires_at:
+        result["profileExpiresAt"] = expires_at
+    return result
 
 
 def device(commit, version, staged, staged_version, expires="", staged_expires=""):
@@ -57,8 +72,10 @@ def device(commit, version, staged, staged_version, expires="", staged_expires="
         not expires or expires.isdecimal() and int(staged_expires) > int(expires)
     )
     return {
-        "installed": build(commit, version),
-        "staged": build(staged, staged_version) if staged != commit or renewed else None,
+        "installed": build(commit, version, expires),
+        "staged": build(staged, staged_version, staged_expires)
+        if staged != commit or renewed
+        else None,
     }
 
 

@@ -1,4 +1,8 @@
-import { AuthDiagnosticsReadScope, AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
+import {
+  AuthDiagnosticsReadScope,
+  AuthEnvironmentMaintainScope,
+  AuthOrchestrationOperateScope,
+} from "@t3tools/contracts/auth";
 import { clientRpcRequiredScopes } from "@t3tools/contracts/clientRpcPermissions";
 import { WS_METHODS } from "@t3tools/contracts/rpc";
 import { describe, expect, it } from "vite-plus/test";
@@ -10,6 +14,15 @@ describe("RPC authorization scopes (fork)", () => {
     expect(requiredScopeForRpcMethod(WS_METHODS.serverForkDeviceUpdates)).toBe(
       AuthDiagnosticsReadScope,
     );
+  });
+
+  it("keeps triggering fork updates behind environment maintain scope on server and client", () => {
+    expect(requiredScopeForRpcMethod(WS_METHODS.serverRunForkDeviceUpdate)).toBe(
+      AuthEnvironmentMaintainScope,
+    );
+    expect(
+      clientRpcRequiredScopes(WS_METHODS.serverRunForkDeviceUpdate, { action: "check" }),
+    ).toEqual([AuthEnvironmentMaintainScope]);
   });
 
   it("keeps draft completion, which spends model requests, behind operate scope on server and client", () => {

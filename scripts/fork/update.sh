@@ -104,26 +104,7 @@ if [ "${FORK_UPDATE_LOCKED:-}" != 1 ]; then
           ios_run_log="$(mktemp "$FORK_STATE_DIR/logs/update-ios-run.XXXXXX")"
           trap 'rm -f "${ios_run_log:-}"' EXIT
           ios_rc=0
-          perl -MPOSIX=WNOHANG -e '
-            my ($t, @cmd) = @ARGV;
-            my $pid = fork();
-            die "fork: $!" unless defined $pid;
-            if ($pid == 0) { setpgrp(0, 0); exec @cmd or die "exec: $!"; }
-            my $timed_out = 0;
-            my $stop = sub {
-              kill "TERM", -$pid;
-              my $end = time + 5;
-              while (time < $end) { last if waitpid($pid, WNOHANG) == $pid; select(undef, undef, undef, 0.1); }
-              kill "KILL", -$pid;
-            };
-            $SIG{ALRM} = sub { $timed_out = 1; $stop->(); };
-            $SIG{TERM} = $SIG{INT} = sub { $stop->(); exit 143; };
-            alarm($t);
-            waitpid($pid, 0);
-            alarm(0);
-            exit(124) if $timed_out;
-            exit($? == -1 ? 1 : ($? & 127 ? 128 + ($? & 127) : $? >> 8));
-          ' 3600 scripts/fork/update-ios.sh --scheduled </dev/null >"$ios_run_log" 2>&1 || ios_rc=$?
+          fork_run_with_timeout 3600 scripts/fork/update-ios.sh --scheduled </dev/null >"$ios_run_log" 2>&1 || ios_rc=$?
           cat "$ios_run_log" 2>/dev/null || true
           rm -f "$ios_run_log"
           ios_run_log=""

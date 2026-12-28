@@ -488,6 +488,14 @@ const T3_MCP_TOOL_DEFINITIONS = {
   send_to_user: tool(["Send", "Sending", "Sent", "a message"], "send-to-user"),
   // Fork: a question is a message too, so it needs no summary copy of its own.
   t3_ask_user: tool(["Send", "Sending", "Sent", "a question"], "send-to-user"),
+  t3_fork_device_updates_read: tool(
+    ["Read", "Reading", "Read", "fork device updates"],
+    "environment-read",
+  ),
+  t3_fork_device_update_run: tool(
+    ["Run", "Running", "Ran", "a fork device update"],
+    "environment-update",
+  ),
   t3_feedback: tool(["Write", "Writing", "Wrote", "T3 feedback"], "feedback"),
   tool_search: tool(["Search", "Searching", "Searched", "T3 tools"], "tool-search"),
 } satisfies Record<string, T3McpToolDefinition>;

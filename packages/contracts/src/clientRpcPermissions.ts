@@ -89,6 +89,8 @@ export const CLIENT_GUARDED_RPC_SCOPES = {
   [WS_METHODS.serverPrepareTriage]: AuthOrchestrationOperateScope,
   // Fork: completing a draft spends model requests, like sending a message.
   [WS_METHODS.serverCompleteDraft]: AuthOrchestrationOperateScope,
+  // Fork: triggering Mac/iPhone fork updates restarts or installs builds on this host.
+  [WS_METHODS.serverRunForkDeviceUpdate]: AuthEnvironmentMaintainScope,
   [WS_METHODS.scheduledTasksUpsert]: AuthOrchestrationOperateScope,
   [WS_METHODS.scheduledTasksSetEnabled]: AuthOrchestrationOperateScope,
   [WS_METHODS.scheduledTasksDelete]: AuthOrchestrationOperateScope,
