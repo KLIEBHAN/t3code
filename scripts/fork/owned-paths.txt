@@ -46,6 +46,7 @@ apps/web/src/components/chat/QuickReplySuggestionsCard.browser.test.tsx
 packages/contracts/src/settings.ts
 apps/web/src/components/settings/LabsSettingsPanel.tsx
 apps/web/src/components/settings/ForkLabsSettingsRows.tsx
+apps/web/src/components/settings/settingsSearch.ts
 packages/contracts/src/threadPullRequest.ts
 packages/contracts/src/orchestrationV2.ts
 apps/server/src/orchestration-v2/Orchestrator.ts
@@ -103,6 +104,7 @@ apps/web/src/components/Sidebar.logic.fork.test.ts
 apps/web/src/components/Sidebar.tsx
 apps/web/src/components/Sidebar.search.fork.browser.test.tsx
 apps/web/src/components/sidebar/SidebarThreadHeader.tsx
+apps/web/src/components/sidebar/SidebarThreadRow.tsx
 apps/web/src/components/chat/ThreadVisitWatermark.browser.test.tsx
 apps/web/test/fakeEnvironment.ts
 apps/mobile/src/features/home/HomeRouteScreen.tsx
@@ -152,6 +154,7 @@ apps/mobile/src/state/use-selected-thread-requests.ts
 apps/mobile/src/features/threads/NeedsYouReplyField.tsx
 apps/mobile/src/features/threads/NeedsYouSheet.tsx
 apps/mobile/src/features/threads/NeedsYouRow.tsx
+apps/mobile/src/features/threads/ThreadHeader.tsx
 apps/mobile/src/features/threads/WaitingThreadRow.tsx
 apps/mobile/src/features/threads/ChildThreadApprovals.tsx
 apps/mobile/src/features/threads/NeedsYouHeaderButton.tsx
