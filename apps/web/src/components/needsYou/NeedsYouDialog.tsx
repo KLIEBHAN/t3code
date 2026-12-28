@@ -15,6 +15,7 @@ import { useMessages } from "gt-react";
 import { InboxIcon } from "lucide-react";
 import { type ReactNode, useId, useState } from "react";
 
+import { isEditableFocused } from "~/lib/editableFocus";
 import { observeResize } from "~/lib/observeResize";
 import { useNowMinute } from "../../hooks/useNowMinute";
 import { useProject } from "../../state/entities";
@@ -153,17 +154,27 @@ function ThreadGroup({
   );
 }
 
+const SCROLL_KEYS = new Set(["ArrowUp", "ArrowDown", "PageUp", "PageDown", "Home", "End", " "]);
+
 /** Keeps the row in view while its answer expands and loads, until the user scrolls or clicks. */
 const showRow = (row: HTMLElement | null) => {
   if (row === null) return;
-  const stop = observeResize(row, () => row.scrollIntoView({ block: "nearest" }));
-  window.addEventListener("wheel", stop, { once: true, passive: true });
-  window.addEventListener("pointerdown", stop, { once: true });
-  return () => {
-    stop();
-    window.removeEventListener("wheel", stop);
-    window.removeEventListener("pointerdown", stop);
+  const doc = row.ownerDocument;
+  const unobserve = observeResize(row, () => row.scrollIntoView({ block: "nearest" }));
+  const onKeyDown = (event: KeyboardEvent) => {
+    if (SCROLL_KEYS.has(event.key) && !isEditableFocused(event.target)) stop();
   };
+  const stop = () => {
+    unobserve();
+    doc.removeEventListener("wheel", stop);
+    doc.removeEventListener("pointerdown", stop);
+    doc.removeEventListener("keydown", onKeyDown, true);
+  };
+  doc.addEventListener("wheel", stop, { passive: true });
+  doc.addEventListener("pointerdown", stop);
+  // Home and End can scroll the dialog even when the focused control stops propagation.
+  doc.addEventListener("keydown", onKeyDown, true);
+  return stop;
 };
 
 function FinishedRow({
