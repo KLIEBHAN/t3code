@@ -115,6 +115,7 @@ export function HardwareKeyboardCommandProvider({
     const commands = new Set<HardwareKeyboardCommand>(registeredCommands);
     commands.add("newTask");
     commands.add("commandPalette");
+    commands.add("needsYou");
     if (pathname !== "/" && !pathname.startsWith("/threads/")) {
       for (const command of commands) {
         if (command.startsWith("thread.jump.")) commands.delete(command);
@@ -139,6 +140,16 @@ export function HardwareKeyboardCommandProvider({
       }
       if (command === "commandPalette") {
         setPaletteOpen(true);
+        return;
+      }
+      if (command === "needsYou") {
+        setPaletteOpen(false);
+        const routes = navigation.getState()?.routes;
+        if (routes?.[routes.length - 1]?.name === "NeedsYou" && navigation.canGoBack()) {
+          navigation.goBack();
+        } else {
+          navigation.navigate("NeedsYou");
+        }
         return;
       }
       if (dispatchHardwareKeyboardCommand(command)) return;

@@ -9,13 +9,23 @@ import { formatRelativeTimeLabel } from "@t3tools/client-runtime/relative-time";
 import {
   anchorInboxRow,
   canSettleFromInbox,
+  combineWorkGroups,
+  EMPTY_WORK_FILTER,
+  filterWorkGroups,
   inboxRows,
   inboxSections,
   type InboxSection,
+  type InboxWorkFilter,
+  type InboxWorkGroupKind,
   type InboxWorkItem,
   inboxModelName,
   inboxSettlementWarning,
+  isWorkFilterActive,
   NO_OPEN_ROW,
+  normalizeWorkFilter,
+  visibleWorkProjects,
+  workFilterOptions,
+  workFiltersEqual,
 } from "@t3tools/client-runtime/state/needs-you";
 import {
   isAtomCommandInterrupted,
@@ -31,9 +41,12 @@ import { useMessages } from "gt-react";
 import {
   AppWindowIcon,
   ArrowLeftIcon,
+  BellRingIcon,
   CircleCheckIcon,
   HistoryIcon,
   InboxIcon,
+  RotateCwIcon,
+  SquareIcon,
   Undo2Icon,
 } from "lucide-react";
 import { type MouseEvent, type ReactNode, useEffect, useId, useRef, useState } from "react";
@@ -49,9 +62,11 @@ import { useNowAfter } from "../../hooks/useDeadline";
 import { useNowMinute } from "../../hooks/useNowMinute";
 import { useClientSettings } from "../../hooks/useSettings";
 import { useThreadActions } from "../../hooks/useThreadActions";
+import { newMessageId } from "../../lib/utils";
 import {
   readThreadShell,
   useProject,
+  useProjects,
   useQuietThreadShellSelector,
   useServerConfigEnvironmentIds,
   useServerConfigs,
@@ -62,9 +77,15 @@ import {
   finishedUnreadThreadsAtom,
   inboxWorkAtom,
   setNeedsYouOpen,
+  snoozedThreadsAtom,
   threadsNeedingYouAtom,
 } from "../../state/needsYou";
-import { childThreadApprovalsAtom, environmentThreadDetails } from "../../state/threads";
+import {
+  childThreadApprovalsAtom,
+  environmentThreadDetails,
+  threadEnvironment,
+} from "../../state/threads";
+import { useAtomCommand } from "../../state/use-atom-command";
 import { textDirection } from "../../textDirection";
 import { revealThreadPopout } from "../../threadPopoutStore";
 import { ChildApproval } from "../chat/ChildThreadApprovals";
@@ -83,6 +104,7 @@ import {
 } from "../ui/dialog";
 import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "../ui/empty";
 import { ConnectedThreadPane } from "../workflows/WorkflowThreadPane";
+import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
 import { Toggle, ToggleGroup } from "../ui/toggle-group";
 import { InboxUpdates } from "./InboxUpdates";
 import { FinishedThread, SECOND_CLICK_MS, useInboxFocus } from "./FinishedThread";
@@ -99,7 +121,7 @@ export function NeedsYouDialog() {
   const size = useClientSettings((s) => s.needsYouSize);
   const [detail, setDetail] = useState<ScopedThreadRef | null>(null);
   const detailTitle = useQuietThreadShellSelector(detail, (thread) => thread?.title ?? "Thread");
-  const { settleThread, snoozeThread } = useThreadActions();
+  const { settleThread, snoozeThread, unsnoozeThread } = useThreadActions();
   const notice = useThreadUndoNotice(({ notice }) =>
     notice?.action === "Snoozed" || notice?.action === "Settled" ? notice : null,
   );
@@ -243,6 +265,17 @@ export function NeedsYouDialog() {
             <InboxWork
               actions={actions}
               openThread={openThread}
+              onWake={async (ref) => {
+                const result = await unsnoozeThread(ref);
+                if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
+                  const error = squashAtomCommandFailure(result);
+                  toastManager.add({
+                    type: "error",
+                    title: "Could not wake thread",
+                    description: error instanceof Error ? error.message : String(error),
+                  });
+                }
+              }}
               onDecision={(thread) => {
                 setRow(reveal(thread));
                 setSection("Inbox");
@@ -445,19 +478,43 @@ function InboxPanel({ children }: { children: ReactNode }) {
   );
 }
 
+const ALL_FILTER = "__all__";
+
 function InboxWork({
   actions,
   openThread,
+  onWake,
   onDecision,
 }: {
   actions: (thread: EnvironmentThreadShell) => ReactNode;
   openThread: (ref: ScopedThreadRef) => void;
+  onWake: (ref: ScopedThreadRef) => Promise<void>;
   onDecision: (thread: EnvironmentThreadShell) => void;
 }) {
-  const groups = useAtomValue(inboxWorkAtom);
+  const activeGroups = useAtomValue(inboxWorkAtom);
+  const snoozed = useAtomValue(snoozedThreadsAtom);
   const configs = useServerConfigs();
+  const projects = useProjects();
   const openPr = useOpenPrLink();
-  if (!groups.length)
+  const interruptTurn = useAtomCommand(threadEnvironment.interruptTurn, {
+    reportFailure: false,
+  });
+  const startTurn = useAtomCommand(threadEnvironment.startTurn, {
+    reportFailure: false,
+  });
+  const [filter, setFilter] = useState<InboxWorkFilter>(EMPTY_WORK_FILTER);
+  const [busyKey, setBusyKey] = useState<string | null>(null);
+
+  const allGroups = combineWorkGroups(activeGroups, snoozed);
+  const options = workFilterOptions(allGroups, projects, configs);
+  const effectiveFilter = normalizeWorkFilter(filter, options);
+  if (!workFiltersEqual(filter, effectiveFilter)) {
+    setFilter(effectiveFilter);
+  }
+  const filteredGroups = filterWorkGroups(allGroups, effectiveFilter);
+  const hasFilter = isWorkFilterActive(effectiveFilter);
+
+  if (!allGroups.length)
     return (
       <Empty>
         <EmptyHeader>
@@ -466,55 +523,315 @@ function InboxWork({
           </EmptyMedia>
           <EmptyTitle>No active work</EmptyTitle>
           <EmptyDescription>
-            Questions, failed runs, running agents and open pull requests appear here.
+            Questions, failed runs, running agents, open pull requests and snoozed threads appear
+            here.
           </EmptyDescription>
         </EmptyHeader>
       </Empty>
     );
-  return groups.map(({ title, items }) => (
-    <ThreadGroup
-      key={title}
-      title={title}
-      count={items.length}
-      waiting={items.some((item) => item.inInbox)}
-    >
-      <div className="divide-y overflow-hidden rounded-xl border bg-card">
-        {items.map((item) => {
-          const { thread } = item;
-          const ref = scopeThreadRef(thread.environmentId, thread.id);
-          const host =
-            configs.size > 1 ? configs.get(thread.environmentId)?.environment.label : undefined;
-          return (
-            <div key={scopedThreadKey(ref)} className="space-y-1 px-3 py-2.5">
-              <div className="flex items-center gap-2">
-                <WorkHeading
-                  item={item}
-                  host={host}
-                  onOpen={() => (item.inInbox ? onDecision(thread) : openThread(ref))}
-                />
-                {actions(thread)}
-              </div>
-              {item.links.map((link) => (
-                <div key={link.url} className="text-xs">
-                  <InlineButton
-                    onClick={(event) => {
-                      if (openPr(event, link.url, ref)) openThread(rightPanelHostRef(ref));
-                    }}
-                  >
-                    <span className="text-start whitespace-normal wrap-anywhere">{link.label}</span>
-                  </InlineButton>
-                </div>
+
+  const runStop = async (item: InboxWorkItem) => {
+    const ref = scopeThreadRef(item.thread.environmentId, item.thread.id);
+    const key = `stop:${scopedThreadKey(ref)}`;
+    if (busyKey !== null) return;
+    setBusyKey(key);
+    const result = await interruptTurn({
+      environmentId: ref.environmentId,
+      input: { threadId: ref.threadId },
+    });
+    setBusyKey(null);
+    if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
+      const error = squashAtomCommandFailure(result);
+      toastManager.add({
+        type: "error",
+        title: "Could not stop agent",
+        description: error instanceof Error ? error.message : String(error),
+      });
+    }
+  };
+
+  const runRetry = async (item: InboxWorkItem) => {
+    if (item.retryRunId === null) return;
+    const ref = scopeThreadRef(item.thread.environmentId, item.thread.id);
+    const key = `retry:${scopedThreadKey(ref)}`;
+    if (busyKey !== null) return;
+    setBusyKey(key);
+    const result = await startTurn({
+      environmentId: ref.environmentId,
+      input: {
+        threadId: ref.threadId,
+        manualContinuationOfRunId: item.retryRunId,
+        message: {
+          messageId: newMessageId(),
+          role: "user",
+          text: "",
+          attachments: [],
+        },
+        runtimeMode: item.thread.runtimeMode,
+        interactionMode: item.thread.interactionMode,
+        dispatchMode: "start",
+      },
+    });
+    setBusyKey(null);
+    if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
+      const error = squashAtomCommandFailure(result);
+      toastManager.add({
+        type: "error",
+        title: "Could not retry failed run",
+        description: error instanceof Error ? error.message : String(error),
+      });
+    }
+  };
+
+  const runWake = async (item: InboxWorkItem) => {
+    const ref = scopeThreadRef(item.thread.environmentId, item.thread.id);
+    const key = `wake:${scopedThreadKey(ref)}`;
+    if (busyKey !== null) return;
+    setBusyKey(key);
+    await onWake(ref);
+    setBusyKey(null);
+  };
+
+  const visibleProjects = visibleWorkProjects(options, effectiveFilter);
+  const selectedHostLabel =
+    effectiveFilter.environmentId === null
+      ? "All machines"
+      : (options.hosts.find((host) => host.environmentId === effectiveFilter.environmentId)
+          ?.label ?? "All machines");
+  const selectedProject =
+    effectiveFilter.projectKey === null
+      ? null
+      : (visibleProjects.find((project) => project.key === effectiveFilter.projectKey) ?? null);
+  const selectedProjectLabel =
+    selectedProject === null
+      ? "All projects"
+      : effectiveFilter.environmentId === null
+        ? selectedProject.label
+        : selectedProject.title;
+
+  return (
+    <div className="space-y-4">
+      <div className="flex flex-wrap items-center gap-2">
+        {options.kinds.length > 1 && (
+          <ToggleGroup
+            aria-label="Filter work by status"
+            value={[effectiveFilter.kind]}
+            onValueChange={(values) => {
+              const selected = values[0] as InboxWorkGroupKind | "all" | undefined;
+              if (selected) setFilter((current) => ({ ...current, kind: selected }));
+            }}
+          >
+            <Toggle value="all">All ({options.totalCount})</Toggle>
+            {options.kinds.map((entry) => (
+              <Toggle key={entry.kind} value={entry.kind}>
+                {entry.label} ({entry.count})
+              </Toggle>
+            ))}
+          </ToggleGroup>
+        )}
+        {options.hosts.length > 1 && (
+          <Select
+            value={effectiveFilter.environmentId ?? ALL_FILTER}
+            onValueChange={(next) => {
+              if (next === null) return;
+              const environmentId =
+                next === ALL_FILTER
+                  ? null
+                  : (options.hosts.find((entry) => entry.environmentId === next)?.environmentId ??
+                    null);
+              setFilter((current) => ({ ...current, environmentId, projectKey: null }));
+            }}
+          >
+            <SelectTrigger size="sm" className="w-40" aria-label="Filter by machine">
+              <SelectValue dir="auto">{selectedHostLabel}</SelectValue>
+            </SelectTrigger>
+            <SelectPopup align="start" alignItemWithTrigger={false}>
+              <SelectItem hideIndicator value={ALL_FILTER}>
+                All machines
+              </SelectItem>
+              {options.hosts.map((host) => (
+                <SelectItem hideIndicator key={host.environmentId} value={host.environmentId}>
+                  {host.label} ({host.count})
+                </SelectItem>
               ))}
-            </div>
-          );
-        })}
+            </SelectPopup>
+          </Select>
+        )}
+        {visibleProjects.length > 1 && (
+          <Select
+            value={effectiveFilter.projectKey ?? ALL_FILTER}
+            onValueChange={(next) => {
+              if (next === null) return;
+              setFilter((current) => ({
+                ...current,
+                projectKey: next === ALL_FILTER ? null : next,
+              }));
+            }}
+          >
+            <SelectTrigger size="sm" className="w-48" aria-label="Filter by project">
+              <SelectValue dir="auto">{selectedProjectLabel}</SelectValue>
+            </SelectTrigger>
+            <SelectPopup align="start" alignItemWithTrigger={false}>
+              <SelectItem hideIndicator value={ALL_FILTER}>
+                All projects
+              </SelectItem>
+              {visibleProjects.map((project) => (
+                <SelectItem hideIndicator key={project.key} value={project.key}>
+                  {effectiveFilter.environmentId === null ? project.label : project.title} (
+                  {project.count})
+                </SelectItem>
+              ))}
+            </SelectPopup>
+          </Select>
+        )}
+        {hasFilter && (
+          <Button size="sm" variant="ghost" onClick={() => setFilter(EMPTY_WORK_FILTER)}>
+            Clear filters
+          </Button>
+        )}
       </div>
-    </ThreadGroup>
-  ));
+      {!filteredGroups.length ? (
+        <Empty>
+          <EmptyHeader>
+            <EmptyTitle>No matching work</EmptyTitle>
+            <EmptyDescription>Try clearing the project, machine or status filter.</EmptyDescription>
+          </EmptyHeader>
+        </Empty>
+      ) : (
+        filteredGroups.map(({ kind, title, items }) => (
+          <ThreadGroup
+            key={kind}
+            title={title}
+            count={items.length}
+            waiting={items.some((item) => item.inInbox)}
+          >
+            <div className="divide-y overflow-hidden rounded-xl border bg-card">
+              {items.map((item) => {
+                const { thread } = item;
+                const ref = scopeThreadRef(thread.environmentId, thread.id);
+                const key = scopedThreadKey(ref);
+                const host =
+                  configs.size > 1
+                    ? configs.get(thread.environmentId)?.environment.label
+                    : undefined;
+                return (
+                  <div key={key} className="space-y-1 px-3 py-2.5">
+                    <div className="flex items-center gap-2">
+                      <WorkHeading
+                        item={item}
+                        host={host}
+                        onOpen={() => (item.inInbox ? onDecision(thread) : openThread(ref))}
+                      />
+                      <WorkDirectActions
+                        item={item}
+                        busy={busyKey !== null}
+                        onStop={() => void runStop(item)}
+                        onRetry={() => void runRetry(item)}
+                        onWake={() => void runWake(item)}
+                      />
+                      {actions(thread)}
+                    </div>
+                    {item.links.map((link) => (
+                      <div key={link.url} className="text-xs">
+                        <InlineButton
+                          onClick={(event) => {
+                            if (openPr(event, link.url, ref)) openThread(rightPanelHostRef(ref));
+                          }}
+                        >
+                          <span className="text-start whitespace-normal wrap-anywhere">
+                            {link.label}
+                          </span>
+                        </InlineButton>
+                      </div>
+                    ))}
+                  </div>
+                );
+              })}
+            </div>
+          </ThreadGroup>
+        ))
+      )}
+    </div>
+  );
+}
+
+function WorkDirectActions({
+  item,
+  busy,
+  onStop,
+  onRetry,
+  onWake,
+}: {
+  item: InboxWorkItem;
+  busy: boolean;
+  onStop: () => void;
+  onRetry: () => void;
+  onWake: () => void;
+}) {
+  const denied = useEnvironmentScopeDenied(
+    item.thread.environmentId,
+    AuthOrchestrationOperateScope,
+  );
+  if (denied) return null;
+  return (
+    <div className="flex items-center gap-0.5">
+      {item.canStop ? (
+        <SharedTooltipTrigger
+          label="Stop agent"
+          render={
+            <Button
+              type="button"
+              aria-label={`Stop ${item.thread.title}`}
+              variant="ghost-muted"
+              size="icon-sm"
+              disabled={busy}
+              onClick={onStop}
+            />
+          }
+        >
+          <SquareIcon />
+        </SharedTooltipTrigger>
+      ) : null}
+      {item.retryRunId !== null ? (
+        <SharedTooltipTrigger
+          label="Retry failed run"
+          render={
+            <Button
+              type="button"
+              aria-label={`Retry ${item.thread.title}`}
+              variant="ghost-muted"
+              size="icon-sm"
+              disabled={busy}
+              onClick={onRetry}
+            />
+          }
+        >
+          <RotateCwIcon />
+        </SharedTooltipTrigger>
+      ) : null}
+      {item.kind === "snoozed" ? (
+        <SharedTooltipTrigger
+          label="Wake now"
+          render={
+            <Button
+              type="button"
+              aria-label={`Wake ${item.thread.title}`}
+              variant="ghost-muted"
+              size="icon-sm"
+              disabled={busy}
+              onClick={onWake}
+            />
+          }
+        >
+          <BellRingIcon />
+        </SharedTooltipTrigger>
+      ) : null}
+    </div>
+  );
 }
 
 function WorkHeading({
-  item: { thread, status, inInbox },
+  item: { thread, status, inInbox, kind, snoozedUntil },
   host,
   onOpen,
 }: {
@@ -523,6 +840,10 @@ function WorkHeading({
   onOpen: () => void;
 }) {
   const project = useProject(scopeProjectRef(thread.environmentId, thread.projectId));
+  const badgeText =
+    kind === "snoozed" && snoozedUntil
+      ? `Until ${new Date(snoozedUntil).toLocaleString(undefined, { dateStyle: "short", timeStyle: "short" })}`
+      : status;
   return (
     <div className="flex min-w-0 flex-1 flex-col items-start gap-1 sm:flex-row sm:items-center sm:gap-3">
       <ThreadHeading
@@ -534,7 +855,7 @@ function WorkHeading({
       <Badge
         variant={inInbox ? "warning" : thread.runtime?.status === "failed" ? "error" : "secondary"}
       >
-        {status}
+        {badgeText}
       </Badge>
     </div>
   );

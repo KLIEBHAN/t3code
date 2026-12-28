@@ -1,3 +1,4 @@
+import type { EnvironmentId, ProjectId, RunId } from "@t3tools/contracts/baseSchemas";
 import type { ForkDeviceUpdates, ServerConfig, ServerProvider } from "@t3tools/contracts/server";
 import { formatModelSlugName, resolveSelectableModel } from "@t3tools/shared/model";
 import {
@@ -10,7 +11,12 @@ import * as DateTime from "effect/DateTime";
 import * as Atom from "effect/reactivity/Atom";
 
 import { deadlineStore } from "../clock.ts";
-import { scopedThreadKey, scopeThreadRef } from "../environment/scoped.ts";
+import {
+  scopedProjectKey,
+  scopedThreadKey,
+  scopeProjectRef,
+  scopeThreadRef,
+} from "../environment/scoped.ts";
 
 import { composerRunsDraftLocally } from "./composerDispatch.ts";
 import { arrayElementsEqual } from "./entities.ts";
@@ -109,8 +115,13 @@ export function makeNeedsYouAtoms(
     const clock = { now: DateTime.formatIso(now) };
     const waiting: EnvironmentThreadShell[] = [];
     const finished: EnvironmentThreadShell[] = [];
+    const snoozed: EnvironmentThreadShell[] = [];
     for (const thread of threads) {
-      if (hiddenFromInbox(thread, clock)) continue;
+      if (thread.settledOverride === "settled") continue;
+      if (effectiveSnoozed(thread, clock)) {
+        snoozed.push(thread);
+        continue;
+      }
       if (needsYou(thread)) waiting.push(thread);
       else if (
         hasUnseenCompletion(thread) &&
@@ -122,9 +133,12 @@ export function makeNeedsYouAtoms(
     }
     waiting.sort((left, right) => waitingSince(left) - waitingSince(right));
     finished.sort((left, right) => finishedAt(right) - finishedAt(left));
-    return { waiting, finished, threads, clock };
+    snoozed.sort(
+      (left, right) => Date.parse(left.snoozedUntil ?? "") - Date.parse(right.snoozedUntil ?? ""),
+    );
+    return { waiting, finished, snoozed, threads, clock };
   });
-  const group = (name: "waiting" | "finished") =>
+  const group = (name: "waiting" | "finished" | "snoozed") =>
     Atom.make((get) => get(inbox)[name]).pipe(
       Atom.withEquality(arrayElementsEqual<EnvironmentThreadShell>),
       Atom.withLabel(`needs-you-${name}`),
@@ -136,6 +150,7 @@ export function makeNeedsYouAtoms(
   return {
     threadsNeedingYouAtom: group("waiting"),
     finishedUnreadThreadsAtom: group("finished"),
+    snoozedThreadsAtom: group("snoozed"),
     inboxWorkAtom,
   };
 }
@@ -513,14 +528,41 @@ const attentionLabels: Partial<Record<ThreadListStatus, string>> = {
   reconnecting: "Reconnecting",
 };
 
+export type InboxWorkGroupKind = "attention" | "failed" | "running" | "pull_request" | "snoozed";
+
 export interface InboxWorkItem {
   thread: EnvironmentThreadShell;
+  kind: InboxWorkGroupKind;
   status: string;
   inInbox: boolean;
+  canStop: boolean;
+  retryRunId: RunId | null;
+  snoozedUntil: string | null;
   links: Array<{ url: string; label: string }>;
 }
 
-function workGroups(threads: ReadonlyArray<EnvironmentThreadShell>, clock: { now: string }) {
+export interface InboxWorkGroup {
+  kind: InboxWorkGroupKind;
+  title: string;
+  items: Array<InboxWorkItem>;
+}
+
+export interface InboxWorkFilter {
+  readonly environmentId: EnvironmentId | null;
+  readonly projectKey: string | null;
+  readonly kind: InboxWorkGroupKind | "all";
+}
+
+export const EMPTY_WORK_FILTER: InboxWorkFilter = {
+  environmentId: null,
+  projectKey: null,
+  kind: "all",
+};
+
+function workGroups(
+  threads: ReadonlyArray<EnvironmentThreadShell>,
+  clock: { now: string },
+): Array<InboxWorkGroup> {
   const decisions: InboxWorkItem[] = [];
   const failed: InboxWorkItem[] = [];
   const running: InboxWorkItem[] = [];
@@ -541,41 +583,240 @@ function workGroups(threads: ReadonlyArray<EnvironmentThreadShell>, clock: { now
         ? [{ url: link.url, label: `${link.repository}#${link.number} · ${state}` }]
         : [];
     });
-    const item = { thread, links, inInbox: needsYou(thread) };
+    const canStop = threadRuntimeIsActive(thread.runtime);
+    const retryRunId =
+      status === "limited" &&
+      thread.latestRun?.status === "failed" &&
+      thread.runtime?.lastErrorClass === "usage_limit"
+        ? thread.latestRun.runId
+        : null;
+    const item = {
+      thread,
+      links,
+      inInbox: needsYou(thread),
+      canStop,
+      retryRunId,
+      snoozedUntil: null,
+    };
     const agents = thread.runningSubagentCount ?? 0;
     const attention = attentionLabels[status];
     if (attention) {
-      decisions.push({ ...item, status: attention });
+      decisions.push({ ...item, kind: "attention", status: attention });
     } else if (status === "failed" || status === "limited") {
-      failed.push({ ...item, status: status === "limited" ? "Usage limit" : "Run failed" });
+      failed.push({
+        ...item,
+        kind: "failed",
+        status: status === "limited" ? "Usage limit" : "Run failed",
+      });
     } else if (status === "ready" && hasUnseenPermissionDenial(thread)) {
-      decisions.push({ ...item, status: "Permission denied" });
+      decisions.push({ ...item, kind: "attention", status: "Permission denied" });
     } else if (agents) {
-      running.push({ ...item, status: `${agents} subagent${agents === 1 ? "" : "s"}` });
+      running.push({
+        ...item,
+        kind: "running",
+        status: `${agents} subagent${agents === 1 ? "" : "s"}`,
+      });
     } else if (status === "working" || status === "preparing") {
-      running.push({ ...item, status: status === "preparing" ? "Preparing" : "Running" });
+      running.push({
+        ...item,
+        kind: "running",
+        status: status === "preparing" ? "Preparing" : "Running",
+      });
     } else if (thread.blockedOnThreadWait) {
-      running.push({ ...item, status: "Waiting for thread" });
+      running.push({ ...item, kind: "running", status: "Waiting for thread" });
     } else if (
       backgroundWorkHoldsCompletion(
         thread.pendingBackgroundTasks.filter((task) => !isPullRequestWatchTask(task)),
       )
     ) {
-      running.push({ ...item, status: "Background task" });
+      running.push({ ...item, kind: "running", status: "Background task" });
     } else if (links.length) {
       reviews.push({
         ...item,
+        kind: "pull_request",
         status: links.length === 1 ? "Pull request" : `${links.length} pull requests`,
       });
     }
   }
   decisions.sort((a, b) => waitingSince(a.thread) - waitingSince(b.thread));
-  return [
-    { title: "Needs attention", items: decisions },
-    { title: "Failed", items: failed },
-    { title: "Running", items: running },
-    { title: "Pull requests", items: reviews },
-  ].filter((group) => group.items.length > 0);
+  return (
+    [
+      { kind: "attention", title: "Needs attention", items: decisions },
+      { kind: "failed", title: "Failed", items: failed },
+      { kind: "running", title: "Running", items: running },
+      { kind: "pull_request", title: "Pull requests", items: reviews },
+    ] satisfies Array<InboxWorkGroup>
+  ).filter((group) => group.items.length > 0);
+}
+
+export function combineWorkGroups(
+  activeGroups: ReadonlyArray<InboxWorkGroup>,
+  snoozedThreads: ReadonlyArray<EnvironmentThreadShell>,
+): Array<InboxWorkGroup> {
+  if (snoozedThreads.length === 0) return [...activeGroups];
+  const snoozedItems: InboxWorkItem[] = snoozedThreads.map((thread) => ({
+    thread,
+    kind: "snoozed",
+    status: "Snoozed",
+    inInbox: false,
+    canStop: threadRuntimeIsActive(thread.runtime),
+    retryRunId: null,
+    snoozedUntil: thread.snoozedUntil ?? null,
+    links: visibleThreadPullRequests(thread.pullRequests).flatMap((link) => {
+      const state = pullRequestStatus(link);
+      return state
+        ? [{ url: link.url, label: `${link.repository}#${link.number} · ${state}` }]
+        : [];
+    }),
+  }));
+  return [...activeGroups, { kind: "snoozed", title: "Snoozed", items: snoozedItems }];
+}
+
+const WORK_KIND_SHORT_LABELS: Record<InboxWorkGroupKind, string> = {
+  attention: "Attention",
+  failed: "Failed",
+  running: "Running",
+  pull_request: "PRs",
+  snoozed: "Snoozed",
+};
+
+export function workFilterOptions(
+  groups: ReadonlyArray<InboxWorkGroup>,
+  projects: ReadonlyArray<{
+    readonly environmentId: EnvironmentId;
+    readonly id: ProjectId;
+    readonly title: string;
+  }>,
+  configs: ReadonlyMap<EnvironmentId, Pick<ServerConfig, "environment">>,
+) {
+  const projectTitleByKey = new Map<string, string>();
+  for (const project of projects) {
+    projectTitleByKey.set(
+      scopedProjectKey(scopeProjectRef(project.environmentId, project.id)),
+      project.title,
+    );
+  }
+  const hostCounts = new Map<EnvironmentId, number>();
+  const projectCounts = new Map<string, { environmentId: EnvironmentId; count: number }>();
+  const kinds: Array<{ kind: InboxWorkGroupKind; label: string; count: number }> = [];
+  let totalCount = 0;
+
+  for (const group of groups) {
+    if (group.items.length === 0) continue;
+    kinds.push({
+      kind: group.kind,
+      label: WORK_KIND_SHORT_LABELS[group.kind],
+      count: group.items.length,
+    });
+    totalCount += group.items.length;
+    for (const item of group.items) {
+      const envId = item.thread.environmentId;
+      hostCounts.set(envId, (hostCounts.get(envId) ?? 0) + 1);
+      const key = scopedProjectKey(scopeProjectRef(envId, item.thread.projectId));
+      const existing = projectCounts.get(key);
+      projectCounts.set(key, {
+        environmentId: envId,
+        count: (existing?.count ?? 0) + 1,
+      });
+    }
+  }
+
+  const hosts = [...hostCounts.entries()]
+    .map(([environmentId, count]) => ({
+      environmentId,
+      label: configs.get(environmentId)?.environment.label ?? String(environmentId),
+      count,
+    }))
+    .sort((a, b) => a.label.localeCompare(b.label));
+
+  const projectOptions = [...projectCounts.entries()]
+    .map(([key, { environmentId, count }]) => {
+      const hostLabel =
+        hosts.length > 1 ? configs.get(environmentId)?.environment.label : undefined;
+      const title = projectTitleByKey.get(key) ?? "Project";
+      return {
+        key,
+        title,
+        label: hostLabel ? `${title} · ${hostLabel}` : title,
+        environmentId,
+        count,
+      };
+    })
+    .sort((a, b) => a.label.localeCompare(b.label));
+
+  return { totalCount, kinds, hosts, projects: projectOptions };
+}
+
+export function normalizeWorkFilter(
+  filter: InboxWorkFilter,
+  options: ReturnType<typeof workFilterOptions>,
+): InboxWorkFilter {
+  const kind =
+    filter.kind !== "all" && !options.kinds.some((entry) => entry.kind === filter.kind)
+      ? "all"
+      : filter.kind;
+  const environmentId =
+    filter.environmentId !== null &&
+    !options.hosts.some((entry) => entry.environmentId === filter.environmentId)
+      ? null
+      : filter.environmentId;
+  const projectKey =
+    filter.projectKey !== null &&
+    !options.projects.some(
+      (entry) =>
+        entry.key === filter.projectKey &&
+        (environmentId === null || entry.environmentId === environmentId),
+    )
+      ? null
+      : filter.projectKey;
+  return { kind, environmentId, projectKey };
+}
+
+export function isWorkFilterActive(filter: InboxWorkFilter): boolean {
+  return filter.kind !== "all" || filter.environmentId !== null || filter.projectKey !== null;
+}
+
+export function workFiltersEqual(left: InboxWorkFilter, right: InboxWorkFilter): boolean {
+  return (
+    left.kind === right.kind &&
+    left.environmentId === right.environmentId &&
+    left.projectKey === right.projectKey
+  );
+}
+
+export function visibleWorkProjects(
+  options: ReturnType<typeof workFilterOptions>,
+  filter: Pick<InboxWorkFilter, "environmentId">,
+) {
+  return options.projects.filter(
+    (project) => filter.environmentId === null || project.environmentId === filter.environmentId,
+  );
+}
+
+export function filterWorkGroups(
+  groups: ReadonlyArray<InboxWorkGroup>,
+  filter: InboxWorkFilter,
+): Array<InboxWorkGroup> {
+  const result: InboxWorkGroup[] = [];
+  for (const group of groups) {
+    if (filter.kind !== "all" && group.kind !== filter.kind) continue;
+    const items = group.items.filter((item) => {
+      if (filter.environmentId !== null && item.thread.environmentId !== filter.environmentId) {
+        return false;
+      }
+      if (filter.projectKey !== null) {
+        const key = scopedProjectKey(
+          scopeProjectRef(item.thread.environmentId, item.thread.projectId),
+        );
+        if (key !== filter.projectKey) return false;
+      }
+      return true;
+    });
+    if (items.length > 0) {
+      result.push({ ...group, items });
+    }
+  }
+  return result;
 }
 
 export function updateReportUnavailable(

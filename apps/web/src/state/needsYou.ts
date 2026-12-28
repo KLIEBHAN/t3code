@@ -8,8 +8,12 @@ import { create } from "zustand";
 
 import { environmentThreadShells } from "./threads";
 
-export const { threadsNeedingYouAtom, finishedUnreadThreadsAtom, inboxWorkAtom } =
-  makeNeedsYouAtoms(environmentThreadShells.navigationThreadShellsAtom);
+export const {
+  threadsNeedingYouAtom,
+  finishedUnreadThreadsAtom,
+  snoozedThreadsAtom,
+  inboxWorkAtom,
+} = makeNeedsYouAtoms(environmentThreadShells.navigationThreadShellsAtom);
 
 export const useNeedsYouOpen = create<{ readonly open: boolean }>(() => ({ open: false }));
 

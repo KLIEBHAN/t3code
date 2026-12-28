@@ -2049,11 +2049,16 @@ function OpenCommandPaletteDialog(props: {
       "answer",
       "finished",
       "work overview",
+      "snoozed",
       "updates",
       "installed builds",
     ],
-    // oxlint-disable-next-line t3code/no-untranslated-copy -- fork text stays English
+    /* oxlint-disable t3code/no-untranslated-copy -- fork text stays English */
     title: "Open questions and approvals",
+    description: isMacPlatform(navigator.platform)
+      ? "Inbox, work and updates (⌘⇧Y)"
+      : "Inbox, work and updates (Ctrl+Shift+Y)",
+    /* oxlint-enable t3code/no-untranslated-copy */
     icon: <InboxIcon className={ITEM_ICON_CLASS} />,
     run: async () => setNeedsYouOpen(true),
   });
