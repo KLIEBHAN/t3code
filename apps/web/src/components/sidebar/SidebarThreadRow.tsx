@@ -492,7 +492,8 @@ function SidebarThreadTooltip({
   );
 }
 
-function SnoozeMenuButton(props: {
+// Fork: Needs you uses the sidebar's presets and custom snooze dialog.
+export function SnoozeMenuButton(props: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   onSnooze: (preset: Pick<SnoozePreset, "snoozedUntil">) => void;

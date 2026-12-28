@@ -1,8 +1,13 @@
 import * as DateTime from "effect/DateTime";
+import * as Atom from "effect/reactivity/Atom";
+
+import { deadlineStore } from "../clock.ts";
+import { scopedThreadKey, scopeThreadRef } from "../environment/scoped.ts";
 
 import { composerRunsDraftLocally } from "./composerDispatch.ts";
 import { arrayElementsEqual } from "./entities.ts";
-import type { EnvironmentThreadShell } from "./models.ts";
+import { type EnvironmentThreadShell, threadRuntimeIsActive } from "./models.ts";
+import { nextSnoozeWakeAfter } from "./threadListLayout.ts";
 import { effectiveSnoozed } from "./threadSettled.ts";
 import { hasUnseenCompletion, resolveThreadListRowStatus } from "./threadStatus.ts";
 
@@ -20,29 +25,54 @@ export function waitingSince({
 const needsYou = (thread: EnvironmentThreadShell) =>
   thread.hasPendingApprovals || thread.hasPendingUserInput || thread.pendingSubagentRequest != null;
 
-/** Threads with a question or approval only the user can clear, the longest wait first. */
-export const threadsNeedingYou = (
-  threads: ReadonlyArray<EnvironmentThreadShell>,
-): ReadonlyArray<EnvironmentThreadShell> =>
-  threads.filter(needsYou).sort((left, right) => waitingSince(left) - waitingSince(right));
+export function canSettleFromInbox(thread: EnvironmentThreadShell): boolean {
+  return (
+    !thread.hasPendingApprovals &&
+    !thread.pendingSubagentRequest &&
+    !threadRuntimeIsActive(thread.runtime) &&
+    (!thread.hasPendingUserInput || thread.source.pendingRuntimeRequest?.blocking === false)
+  );
+}
 
 const finishedAt = ({ latestRun }: EnvironmentThreadShell) =>
   Date.parse(latestRun?.completedAt ?? "");
 
-/** Threads the list marks Done: finished since the user last looked, the latest first. */
-export const finishedUnreadThreads = (
-  threads: ReadonlyArray<EnvironmentThreadShell>,
-  now: string,
-): ReadonlyArray<EnvironmentThreadShell> =>
-  threads
-    .filter(
-      (thread) =>
+/** A snooze can expire without a server event, even when the inbox is closed. */
+export function makeNeedsYouAtoms(
+  shells: Atom.Atom<ReadonlyArray<EnvironmentThreadShell>>,
+  queuedKeys?: Atom.Atom<ReadonlySet<string>>,
+) {
+  const inbox = Atom.make((get) => {
+    const threads = get(shells);
+    const queued = queuedKeys && get(queuedKeys);
+    const now = DateTime.nowUnsafe();
+    const wake = nextSnoozeWakeAfter(threads, DateTime.toEpochMillis(now));
+    if (wake !== null) get.addFinalizer(deadlineStore(wake).subscribe(() => get.refreshSelf()));
+
+    const clock = { now: DateTime.formatIso(now) };
+    const waiting: EnvironmentThreadShell[] = [];
+    const finished: EnvironmentThreadShell[] = [];
+    for (const thread of threads) {
+      if (thread.settledOverride === "settled" || effectiveSnoozed(thread, clock)) continue;
+      if (needsYou(thread)) waiting.push(thread);
+      else if (
         hasUnseenCompletion(thread) &&
         resolveThreadListRowStatus(thread) === "ready" &&
-        thread.settledOverride !== "settled" &&
-        !effectiveSnoozed(thread, { now }),
-    )
-    .sort((left, right) => finishedAt(right) - finishedAt(left));
+        !queued?.has(scopedThreadKey(scopeThreadRef(thread.environmentId, thread.id)))
+      )
+        finished.push(thread);
+    }
+    waiting.sort((left, right) => waitingSince(left) - waitingSince(right));
+    finished.sort((left, right) => finishedAt(right) - finishedAt(left));
+    return { waiting, finished };
+  });
+  const group = (name: "waiting" | "finished") =>
+    Atom.make((get) => get(inbox)[name]).pipe(
+      Atom.withEquality(arrayElementsEqual<EnvironmentThreadShell>),
+      Atom.withLabel(`needs-you-${name}`),
+    );
+  return { threadsNeedingYouAtom: group("waiting"), finishedUnreadThreadsAtom: group("finished") };
+}
 
 /** Whether a reply is a command that only the thread's composer runs, such as `/clear`. */
 export const replyIsComposerCommand = (text: string): boolean =>

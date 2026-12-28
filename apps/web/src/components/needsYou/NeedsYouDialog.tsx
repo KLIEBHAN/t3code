@@ -6,19 +6,38 @@ import {
   scopeThreadRef,
 } from "@t3tools/client-runtime/environment";
 import { formatRelativeTimeLabel } from "@t3tools/client-runtime/relative-time";
-import { advanceInboxOpenRow, NO_OPEN_ROW } from "@t3tools/client-runtime/state/needs-you";
+import {
+  advanceInboxOpenRow,
+  canSettleFromInbox,
+  NO_OPEN_ROW,
+} from "@t3tools/client-runtime/state/needs-you";
+import {
+  isAtomCommandInterrupted,
+  squashAtomCommandFailure,
+} from "@t3tools/client-runtime/state/runtime";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
+import { threadTitleActions, threadTitleDeadline } from "@t3tools/client-runtime/state/thread-list";
+import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
 import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import { useNavigate } from "@tanstack/react-router";
 import { useMessages } from "gt-react";
-import { InboxIcon } from "lucide-react";
-import { type ReactNode, useId, useState } from "react";
+import { AppWindowIcon, ArrowLeftIcon, CircleCheckIcon, InboxIcon, Undo2Icon } from "lucide-react";
+import { lazy, type ReactNode, Suspense, useId, useState } from "react";
 
 import { isEditableFocused } from "~/lib/editableFocus";
 import { observeResize } from "~/lib/observeResize";
+import { useThreadUndoNotice } from "../../hooks/showThreadUndoNotice";
+import { useNowAfter } from "../../hooks/useDeadline";
 import { useNowMinute } from "../../hooks/useNowMinute";
-import { useProject } from "../../state/entities";
+import { useClientSettings } from "../../hooks/useSettings";
+import { useThreadActions } from "../../hooks/useThreadActions";
+import {
+  useProject,
+  useQuietThreadShellSelector,
+  useServerConfigEnvironmentIds,
+} from "../../state/entities";
+import { useEnvironmentScopeDenied } from "../../state/session";
 import {
   finishedUnreadThreadsAtom,
   setNeedsYouOpen,
@@ -28,8 +47,11 @@ import { childThreadApprovalsAtom, environmentThreadDetails } from "../../state/
 import { textDirection } from "../../textDirection";
 import { revealThreadPopout } from "../../threadPopoutStore";
 import { ChildApproval } from "../chat/ChildThreadApprovals";
+import { SnoozeMenuButton } from "../sidebar/SidebarThreadRow";
 import { Badge } from "../ui/badge";
-import { InlineButton } from "../ui/button";
+import { Button, InlineButton } from "../ui/button";
+import { SharedTooltipTrigger } from "../ui/shared-tooltip";
+import { toastManager } from "../ui/toast";
 import {
   Dialog,
   DialogDescription,
@@ -44,11 +66,18 @@ import { QuestionCard } from "./QuestionCard";
 
 type OpenThread = (threadId: ThreadId, environmentId?: EnvironmentId) => void;
 
+const ThreadPane = lazy(() => import("../workflows/WorkflowThreadPane"));
+
 /**
  * Fork: every thread's open questions and approvals in one place, answered there, and below them
  * the threads that finished since the user last looked.
  */
 export function NeedsYouDialog() {
+  const size = useClientSettings((s) => s.needsYouSize);
+  const [detail, setDetail] = useState<ScopedThreadRef | null>(null);
+  const detailTitle = useQuietThreadShellSelector(detail, (thread) => thread?.title ?? "Thread");
+  const { settleThread, snoozeThread } = useThreadActions();
+  const notice = useThreadUndoNotice((s) => s.notice);
   const waiting = useAtomValue(threadsNeedingYouAtom);
   const finished = useAtomValue(finishedUnreadThreadsAtom);
   const finishedKeys = finished.map((thread) =>
@@ -63,11 +92,43 @@ export function NeedsYouDialog() {
     if (revealThreadPopout(threadRef)) return;
     void navigate({ to: "/$environmentId/$threadId", params: threadRef });
   };
+  const actions = (thread: EnvironmentThreadShell) => {
+    const ref = scopeThreadRef(thread.environmentId, thread.id);
+    return (
+      <ThreadControls
+        thread={thread}
+        onInspect={() => {
+          if (!revealThreadPopout(ref)) setDetail(ref);
+        }}
+        onMove={async (until) => {
+          const result = await (until ? snoozeThread(ref, until) : settleThread(ref));
+          if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
+            const error = squashAtomCommandFailure(result);
+            toastManager.add({
+              type: "error",
+              title: until ? "Could not snooze thread" : "Could not settle thread",
+              description: error instanceof Error ? error.message : String(error),
+            });
+          }
+        }}
+      />
+    );
+  };
   return (
     <Dialog open onOpenChange={setNeedsYouOpen}>
-      <DialogPopup className="sm:max-w-4xl">
+      <DialogPopup
+        data-inbox-size={size}
+        className="sm:max-w-4xl sm:data-[inbox-size=compact]:max-w-2xl sm:data-[inbox-size=large]:max-w-6xl sm:data-[inbox-size=max]:max-w-none"
+      >
         <DialogHeader>
-          <DialogTitle>Needs you</DialogTitle>
+          <div className="flex items-center justify-between gap-2 pe-6">
+            <DialogTitle>Needs you</DialogTitle>
+            {notice?.action === "Snoozed" || notice?.action === "Settled" ? (
+              <Button size="sm" variant="ghost" onClick={() => void notice.undo()}>
+                <Undo2Icon /> Undo {notice.action === "Snoozed" ? "snooze" : "settle"}
+              </Button>
+            ) : null}
+          </div>
           <DialogDescription className="sr-only">
             Questions, approvals and finished work from all your threads.
           </DialogDescription>
@@ -93,6 +154,7 @@ export function NeedsYouDialog() {
                 <ThreadRequests
                   key={scopedThreadKey(threadRef)}
                   thread={thread}
+                  actions={actions(thread)}
                   threadRef={threadRef}
                   onOpenThread={(threadId, environmentId) =>
                     openThread({ threadId, environmentId: environmentId ?? thread.environmentId })
@@ -109,6 +171,7 @@ export function NeedsYouDialog() {
                   <div key={key} ref={key === row.open ? showRow : undefined}>
                     <FinishedRow
                       thread={thread}
+                      actions={actions(thread)}
                       open={key === row.open}
                       onOpenChange={(open) =>
                         setRow({ ...row, open: open ? key : null, jumpedTo: null })
@@ -121,8 +184,115 @@ export function NeedsYouDialog() {
             </div>
           </ThreadGroup>
         </DialogPanel>
+        {detail ? (
+          <Dialog
+            open
+            onOpenChange={(open) => {
+              if (!open) setDetail(null);
+            }}
+          >
+            <DialogPopup className="h-[90dvh] sm:max-w-6xl overflow-hidden">
+              <div className="flex items-center gap-3 border-b py-2 ps-3 pe-12">
+                <Button variant="ghost" onClick={() => setDetail(null)}>
+                  <ArrowLeftIcon /> Needs you
+                </Button>
+                <DialogTitle className="min-w-0">
+                  <span className="block truncate text-base" dir={textDirection(detailTitle)}>
+                    {detailTitle}
+                  </span>
+                </DialogTitle>
+              </div>
+              <Suspense
+                fallback={
+                  <p role="status" className="p-4">
+                    Loading…
+                  </p>
+                }
+              >
+                <ThreadPane viaEnvironmentId={detail.environmentId} threadRef={detail} />
+              </Suspense>
+            </DialogPopup>
+          </Dialog>
+        ) : null}
       </DialogPopup>
     </Dialog>
+  );
+}
+
+function ThreadControls({
+  thread,
+  onInspect,
+  onMove,
+}: {
+  thread: EnvironmentThreadShell;
+  onInspect: () => void;
+  onMove: (until?: string) => Promise<void>;
+}) {
+  const { environmentId } = thread;
+  const [snoozeOpen, setSnoozeOpen] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const configLoaded = useServerConfigEnvironmentIds().has(environmentId);
+  const denied = useEnvironmentScopeDenied(environmentId, AuthOrchestrationOperateScope);
+  const timestampFormat = useClientSettings((s) => s.timestampFormat);
+  const now = useNowAfter(threadTitleDeadline(thread));
+  const menu =
+    configLoaded && !denied ? threadTitleActions(thread, new Date(now).toISOString()) : null;
+  const move = async (until?: string) => {
+    if (busy) return;
+    setBusy(true);
+    await onMove(until);
+    setBusy(false);
+  };
+  return (
+    <div
+      role="group"
+      aria-label={`Actions for ${thread.title}`}
+      className="flex items-center gap-0.5"
+    >
+      <SharedTooltipTrigger
+        label="Open in popup"
+        render={
+          <Button
+            type="button"
+            aria-label="Open in popup"
+            variant="ghost-muted"
+            size="icon-sm"
+            onClick={onInspect}
+          />
+        }
+      >
+        <AppWindowIcon />
+      </SharedTooltipTrigger>
+      {menu?.snooze ? (
+        <div className="flex h-7" inert={busy}>
+          <SnoozeMenuButton
+            open={snoozeOpen}
+            onOpenChange={setSnoozeOpen}
+            onSnooze={({ snoozedUntil }) => void move(snoozedUntil)}
+            timestampFormat={timestampFormat}
+            environmentId={environmentId}
+            onDismissWoke={null}
+          />
+        </div>
+      ) : null}
+      {menu?.primary === "settleThread" && canSettleFromInbox(thread) ? (
+        <SharedTooltipTrigger
+          label="Settle thread"
+          render={
+            <Button
+              type="button"
+              aria-label="Settle thread"
+              variant="ghost-muted"
+              size="icon-sm"
+              disabled={busy}
+              onClick={() => void move()}
+            />
+          }
+        >
+          <CircleCheckIcon />
+        </SharedTooltipTrigger>
+      ) : null}
+    </div>
   );
 }
 
@@ -179,11 +349,13 @@ const showRow = (row: HTMLElement | null) => {
 
 function FinishedRow({
   thread,
+  actions,
   open,
   onOpenChange,
   onOpenThread,
 }: {
   thread: EnvironmentThreadShell;
+  actions: ReactNode;
   open: boolean;
   onOpenChange: (open: boolean) => void;
   onOpenThread: (threadRef: ScopedThreadRef) => void;
@@ -193,6 +365,7 @@ function FinishedRow({
   return (
     <FinishedThread
       thread={thread}
+      actions={actions}
       threadRef={threadRef}
       cwd={thread.worktreePath ?? project?.workspaceRoot}
       heading={
@@ -211,10 +384,12 @@ function FinishedRow({
 
 function ThreadRequests({
   thread,
+  actions,
   threadRef,
   onOpenThread,
 }: {
   thread: EnvironmentThreadShell;
+  actions: ReactNode;
   threadRef: ScopedThreadRef;
   onOpenThread: OpenThread;
 }) {
@@ -233,18 +408,22 @@ function ThreadRequests({
     (request) => request.responseCapability !== "not_resumable",
   );
   const heading = (since: string | null) => (
-    <h4>
-      <ThreadHeading
-        title={thread.title}
-        project={project?.title}
-        since={since}
-        onOpen={() => onOpenThread(thread.id)}
-      />
-    </h4>
+    <div className="flex items-center gap-2">
+      <h4 className="min-w-0 flex-1">
+        <ThreadHeading
+          title={thread.title}
+          project={project?.title}
+          since={since}
+          onOpen={() => onOpenThread(thread.id)}
+        />
+      </h4>
+      {actions}
+    </div>
   );
 
   return (
     <>
+      {approvals.length > 0 && questions.length === 0 ? heading(null) : null}
       {approvals.map((entry) => (
         <ChildApproval
           key={`${entry.thread.threadId}:${entry.approval.requestId}`}
@@ -288,7 +467,7 @@ function ThreadHeading({
   const m = useMessages();
   const now = Date.parse(`${useNowMinute()}Z`);
   return (
-    <span className="flex min-w-0 flex-1 items-center gap-3 text-xs text-muted-foreground">
+    <span className="flex min-w-0 flex-1 flex-col gap-0.5 text-xs text-muted-foreground sm:flex-row sm:items-center sm:gap-3">
       <span className="flex min-w-0 flex-1 flex-col gap-0.5">
         <span
           className="text-sm font-medium wrap-anywhere text-foreground"

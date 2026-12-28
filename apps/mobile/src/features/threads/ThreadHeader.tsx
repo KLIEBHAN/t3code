@@ -2,6 +2,7 @@ import { useGT, useMessages } from "gt-react-native";
 import { useAtomValue } from "@effect/atom-react";
 import { useState } from "react";
 import { View } from "react-native";
+import { canSettleFromInbox } from "@t3tools/client-runtime/state/needs-you";
 import { atomCommandFailureMessage } from "@t3tools/client-runtime/state/runtime";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
 import {
@@ -41,32 +42,18 @@ import {
   type ThreadGitControlsProps,
 } from "./ThreadGitControls";
 
-export function ThreadHeader(props: {
-  readonly thread?: EnvironmentThreadShell;
-  readonly title: string;
-  readonly subtitle: string;
-  readonly subtitleAccent?: boolean;
-  readonly gitControls: ThreadGitControlsProps;
-  readonly activityMenu?: AppBarMenu | null;
-  readonly onReturnToThread?: () => void;
-  readonly draft?: boolean;
-  readonly hasThreadCwd: boolean;
-  readonly cwd: string | null;
-  readonly inspectorMode: ThreadInspectorMode | null;
-  readonly onOpenFilesInspector: () => void;
-}) {
+// Fork: the inbox and the thread title share the same actions and snooze picker.
+export function useThreadTriageMenu(
+  environmentId: EnvironmentId,
+  candidate: EnvironmentThreadShell | undefined,
+  triage: ReturnType<typeof useThreadListActions>,
+  source: "title" | "inbox",
+) {
   const gt = useGT();
   const m = useMessages();
-  const goBack = useWorkspaceBackNavigation();
-  const { toggleAuxiliaryPane } = useAdaptiveWorkspaceLayout();
-  const { panes } = useWorkspacePaneState();
-  const gitMenu = useThreadGitMenuDefinition(props.gitControls);
-  const terminalMenu = threadTerminalMenu(props.gitControls, m);
-  const environmentId = EnvironmentId.make(String(props.gitControls.environmentId));
   const serverConfig = useAtomValue(serverEnvironment.configValueAtom(environmentId));
   const denied = useEnvironmentScopeDenied(environmentId, AuthOrchestrationOperateScope);
-  const thread = !denied && serverConfig ? props.thread : undefined;
-  const triage = useThreadListActions();
+  const thread = !denied && serverConfig ? candidate : undefined;
   const [customFor, setCustomFor] = useState<string | null>(null);
   const listNow = useThreadListNow(thread ? [thread] : []);
   const gateNow = useNowAfter(threadTitleDeadline(thread ?? null));
@@ -76,14 +63,16 @@ export function ThreadHeader(props: {
   if (customFor !== null && customFor !== snoozeKey) setCustomFor(null);
   const titleMenu: AppBarMenuItem[] = [];
   if (thread && menu && serverConfig) {
-    const pin = menu.pin;
-    titleMenu.push({
-      id: pin,
-      ...(pin === "pinThread"
-        ? { title: gt({ context: "verb, thread action" })`Pin`, icon: "pin" }
-        : { title: gt({ context: "verb, thread action" })`Unpin`, icon: "pin.slash" }),
-      onPress: () => void triage[pin](thread),
-    });
+    if (source === "title") {
+      const pin = menu.pin;
+      titleMenu.push({
+        id: pin,
+        ...(pin === "pinThread"
+          ? { title: gt({ context: "verb, thread action" })`Pin`, icon: "pin" }
+          : { title: gt({ context: "verb, thread action" })`Unpin`, icon: "pin.slash" }),
+        onPress: () => void triage[pin](thread),
+      });
+    }
     if (snoozeKey) {
       const date = new Date(now);
       const choices = threadTitleSnoozes(date, serverConfig.settings.snoozePresets, m);
@@ -122,8 +111,51 @@ export function ThreadHeader(props: {
               icon: "arrow.uturn.backward",
             }
           : { title: gt({ context: "verb, thread action" })`Settle`, icon: "checkmark" };
-    titleMenu.push({ id, ...action, onPress: () => void triage[id](thread) });
+    if (source === "title" || id !== "settleThread" || canSettleFromInbox(thread)) {
+      titleMenu.push({ id, ...action, onPress: () => void triage[id](thread) });
+    }
   }
+  const customSnooze =
+    thread && customFor && customFor === snoozeKey ? (
+      <View style={{ position: "absolute", top: 0, left: 0, right: 0, height: 1 }}>
+        <CustomSnoozeSheet
+          onClose={() => setCustomFor(null)}
+          onSnooze={(until) => void triage.snoozeThread(thread, until)}
+        />
+      </View>
+    ) : null;
+  return { titleMenu, customSnooze, serverConfig };
+}
+
+export function ThreadHeader(props: {
+  readonly thread?: EnvironmentThreadShell;
+  readonly title: string;
+  readonly subtitle: string;
+  readonly subtitleAccent?: boolean;
+  readonly gitControls: ThreadGitControlsProps;
+  readonly activityMenu?: AppBarMenu | null;
+  readonly onReturnToThread?: () => void;
+  readonly draft?: boolean;
+  readonly hasThreadCwd: boolean;
+  readonly cwd: string | null;
+  readonly inspectorMode: ThreadInspectorMode | null;
+  readonly onOpenFilesInspector: () => void;
+}) {
+  const gt = useGT();
+  const m = useMessages();
+  const goBack = useWorkspaceBackNavigation();
+  const { toggleAuxiliaryPane } = useAdaptiveWorkspaceLayout();
+  const { panes } = useWorkspacePaneState();
+  const gitMenu = useThreadGitMenuDefinition(props.gitControls);
+  const terminalMenu = threadTerminalMenu(props.gitControls, m);
+  const environmentId = EnvironmentId.make(String(props.gitControls.environmentId));
+  const triage = useThreadListActions();
+  const { titleMenu, customSnooze, serverConfig } = useThreadTriageMenu(
+    environmentId,
+    props.thread,
+    triage,
+    "title",
+  );
   const canOperate = useEnvironmentScope(environmentId, AuthOrchestrationOperateScope);
   const openInEditor = useAtomCommand(shellEnvironment.openInEditor, { reportFailure: false });
   const filesVisible = props.inspectorMode === "files" && panes.auxiliaryPaneVisible;
@@ -185,16 +217,11 @@ export function ThreadHeader(props: {
       hideBottomBorder
     />
   );
-  if (!thread || !customFor || customFor !== snoozeKey) return bar;
+  if (!customSnooze) return bar;
   return (
     <>
       {bar}
-      <View style={{ position: "absolute", top: 0, left: 0, right: 0, height: 1 }}>
-        <CustomSnoozeSheet
-          onClose={() => setCustomFor(null)}
-          onSnooze={(until) => void triage.snoozeThread(thread, until)}
-        />
-      </View>
+      {customSnooze}
     </>
   );
 }
