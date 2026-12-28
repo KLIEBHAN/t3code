@@ -40,6 +40,7 @@ export function FinishedThread({
   threadRef,
   cwd,
   heading,
+  actions,
   open,
   onOpenChange,
   onOpenThread,
@@ -48,19 +49,23 @@ export function FinishedThread({
   threadRef: ScopedThreadRef;
   cwd: string | undefined;
   heading: ReactNode;
+  actions: ReactNode;
   open: boolean;
   onOpenChange: (open: boolean) => void;
   onOpenThread: () => void;
 }) {
   return (
     <Collapsible open={open} onOpenChange={onOpenChange}>
-      <CollapsibleTrigger className="group flex w-full min-w-0 items-center gap-2 px-4 py-3 text-start hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset data-panel-open:bg-accent">
-        {heading}
-        <ChevronDownIcon
-          aria-hidden
-          className="size-4 shrink-0 text-muted-foreground transition-transform group-data-panel-open:rotate-180"
-        />
-      </CollapsibleTrigger>
+      <div className="flex items-center gap-1 pe-3 hover:bg-accent has-data-panel-open:bg-accent">
+        <CollapsibleTrigger className="group flex min-w-0 flex-1 items-center gap-2 ps-4 pe-1 py-3 text-start focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset">
+          {heading}
+          <ChevronDownIcon
+            aria-hidden
+            className="size-4 shrink-0 text-muted-foreground transition-transform group-data-panel-open:rotate-180"
+          />
+        </CollapsibleTrigger>
+        {actions}
+      </div>
       <CollapsiblePanel>
         <FinishedAnswer
           thread={thread}
@@ -211,7 +216,7 @@ function FinishedAnswer({
         <p className="text-sm text-muted-foreground">Loading…</p>
       ) : (
         <ScrollArea
-          className="max-h-64 sm:max-h-[clamp(16rem,45dvh,32rem)]"
+          className="max-h-64 sm:max-h-[clamp(16rem,45dvh,32rem)] sm:in-data-[inbox-size=compact]:max-h-64 sm:in-data-[inbox-size=large]:max-h-[clamp(16rem,55dvh,42rem)] sm:in-data-[inbox-size=max]:max-h-[clamp(16rem,65dvh,60rem)]"
           scrollFade
           chainVerticalScroll
         >

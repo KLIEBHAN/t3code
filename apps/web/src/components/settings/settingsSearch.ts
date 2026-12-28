@@ -595,6 +595,13 @@ const SETTINGS_ROWS = [
     searchTerms: [msg("streaming screen sharing privacy secrets")],
   },
   {
+    id: "needs-you-size",
+    // oxlint-disable-next-line t3code/no-untranslated-copy -- Fork: keep the upstream catalogs unchanged.
+    title: "Needs you popup size",
+    to: "/settings/labs",
+    searchTerms: ["inbox notifications dialog width height replies"],
+  },
+  {
     id: "thread-popout-windows",
     title: msg("Thread pop-out windows"),
     to: "/settings/labs",
@@ -2016,6 +2023,7 @@ const SETTINGS_SUBSECTIONS = {
       "thread-groups",
       "thread-group-tint",
       "broadcast-mode",
+      "needs-you-size",
       "thread-popout-windows",
       "fold-background-updates",
       "guest-links",

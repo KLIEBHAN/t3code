@@ -1,10 +1,15 @@
-import { DraftCompletionThinking, settledHistoryRetentionDays } from "@t3tools/contracts/settings";
+import {
+  DraftCompletionThinking,
+  NeedsYouSize,
+  settledHistoryRetentionDays,
+} from "@t3tools/contracts/settings";
 
 import { useEnvironmentProviders } from "../../state/environments";
 import { Kbd } from "../ui/kbd";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
 import { ScopedSwitch } from "./ScopedSwitch";
 import { SettingsRow } from "./settingsLayout";
+import { useSearchableSetting } from "./settingsSearch";
 import { useSettingsScope } from "./SettingsScopeContext";
 import { useScopedSettings, useUpdateScopedSettings } from "./useScopedSettings";
 
@@ -13,6 +18,46 @@ const choiceValue = (instanceId: string, model: string) => JSON.stringify([insta
 
 // Fork rows: plain English; translated copy needs keys in upstream's catalogs, which the fork leaves alone.
 /* oxlint-disable t3code/no-untranslated-copy -- fork rows stay English */
+const SIZE_LABELS: Record<NeedsYouSize, string> = {
+  compact: "Compact",
+  default: "Default",
+  large: "Large",
+  max: "Maximum",
+};
+
+export function NeedsYouSizeRow() {
+  const searchableSetting = useSearchableSetting();
+  const setting = searchableSetting("needs-you-size");
+  const size = useScopedSettings((settings) => settings.needsYouSize);
+  const updateSettings = useUpdateScopedSettings();
+  return (
+    <SettingsRow
+      {...setting}
+      devicePreference
+      description="Choose how much space the inbox and expanded replies can use on this device."
+      control={
+        <Select<NeedsYouSize>
+          value={size}
+          onValueChange={(next) => {
+            if (next !== null) updateSettings({ needsYouSize: next });
+          }}
+        >
+          <SelectTrigger size="sm" className="w-full sm:w-56" aria-label={setting.title}>
+            <SelectValue>{SIZE_LABELS[size]}</SelectValue>
+          </SelectTrigger>
+          <SelectPopup align="end" alignItemWithTrigger={false}>
+            {NeedsYouSize.literals.map((value) => (
+              <SelectItem key={value} value={value}>
+                {SIZE_LABELS[value]}
+              </SelectItem>
+            ))}
+          </SelectPopup>
+        </Select>
+      }
+    />
+  );
+}
+
 /**
  * Picks the Pi model, with its provider instance, for completions while typing and
  * for Ctrl+. alternatives. "Like the chat" uses the thread's Pi model, else cpa/cpa-small.

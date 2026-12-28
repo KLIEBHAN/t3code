@@ -1,4 +1,6 @@
 // Fork: what the inbox's waiting and finished rows share.
+/* oxlint-disable t3code/no-untranslated-copy -- fork text stays English */
+import { useNavigation } from "@react-navigation/native";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
 import { type ReactNode, useState } from "react";
 import { Pressable, View } from "react-native";
@@ -6,31 +8,57 @@ import { Pressable, View } from "react-native";
 import { RelativeTime } from "../../components/RelativeTime";
 import { SymbolView } from "../../components/ui/AppSymbol";
 import { AppText as Text } from "../../components/ui/AppText";
+import { Menu } from "../../components/ui/Menu";
+import {
+  findAppBarMenuItem,
+  menuActionsFromAppBarItems,
+} from "../../components/ui/menuActionItems";
 import { resolveMarkdownLinkPresentation } from "../../lib/markdownLinks";
 import { SelectableMarkdownText } from "../../native/SelectableMarkdownText";
 import { useOpenPullRequest } from "../../native/useOpenPullRequest";
 import { useProject } from "../../state/entities";
 import { useMarkdownPreviewStyles } from "../files/FileMarkdownPreview";
+import type { useThreadListActions } from "../home/useThreadListActions";
 import { useSelectWorkspaceDetail } from "../layout/workspace/useSelectWorkspaceDetail";
+import { useThreadTriageMenu } from "./ThreadHeader";
 
 const SECOND_TAP_MS = 400;
 
+export type InboxActions = ReturnType<typeof useThreadListActions>;
+
 export function NeedsYouRowHeader(props: {
   readonly thread: EnvironmentThreadShell;
+  readonly actions: InboxActions;
   readonly since: string | null | undefined;
   /** What the thread waits for, ahead of its project. */
   readonly status?: ReactNode;
   readonly open: boolean;
   readonly onToggle: () => void;
 }) {
-  const { environmentId, projectId, title } = props.thread;
+  const { environmentId, projectId, id: threadId, title } = props.thread;
   const project = useProject({ environmentId, projectId });
-  return (
+  const navigation = useNavigation();
+  const { titleMenu, customSnooze } = useThreadTriageMenu(
+    environmentId,
+    props.thread,
+    props.actions,
+    "inbox",
+  );
+  const items = [
+    {
+      id: "inspect",
+      title: "Open in popup",
+      icon: "arrow.up.left.and.arrow.down.right",
+      onPress: () => navigation.navigate("ThreadInspectorFullscreen", { environmentId, threadId }),
+    },
+    ...titleMenu,
+  ];
+  const heading = (
     <Pressable
       accessibilityRole="button"
       accessibilityState={{ expanded: props.open }}
       onPress={props.onToggle}
-      className="min-h-[60px] flex-row items-center gap-3 px-4 py-2.5 active:bg-subtle"
+      className="min-h-[60px] min-w-0 flex-1 flex-row items-center gap-3 py-2.5 pl-4 active:bg-subtle"
     >
       <View className="min-w-0 flex-1 gap-0.5">
         <Text
@@ -54,6 +82,25 @@ export function NeedsYouRowHeader(props: {
         weight="semibold"
       />
     </Pressable>
+  );
+  return (
+    <View className="flex-row items-center pr-1">
+      {heading}
+      <Menu
+        accessibilityLabel={`Actions for ${title}`}
+        accessibilityRole="button"
+        actions={menuActionsFromAppBarItems(items)}
+        onPressAction={({ nativeEvent }) => {
+          const action = findAppBarMenuItem(items, nativeEvent.event);
+          if (action && !action.disabled) action.onPress();
+        }}
+      >
+        <View className="size-[48px] items-center justify-center">
+          <SymbolView name="ellipsis" size={18} tintColorClassName="accent-foreground" />
+        </View>
+      </Menu>
+      {customSnooze}
+    </View>
   );
 }
 

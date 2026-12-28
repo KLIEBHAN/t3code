@@ -206,6 +206,14 @@ it("answers another thread's question from the Needs you list and keeps it after
   await expect.element(answer).toHaveValue("Ada Lovelace");
   await expect.element(send).toBeEnabled();
 
+  // Undo reopens a thread but cannot recover a dismissed question.
+  await dialog.getByRole("button", { name: "Settle thread" }).click();
+  const warning = page.getByRole("alertdialog");
+  await expect.element(warning).toMatchTextContent("cannot restore the questions");
+  await warning.getByRole("button", { name: "Cancel" }).click();
+  await expect.element(answer).toHaveValue("Ada Lovelace");
+  expect(dispatchedCommands().some((command) => command.type === "thread.settle")).toBe(false);
+
   // This list sends no files, so an answer with one stays with the thread's composer.
   const { addFiles, clearDraftThread } = useComposerDraftStore.getState();
   const questionDraft = questionAttachmentDraftId(ENVIRONMENT_ID, asking.id, requestId, "1");

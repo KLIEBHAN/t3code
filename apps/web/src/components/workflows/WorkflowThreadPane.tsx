@@ -58,10 +58,17 @@ export default function WorkflowThreadPane({
     });
     return <LinkedThread key={surface.id} panelRef={null} surface={surface} visible />;
   }
-  return <ConnectedWorkflowThreadPane threadRef={threadRef} />;
+  return <ConnectedThreadPane threadRef={threadRef} />;
 }
 
-function ConnectedWorkflowThreadPane({ threadRef }: { readonly threadRef: ScopedThreadRef }) {
+// Fork: Needs you supplies its own way out of the dialog when the chat opens a panel.
+export function ConnectedThreadPane({
+  threadRef,
+  onOpenThread,
+}: {
+  readonly threadRef: ScopedThreadRef;
+  readonly onOpenThread?: (ref: ScopedThreadRef) => void;
+}) {
   const gt = useGT();
   const openThreadPage = useOpenThreadPage();
   const shell = useQuietThreadShell(threadRef);
@@ -75,22 +82,23 @@ function ConnectedWorkflowThreadPane({ threadRef }: { readonly threadRef: Scoped
     missing ? threadFamilies.familyAtom(threadRef.environmentId, threadRef.threadId) : null,
   );
   const poppedOut = useThreadPopout(threadRef) !== undefined;
-  const openFull = () => openThreadPage(threadRef);
+  const openFull = () => (onOpenThread ?? openThreadPage)(threadRef);
   // The diff panel and the terminal drawer belong to the full thread view, so both lead there.
   const panel: SideChatParentPanel = {
     hostRef: threadRef,
-    openToolDiff: openFull,
+    ...(onOpenThread ? {} : { openToolDiff: openFull }),
     runShellCommand: openFull,
   };
   // So does the side panel: a subagent or folder opened in it would stay out of sight here.
   const showPanel = useEffectEvent(openFull);
   const { environmentId, threadId } = threadRef;
+  const source = onOpenThread ? "popup" : "workflow";
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- registers this thread's page with the panel store while the run shows the thread
   useEffect(() => {
     // A popped-out thread shows its own panel.
     if (poppedOut) return;
-    return showPanelOnPage({ environmentId, threadId }, () => showPanel());
-  }, [environmentId, poppedOut, threadId]);
+    return showPanelOnPage({ environmentId, threadId }, () => showPanel(), source);
+  }, [environmentId, poppedOut, source, threadId]);
   if (poppedOut) return <PoppedOutThreadState threadRef={threadRef} />;
   return shell === null ? (
     <p className="p-3 text-xs text-muted-foreground" role="status">

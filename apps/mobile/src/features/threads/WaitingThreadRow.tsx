@@ -28,7 +28,12 @@ import { childThreadApprovalsAtom, environmentThreadDetails } from "../../state/
 import { useThreadRequests } from "../../state/use-selected-thread-requests";
 import { useSelectWorkspaceDetail } from "../layout/workspace/useSelectWorkspaceDetail";
 import { ChildApproval } from "./ChildThreadApprovals";
-import { NeedsYouRowHeader, SecondTapGuard, ThreadMarkdown } from "./NeedsYouRow";
+import {
+  type InboxActions,
+  NeedsYouRowHeader,
+  SecondTapGuard,
+  ThreadMarkdown,
+} from "./NeedsYouRow";
 import { PendingApprovalCard } from "./PendingApprovalCard";
 import { type FocusedAnswer, QuestionAnswerSuggestions } from "./QuestionAnswerSuggestions";
 import { QuestionAttachments } from "./QuestionAttachments";
@@ -39,6 +44,7 @@ type Submit = (command: Promise<unknown>) => Promise<void>;
 /** Fork: a thread that waits on the user. Only the open one loads its requests. */
 export function WaitingThreadRow(props: {
   readonly thread: EnvironmentThreadShell;
+  readonly actions: InboxActions;
   readonly open: boolean;
   readonly onToggle: () => void;
   /** Suggestions appeared under the focused field and pushed the rest down by this much. */
@@ -50,6 +56,7 @@ export function WaitingThreadRow(props: {
     <View>
       <NeedsYouRowHeader
         thread={thread}
+        actions={props.actions}
         since={new Date(waitingSince(thread)).toISOString()}
         status={
           <Text
@@ -98,7 +105,6 @@ function NextRequest({
   const openThread = (
     <View className="-ml-4 self-start">
       <Button
-        size="compact"
         tone="text"
         label="Open thread"
         onPress={() => selectDetail({ name: "Thread", params: { environmentId, threadId } })}
@@ -180,7 +186,6 @@ function NextRequest({
               {openThread}
               {question.dismissible ? (
                 <Button
-                  size="compact"
                   tone="text"
                   label="Dismiss"
                   disabled={busy || !canOperate}

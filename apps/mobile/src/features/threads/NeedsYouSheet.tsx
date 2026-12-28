@@ -49,10 +49,17 @@ import {
   setComposerDraftText,
   useComposerDraft,
 } from "../../state/use-composer-drafts";
+import { useThreadUndoNotice } from "../home/thread-undo-notice";
+import { useThreadListActions } from "../home/useThreadListActions";
 import { useSelectWorkspaceDetail } from "../layout/workspace/useSelectWorkspaceDetail";
 import { ComposerSuggestionBar } from "./ComposerSuggestionBar";
 import { NeedsYouReplyField } from "./NeedsYouReplyField";
-import { NeedsYouRowHeader, SecondTapGuard, ThreadMarkdown } from "./NeedsYouRow";
+import {
+  type InboxActions,
+  NeedsYouRowHeader,
+  SecondTapGuard,
+  ThreadMarkdown,
+} from "./NeedsYouRow";
 import { useThreadSuggestions } from "./useThreadSuggestions";
 import { WaitingThreadRow } from "./WaitingThreadRow";
 
@@ -71,6 +78,8 @@ export function NeedsYouSheet() {
   const paddingBottom = Math.max(insets.bottom, 18) + 18;
   const waiting = useAtomValue(threadsNeedingYouAtom);
   const finished = useAtomValue(finishedUnreadThreadsAtom);
+  const actions = useThreadListActions();
+  const notice = useThreadUndoNotice();
   // The key names the request, or a thread that asks again would take the place of the one being
   // read.
   const waitingKeys = waiting.map(
@@ -115,7 +124,7 @@ export function NeedsYouSheet() {
     // The event repeats when the open keyboard changes its height.
     let shown = false;
     const show = Keyboard.addListener("keyboardDidShow", () => {
-      if (!shown) revealSend();
+      if (!shown && navigation.isFocused()) revealSend();
       shown = true;
     });
     const hide = Keyboard.addListener("keyboardDidHide", () => {
@@ -125,10 +134,16 @@ export function NeedsYouSheet() {
       show.remove();
       hide.remove();
     };
-  }, []);
+  }, [navigation]);
   return (
     <View collapsable={false} className="flex-1 bg-sheet">
-      <SheetHeader title="Needs you" onClose={() => navigation.goBack()} />
+      <SheetHeader
+        title="Needs you"
+        onClose={() => navigation.goBack()}
+        trailing={
+          notice ? <Button tone="text" label="Undo" onPress={() => void notice.undo()} /> : null
+        }
+      />
       <ScreenContent avoidsKeyboard>
         <ScreenScrollView
           ref={scroll}
@@ -172,6 +187,7 @@ export function NeedsYouSheet() {
                     <View key={key} onLayout={key === row.jumpedTo ? showRow : undefined}>
                       <WaitingThreadRow
                         thread={thread}
+                        actions={actions}
                         open={key === row.open}
                         onToggle={() => toggle(key)}
                         onGrow={(height) => scrollBy(height, false)}
@@ -189,6 +205,7 @@ export function NeedsYouSheet() {
                     <View key={key} onLayout={key === row.jumpedTo ? showRow : undefined}>
                       <FinishedThreadRow
                         thread={thread}
+                        actions={actions}
                         open={key === row.open}
                         onToggle={() => toggle(key)}
                         onGrow={(height) => scrollBy(height, false)}
@@ -213,11 +230,13 @@ export function NeedsYouSheet() {
 /** Only the open row asks the model for replies. */
 function FinishedThreadRow({
   thread,
+  actions,
   open,
   onToggle,
   onGrow,
 }: {
   thread: EnvironmentThreadShell;
+  actions: InboxActions;
   open: boolean;
   onToggle: () => void;
   /** What stands above the focused field's lower edge grew by this much, or shrank. */
@@ -229,6 +248,7 @@ function FinishedThreadRow({
     <View>
       <NeedsYouRowHeader
         thread={thread}
+        actions={actions}
         since={thread.latestRun?.completedAt}
         open={open}
         onToggle={onToggle}
@@ -395,9 +415,8 @@ function FinishedAnswer({
           Open the thread to run this command.
         </Text>
       ) : null}
-      <View className="flex-row justify-end gap-2">
+      <View className="flex-row flex-wrap justify-end gap-2">
         <Button
-          size="compact"
           tone="text"
           label="Mark as read"
           onPress={() => {
@@ -405,7 +424,7 @@ function FinishedAnswer({
             if (visitedAt) void visit({ environmentId, input: { threadId, visitedAt } });
           }}
         />
-        <Button size="compact" label="Open thread" onPress={openThread} />
+        <Button label="Open thread" onPress={openThread} />
       </View>
     </View>
   );

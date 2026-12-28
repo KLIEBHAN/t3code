@@ -612,6 +612,9 @@ const automaticUpdate = (
 
 // A side chat pane has no panel of its own, so its panel actions open in its parent's panel.
 const panelHosts = new Map<string, ScopedThreadRef>();
+// Fork: an inbox popup owns its panel while open. Keep the underlying side chat and workflow intact.
+const popupPanelPages = new Map<string, () => void>();
+const panelHost = (key: string) => (popupPanelPages.has(key) ? undefined : panelHosts.get(key));
 
 /** Routes `guest`'s panel actions to `host`'s panel until the returned cleanup runs. */
 export function hostRightPanel(guest: ScopedThreadRef, host: ScopedThreadRef): () => void {
@@ -624,7 +627,7 @@ export function hostRightPanel(guest: ScopedThreadRef, host: ScopedThreadRef): (
 
 /** The thread whose panel shows `ref`'s panel actions, so it also owns their browser tabs. */
 export function rightPanelHostRef(ref: ScopedThreadRef): ScopedThreadRef {
-  return panelHosts.get(scopedThreadKey(ref)) ?? ref;
+  return panelHost(scopedThreadKey(ref)) ?? ref;
 }
 
 // A thread shown without its side panel, as in a workflow run, has it on its own page.
@@ -637,12 +640,17 @@ let openedPanelPage: (() => void) | undefined;
  * Sends the user to the page with `ref`'s panel, through `show`, when they open something in that
  * panel, until the returned cleanup runs.
  */
-export function showPanelOnPage(ref: ScopedThreadRef, show: () => void): () => void {
+export function showPanelOnPage(
+  ref: ScopedThreadRef,
+  show: () => void,
+  source: "workflow" | "popup" = "workflow",
+): () => void {
   const threadKey = scopedThreadKey(ref);
-  panelPages.set(threadKey, show);
+  const pages = source === "popup" ? popupPanelPages : panelPages;
+  pages.set(threadKey, show);
   panelPagesShown += 1;
   return () => {
-    if (panelPages.get(threadKey) === show) panelPages.delete(threadKey);
+    if (pages.get(threadKey) === show) pages.delete(threadKey);
   };
 }
 
@@ -676,7 +684,7 @@ const userAction = (
   updater: (current: ThreadRightPanelState) => ThreadRightPanelState,
   closesView = false,
 ): Partial<RightPanelStoreState> => {
-  const host = panelHosts.get(guestKey);
+  const host = panelHost(guestKey);
   const threadKey = host === undefined ? guestKey : scopedThreadKey(host);
   return userActionOnThread(state, threadKey, updater, closesView);
 };
@@ -712,7 +720,7 @@ const userActionOnThread = (
     nextThread.isOpen &&
     updated.byThreadKey[threadKey] !== state.byThreadKey[threadKey]
   ) {
-    openedPanelPage = panelPages.get(threadKey);
+    openedPanelPage = popupPanelPages.get(threadKey) ?? panelPages.get(threadKey);
   }
   const threadPanelVisibilityByThreadKey =
     nextThread.isOpen && !closesView
