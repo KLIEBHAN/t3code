@@ -138,6 +138,8 @@ import { applyForkToolHardening, normalizeForkToolArguments } from "./toolHarden
 import { AskUserToolkit } from "./toolkits/askUser/tools.ts";
 import * as ForkUpdatesHandlers from "./toolkits/forkUpdates/handlers.ts";
 import { ForkUpdatesToolkit } from "./toolkits/forkUpdates/tools.ts";
+import * as ForkPhonePushHandlers from "./toolkits/forkPhonePush/handlers.ts";
+import { ForkPhonePushToolkit } from "./toolkits/forkPhonePush/tools.ts";
 import { HtmlPreviewTool, HtmlPreviewToolkit, HtmlRenderToolkit } from "./toolkits/html/tools.ts";
 import { MCP_HTTP_PATH } from "../httpCors.ts";
 import { requestUrl } from "../requestUrl.ts";
@@ -1729,6 +1731,12 @@ const layerForkUpdatesToolkit = servedToolkitRegistration(
   ForkUpdatesHandlers.layer,
 ).pipe(Layer.provide(ThreadCommandExecutor.layer));
 
+// Fork: read, update, and test server-side Bark/ntfy phone push notifications.
+const layerForkPhonePushToolkit = servedToolkitRegistration(
+  ForkPhonePushToolkit,
+  ForkPhonePushHandlers.layer,
+).pipe(Layer.provide(ThreadCommandExecutor.layer));
+
 const layerWorktreeToolkitRegistration = servedToolkitRegistration(
   WorktreeToolkit,
   WorktreeHandlers.layer,
@@ -1853,6 +1861,7 @@ export const layerTools = Layer.mergeAll(
   layerMessageToolkit,
   layerAskUserToolkit,
   layerForkUpdatesToolkit,
+  layerForkPhonePushToolkit,
 );
 
 const enabledWhenFallbackClient = {

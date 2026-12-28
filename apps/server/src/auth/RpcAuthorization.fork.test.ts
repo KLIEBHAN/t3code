@@ -2,6 +2,7 @@ import {
   AuthDiagnosticsReadScope,
   AuthEnvironmentMaintainScope,
   AuthOrchestrationOperateScope,
+  AuthSettingsWriteScope,
 } from "@t3tools/contracts/auth";
 import { clientRpcRequiredScopes } from "@t3tools/contracts/clientRpcPermissions";
 import { WS_METHODS } from "@t3tools/contracts/rpc";
@@ -23,6 +24,15 @@ describe("RPC authorization scopes (fork)", () => {
     expect(
       clientRpcRequiredScopes(WS_METHODS.serverRunForkDeviceUpdate, { action: "check" }),
     ).toEqual([AuthEnvironmentMaintainScope]);
+  });
+
+  it("keeps phone push test alerts behind settings write scope on server and client", () => {
+    expect(requiredScopeForRpcMethod(WS_METHODS.serverTestForkPhonePush)).toBe(
+      AuthSettingsWriteScope,
+    );
+    expect(clientRpcRequiredScopes(WS_METHODS.serverTestForkPhonePush, {})).toEqual([
+      AuthSettingsWriteScope,
+    ]);
   });
 
   it("keeps draft completion, which spends model requests, behind operate scope on server and client", () => {

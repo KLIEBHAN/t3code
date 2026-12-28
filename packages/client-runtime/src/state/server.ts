@@ -1726,6 +1726,11 @@ export function createServerEnvironmentAtoms<R, E>(
       tag: WS_METHODS.serverRunForkDeviceUpdate,
       concurrency: { mode: "singleFlight", key: ({ environmentId }) => environmentId },
     }),
+    testForkPhonePush: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:test-fork-phone-push",
+      tag: WS_METHODS.serverTestForkPhonePush,
+      concurrency: { mode: "singleFlight", key: ({ environmentId }) => environmentId },
+    }),
     traceDiagnostics: createEnvironmentRpcQueryAtomFamily(runtime, {
       label: "environment-data:server:trace-diagnostics",
       tag: WS_METHODS.serverGetTraceDiagnostics,
