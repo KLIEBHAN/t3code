@@ -776,6 +776,14 @@ export function isWorkFilterActive(filter: InboxWorkFilter): boolean {
   return filter.kind !== "all" || filter.environmentId !== null || filter.projectKey !== null;
 }
 
+export function workFiltersEqual(left: InboxWorkFilter, right: InboxWorkFilter): boolean {
+  return (
+    left.kind === right.kind &&
+    left.environmentId === right.environmentId &&
+    left.projectKey === right.projectKey
+  );
+}
+
 export function visibleWorkProjects(
   options: ReturnType<typeof workFilterOptions>,
   filter: Pick<InboxWorkFilter, "environmentId">,

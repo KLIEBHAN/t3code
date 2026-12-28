@@ -25,6 +25,7 @@ import {
   normalizeWorkFilter,
   visibleWorkProjects,
   workFilterOptions,
+  workFiltersEqual,
 } from "@t3tools/client-runtime/state/needs-you";
 import {
   isAtomCommandInterrupted,
@@ -507,6 +508,9 @@ function InboxWork({
   const allGroups = combineWorkGroups(activeGroups, snoozed);
   const options = workFilterOptions(allGroups, projects, configs);
   const effectiveFilter = normalizeWorkFilter(filter, options);
+  if (!workFiltersEqual(filter, effectiveFilter)) {
+    setFilter(effectiveFilter);
+  }
   const filteredGroups = filterWorkGroups(allGroups, effectiveFilter);
   const hasFilter = isWorkFilterActive(effectiveFilter);
 
@@ -639,7 +643,7 @@ function InboxWork({
             }}
           >
             <SelectTrigger size="sm" className="w-40" aria-label="Filter by machine">
-              <SelectValue>{selectedHostLabel}</SelectValue>
+              <SelectValue dir="auto">{selectedHostLabel}</SelectValue>
             </SelectTrigger>
             <SelectPopup align="start" alignItemWithTrigger={false}>
               <SelectItem hideIndicator value={ALL_FILTER}>
@@ -665,7 +669,7 @@ function InboxWork({
             }}
           >
             <SelectTrigger size="sm" className="w-48" aria-label="Filter by project">
-              <SelectValue>{selectedProjectLabel}</SelectValue>
+              <SelectValue dir="auto">{selectedProjectLabel}</SelectValue>
             </SelectTrigger>
             <SelectPopup align="start" alignItemWithTrigger={false}>
               <SelectItem hideIndicator value={ALL_FILTER}>

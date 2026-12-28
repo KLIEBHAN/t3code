@@ -2,6 +2,8 @@ package expo.modules.t3nativecontrols
 
 import android.content.Context
 import android.view.KeyEvent
+import android.view.View
+import android.view.ViewParent
 import android.view.Window
 import expo.modules.kotlin.AppContext
 import expo.modules.kotlin.modules.Module
@@ -77,6 +79,19 @@ class T3KeyboardCommandsView(
     if (!hasWindowFocus) jumpModifier.release()
   }
 
+  private fun isTerminalFocused(): Boolean {
+    var current: Any? = appContext.currentActivity?.currentFocus
+    while (current != null) {
+      if (current.javaClass.name == "expo.modules.t3terminal.T3TerminalView") return true
+      current = when (current) {
+        is View -> current.parent
+        is ViewParent -> current.parent
+        else -> null
+      }
+    }
+    return false
+  }
+
   private fun commandFor(event: KeyEvent): String? {
     if (event.action != KeyEvent.ACTION_DOWN || event.repeatCount != 0 || !event.isCtrlPressed) {
       return null
@@ -86,7 +101,10 @@ class T3KeyboardCommandsView(
         "copyThreadReference"
       event.keyCode == KeyEvent.KEYCODE_H && event.isShiftPressed && !event.isAltPressed ->
         "cycleHost"
-      event.keyCode == KeyEvent.KEYCODE_Y && event.isShiftPressed && !event.isAltPressed ->
+      event.keyCode == KeyEvent.KEYCODE_Y &&
+        event.isShiftPressed &&
+        !event.isAltPressed &&
+        !isTerminalFocused() ->
         "needsYou"
       event.keyCode in KeyEvent.KEYCODE_1..KeyEvent.KEYCODE_9 &&
         !event.isShiftPressed && !event.isAltPressed ->

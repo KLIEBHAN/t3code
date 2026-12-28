@@ -58,7 +58,7 @@ export function NeedsYouDialogHost() {
       if (!mod || event.key.toLowerCase() !== "y") return;
       if (
         event.target instanceof Element &&
-        event.target.closest(".xterm, [data-terminal-surface]") !== null
+        event.target.closest("[data-terminal-owner], .t3-ghostty-input, .xterm") !== null
       ) {
         return;
       }

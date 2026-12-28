@@ -10,6 +10,7 @@ import {
   normalizeWorkFilter,
   visibleWorkProjects,
   workFilterOptions,
+  workFiltersEqual,
 } from "@t3tools/client-runtime/state/needs-you";
 import {
   isAtomCommandInterrupted,
@@ -65,6 +66,9 @@ export function InboxWork({
   const allGroups = combineWorkGroups(activeGroups, snoozed);
   const options = workFilterOptions(allGroups, projects, configs);
   const effectiveFilter = normalizeWorkFilter(filter, options);
+  if (!workFiltersEqual(filter, effectiveFilter)) {
+    setFilter(effectiveFilter);
+  }
   const filteredGroups = filterWorkGroups(allGroups, effectiveFilter);
   const hasFilter = isWorkFilterActive(effectiveFilter);
 
