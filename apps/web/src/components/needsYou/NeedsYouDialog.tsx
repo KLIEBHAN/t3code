@@ -20,10 +20,10 @@ import { threadTitleActions, threadTitleDeadline } from "@t3tools/client-runtime
 import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
 import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
-import { useNavigate } from "@tanstack/react-router";
+import { useRouter } from "@tanstack/react-router";
 import { useMessages } from "gt-react";
 import { AppWindowIcon, ArrowLeftIcon, CircleCheckIcon, InboxIcon, Undo2Icon } from "lucide-react";
-import { lazy, type ReactNode, Suspense, useId, useState } from "react";
+import { type ReactNode, useEffect, useId, useState } from "react";
 
 import { isEditableFocused } from "~/lib/editableFocus";
 import { observeResize } from "~/lib/observeResize";
@@ -61,12 +61,11 @@ import {
   DialogTitle,
 } from "../ui/dialog";
 import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "../ui/empty";
+import { ConnectedThreadPane } from "../workflows/WorkflowThreadPane";
 import { FinishedThread } from "./FinishedThread";
 import { QuestionCard } from "./QuestionCard";
 
 type OpenThread = (threadId: ThreadId, environmentId?: EnvironmentId) => void;
-
-const ThreadPane = lazy(() => import("../workflows/WorkflowThreadPane"));
 
 /**
  * Fork: every thread's open questions and approvals in one place, answered there, and below them
@@ -86,11 +85,18 @@ export function NeedsYouDialog() {
   const [stored, setRow] = useState(NO_OPEN_ROW);
   const row = advanceInboxOpenRow(stored, finishedKeys);
   if (row !== stored) setRow(row);
-  const navigate = useNavigate();
+  const router = useRouter();
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- links inside the embedded chat can navigate directly, bypassing openThread
+  useEffect(() => {
+    if (!detail) return;
+    return router.subscribe("onBeforeLoad", ({ pathChanged }) => {
+      if (pathChanged) setNeedsYouOpen(false);
+    });
+  }, [detail, router]);
   const openThread = (threadRef: ScopedThreadRef) => {
     setNeedsYouOpen(false);
     if (revealThreadPopout(threadRef)) return;
-    void navigate({ to: "/$environmentId/$threadId", params: threadRef });
+    void router.navigate({ to: "/$environmentId/$threadId", params: threadRef });
   };
   const actions = (thread: EnvironmentThreadShell) => {
     const ref = scopeThreadRef(thread.environmentId, thread.id);
@@ -202,15 +208,7 @@ export function NeedsYouDialog() {
                   </span>
                 </DialogTitle>
               </div>
-              <Suspense
-                fallback={
-                  <p role="status" className="p-4">
-                    Loading…
-                  </p>
-                }
-              >
-                <ThreadPane viaEnvironmentId={detail.environmentId} threadRef={detail} />
-              </Suspense>
+              <ConnectedThreadPane threadRef={detail} onOpenThread={openThread} />
             </DialogPopup>
           </Dialog>
         ) : null}
