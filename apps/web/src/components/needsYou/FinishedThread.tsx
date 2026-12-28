@@ -39,7 +39,7 @@ export function FinishedThread({
   thread,
   threadRef,
   cwd,
-  meta,
+  heading,
   open,
   onOpenChange,
   onOpenThread,
@@ -47,19 +47,15 @@ export function FinishedThread({
   thread: EnvironmentThreadShell;
   threadRef: ScopedThreadRef;
   cwd: string | undefined;
-  /** Project and age. */
-  meta: ReactNode;
+  heading: ReactNode;
   open: boolean;
   onOpenChange: (open: boolean) => void;
   onOpenThread: () => void;
 }) {
   return (
     <Collapsible open={open} onOpenChange={onOpenChange}>
-      <CollapsibleTrigger className="group flex w-full min-w-0 items-center gap-2 px-4 py-2.5 text-start text-sm hover:bg-accent">
-        <span className="min-w-0 truncate font-medium" dir={textDirection(thread.title)}>
-          {thread.title}
-        </span>
-        <span className="ms-auto shrink-0">{meta}</span>
+      <CollapsibleTrigger className="group flex w-full min-w-0 items-center gap-2 px-4 py-3 text-start hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset data-panel-open:bg-accent">
+        {heading}
         <ChevronDownIcon
           aria-hidden
           className="size-4 shrink-0 text-muted-foreground transition-transform group-data-panel-open:rotate-180"
@@ -191,7 +187,7 @@ function FinishedAnswer({
 
   return (
     <form
-      className="flex flex-col gap-3 px-4 pb-4"
+      className="flex flex-col gap-3 p-4"
       onSubmit={(event) => {
         event.preventDefault();
         sendDraft();
@@ -214,8 +210,12 @@ function FinishedAnswer({
       {lastAssistant === undefined ? (
         <p className="text-sm text-muted-foreground">Loading…</p>
       ) : (
-        <ScrollArea className="max-h-64" scrollFade chainVerticalScroll>
-          <div ref={showEnd}>
+        <ScrollArea
+          className="max-h-64 sm:max-h-[clamp(16rem,45dvh,32rem)]"
+          scrollFade
+          chainVerticalScroll
+        >
+          <div ref={showEnd} className="px-1">
             <ChatMarkdown text={lastAssistant} cwd={cwd} threadRef={threadRef} />
           </div>
         </ScrollArea>
