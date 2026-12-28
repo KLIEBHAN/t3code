@@ -7,6 +7,7 @@ import type {
   PullRequestCheck,
   PullRequestComment,
   PullRequestDetail,
+  PullRequestReviewThread,
 } from "@t3tools/contracts/pullRequest";
 import type {
   ThreadPullRequestLink,
@@ -38,7 +39,7 @@ export type PullRequestWatchChange =
       readonly failing: ReadonlyArray<PullRequestCheck>;
     }
   | { readonly kind: "checks-awaiting-approval"; readonly checks: ReadonlyArray<PullRequestCheck> }
-  | { readonly kind: "remarks"; readonly remarks: ReadonlyArray<PullRequestComment> }
+  | { readonly kind: "remarks"; readonly remarks: ReadonlyArray<WatchRemark> }
   | { readonly kind: "no-checks"; readonly minutes: number }
   | { readonly kind: "conflicting" }
   | { readonly kind: "needs-rebase" }
@@ -149,6 +150,127 @@ function isRoutineVercelUpdate(body: string): boolean {
   return sawDeployment;
 }
 
+type WatchRemark = PullRequestComment & {
+  readonly resolvedReview?: boolean;
+  readonly reviewUrl?: string | null;
+};
+
+// The flattened feed omits resolution and review identity. Keep the original remarks for the
+// time/ID watermark, including comments from the later pages of a resolved discussion.
+export function watchRemarks(
+  comments: readonly PullRequestComment[],
+  threads: readonly PullRequestReviewThread[],
+  tails?: ReadonlyMap<string, { readonly comments: readonly PullRequestComment[] }>,
+): WatchRemark[] {
+  const context = new Map<string, { resolvedReview: boolean; reviewUrl: string | null }>();
+  for (const thread of threads) {
+    for (const comment of [...thread.comments, ...(tails?.get(thread.id)?.comments ?? [])]) {
+      context.set(comment.id, {
+        resolvedReview: thread.isResolved,
+        reviewUrl:
+          "reviewUrl" in comment && typeof comment.reviewUrl === "string"
+            ? comment.reviewUrl
+            : null,
+      });
+    }
+  }
+  return comments.map((comment) =>
+    comment.kind === "review-comment" && context.has(comment.id)
+      ? { ...comment, ...context.get(comment.id) }
+      : comment,
+  );
+}
+
+const cleanReview = Schema.decodeUnknownOption(
+  Schema.fromJsonString(
+    Schema.Struct({
+      code_review: Schema.Struct({
+        status: Schema.Literal("completed"),
+        commit_sha: Schema.String,
+        has_any_findings: Schema.Literal(false),
+        has_unresolved_findings: Schema.Literal(false),
+      }),
+    }),
+  ),
+);
+
+const codexState = (body: string) =>
+  /^<!-- codex-pull-request-review-summary -->\s*<!-- codex-review-state:v1 ([^\r\n]+) -->/.exec(
+    body.slice(0, 2_000),
+  )?.[1];
+
+export function actionableWatchRemarks(
+  fresh: readonly WatchRemark[],
+  {
+    reported,
+    all = fresh,
+    limit = LISTED_ITEMS,
+  }: {
+    reported?: ThreadPullRequestWatch["reportedPreMergeFailures"];
+    all?: readonly WatchRemark[];
+    limit?: number;
+  },
+) {
+  const completed = new Set<string>();
+  for (const remark of all) {
+    const login = botLogin(remark);
+    if (login !== "chatgpt-codex-connector" || remark.kind !== "issue-comment") continue;
+    const state = codexState(remark.body);
+    if (!state) continue;
+    const result = cleanReview(state);
+    if (Option.isSome(result)) completed.add(result.value.code_review.commit_sha);
+  }
+  const relevant = fresh.filter((remark) => {
+    const login = botLogin(remark);
+    if (remark.reviewState?.toUpperCase() === "CHANGES_REQUESTED") return true;
+    if (
+      remark.resolvedReview &&
+      (remark.author?.isBot || login === "coderabbitai" || login === "chatgpt-codex-connector") &&
+      !/not marking|not addressed|still unresolved|remains unverified/i.test(remark.body)
+    )
+      return false;
+    if (
+      login === "sourcery-ai" &&
+      remark.kind === "issue-comment" &&
+      /^Sorry @[\w-]+, Sourcery didn't review this pull request\. You've used all [\d,]+ of your free open source reviewed lines for this month\./.test(
+        remark.body.trim(),
+      )
+    )
+      return false;
+    if (login === "chatgpt-codex-connector" && remark.kind === "issue-comment") {
+      const sha =
+        /^<!-- codex-review-receipt:v1 -->\s*Codex Review: Didn't find any major issues\.[^\n]*\s*\*\*Reviewed commit:\*\* `([a-f0-9]{7,40})`/i.exec(
+          remark.body,
+        )?.[1];
+      if (sha && [...completed].some((commit) => commit.startsWith(sha))) return false;
+    }
+    return !isRoutineBotUpdate(remark, reported);
+  });
+  // Keep the index when a page, the preview limit or the watch cursor could hide a finding.
+  if (relevant.length > limit) return relevant;
+  return relevant.filter((remark) => {
+    if (
+      botLogin(remark) === "coderabbitai" &&
+      remark.kind === "review" &&
+      remark.reviewState?.toUpperCase() !== "CHANGES_REQUESTED" &&
+      remark.url &&
+      remark.body.includes("<!-- actionable-findings-layout:v1 -->") &&
+      remark.body.includes("#### Inline Comments") &&
+      !remark.body.includes("#### Architecture Findings") &&
+      !preMergeFailuresDigest(remark.body)
+    ) {
+      const inline = all.filter(
+        (entry) =>
+          entry.kind === "review-comment" &&
+          entry.reviewUrl === remark.url &&
+          botLogin(entry) === "coderabbitai",
+      );
+      return !inline.length || inline.some((entry) => !relevant.includes(entry));
+    }
+    return true;
+  });
+}
+
 function isRoutineBotUpdate(
   remark: PullRequestComment,
   reported: ThreadPullRequestWatch["reportedPreMergeFailures"],
@@ -159,10 +281,7 @@ function isRoutineBotUpdate(
   }
   if (login === "chatgpt-codex-connector" && remark.kind === "issue-comment") {
     const header = remark.body.slice(0, 2_000);
-    const state =
-      /^<!-- codex-pull-request-review-summary -->\s*<!-- codex-review-state:v1 ([^\r\n]+) -->/.exec(
-        header,
-      )?.[1];
+    const state = codexState(header);
     return (
       state !== undefined &&
       header.includes("<summary><strong>Codex Review Summary</strong>: 🔄 Running</summary>") &&
@@ -170,6 +289,14 @@ function isRoutineBotUpdate(
     );
   }
   if (login !== "coderabbitai") return false;
+  if (
+    remark.kind === "review-comment" &&
+    remark.body.includes("<!-- coderabbit-ai-generated:v1 -->") &&
+    /(?:✅ (?:Addressed in commit [a-f0-9]+|Confirmed as addressed by @[\w-]+)|Review thread resolved\.)\s*(?:<sub>.*?<\/sub>\s*)?(?:<!--[^>]+-->\s*)?$/.test(
+      remark.body,
+    )
+  )
+    return true;
   if (
     /<!-- This is an auto-generated reply by CodeRabbit -->[\s\S]*?<summary>[^\p{L}<]*Actions? performed<\/summary>\s*(?:<dl>\s*<dd>\s*<br>\s*)?(?:Full review|Review) triggered\./u.test(
       remark.body.slice(0, 1_000),
@@ -207,7 +334,7 @@ export function evaluatePullRequestWatch(
     | "rebaseRequired"
     | "mergeQueueRemoval"
   >,
-  remarks: ReadonlyArray<PullRequestComment> | null,
+  remarks: ReadonlyArray<WatchRemark> | null,
   now: number,
 ): PullRequestWatchReport {
   const changes: Array<PullRequestWatchChange> = [];
@@ -419,9 +546,10 @@ export function evaluatePullRequestWatch(
     );
   });
   let reportedPreMergeFailures = watch.reportedPreMergeFailures;
-  const actionable = fresh.filter(
-    (remark) => !isRoutineBotUpdate(remark, watch.reportedPreMergeFailures),
-  );
+  const actionable = actionableWatchRemarks(fresh, {
+    reported: watch.reportedPreMergeFailures,
+    all: remarks ?? [],
+  });
   for (const remark of actionable) {
     if (remark.kind !== "issue-comment" || botLogin(remark) !== "coderabbitai") continue;
     const digest = preMergeFailuresDigest(remark.body);
@@ -652,10 +780,24 @@ function changeLines(
       return [
         `- All ${change.count} ${change.required ? "required " : ""}${change.count === 1 ? "check" : "checks"} passed${context.commit}.`,
       ];
-    case "remarks":
-      return [
+    case "remarks": {
+      const groups = new Map<string, WatchRemark[]>();
+      for (const remark of change.remarks.slice(0, LISTED_ITEMS)) {
+        const key = remark.reviewUrl
+          ? JSON.stringify([remark.author?.login, remark.reviewUrl])
+          : remark.id;
+        const group = groups.get(key);
+        if (group) group.push(remark);
+        else groups.set(key, [remark]);
+      }
+      const lines = [
         `- ${change.remarks.length} new ${change.remarks.length === 1 ? "comment" : "comments"}:`,
-        ...listed(change.remarks, (remark) => {
+      ];
+      for (const group of groups.values()) {
+        const author = group[0]!.author?.login ?? "someone";
+        if (group.length > 1)
+          lines.push(`  - ${author} · ${group.length} comments on ${group[0]!.reviewUrl}`);
+        for (const remark of group) {
           const where = remark.path === null ? "" : ` on ${remark.path}`;
           const body = snippet(remark.body);
           const verdict = remark.reviewState ?? "reviewed";
@@ -665,9 +807,15 @@ function changeLines(
               : remark.approvalConfirmed === false
                 ? `${verdict} (not confirmed as current)`
                 : verdict;
-          return `  - ${remark.author?.login ?? "someone"}${where}: ${said}${remark.url ? ` ${remark.url}` : ""}`;
-        }),
-      ];
+          lines.push(
+            `${group.length > 1 ? "    -" : `  - ${author}`}${where}: ${said}${remark.url ? ` ${remark.url}` : ""}`,
+          );
+        }
+      }
+      if (change.remarks.length > LISTED_ITEMS)
+        lines.push(`  - and ${change.remarks.length - LISTED_ITEMS} more`);
+      return lines;
+    }
     case "no-checks":
       return [
         `- No checks have reported${context.commit} after ${change.minutes} minutes. None may be configured to run on this change.`,

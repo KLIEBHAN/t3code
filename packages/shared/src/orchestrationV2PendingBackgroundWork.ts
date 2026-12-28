@@ -124,17 +124,15 @@ export const isPullRequestWatchTask = (task: Pick<PendingBackgroundWorkTask, "ta
   task.taskId.startsWith(PULL_REQUEST_WATCH_TASK_ID);
 
 /**
- * A monitor wakes the agent once per line, so a progress wake run's completion waits for the
- * monitor to end. A pull request watch wakes only on news and holds while its checks run.
+ * Fork: a progress reply from an active monitor (including a PR watch) is not a user result.
+ * Terminal notifications and runs with a user follow-up are not background progress wakes.
  */
 export function monitorHoldsWakeCompletion(
   thread: Pick<OrchestrationV2ThreadShell, "latestRunBackgroundWake" | "pendingBackgroundTasks">,
 ): boolean {
   return (
     thread.latestRunBackgroundWake === true &&
-    (thread.pendingBackgroundTasks ?? []).some(
-      (task) => task.kind === "monitor" && !isPullRequestWatchTask(task),
-    )
+    (thread.pendingBackgroundTasks ?? []).some((task) => task.kind === "monitor")
   );
 }
 

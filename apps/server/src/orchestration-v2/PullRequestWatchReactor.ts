@@ -55,6 +55,7 @@ import * as ProjectionStore from "./ProjectionStore.ts";
 import { isTerminalRunStatus } from "./ThreadManagementService.ts";
 import {
   combinePullRequestWatchWakes,
+  watchRemarks,
   evaluatePullRequestWatch,
   PULL_REQUEST_WATCH_NO_CHECKS_MS,
   pullRequestWatchEndMessage,
@@ -530,7 +531,9 @@ export const makeWithSource = Effect.fn("PullRequestWatchReactor.makeWithSource"
         visibleThrough,
         tails,
       });
-      return remarks.sort((left, right) => left.createdAt.localeCompare(right.createdAt));
+      return watchRemarks(remarks, reviewThreads, tails).sort((left, right) =>
+        left.createdAt.localeCompare(right.createdAt),
+      );
     },
     (effect, key) =>
       effect.pipe(

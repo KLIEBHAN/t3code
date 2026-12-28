@@ -13,7 +13,12 @@ import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 
-import { evaluatePullRequestWatch, snippet } from "../orchestration-v2/pullRequestWatch.ts";
+import {
+  actionableWatchRemarks,
+  evaluatePullRequestWatch,
+  snippet,
+  watchRemarks,
+} from "../orchestration-v2/pullRequestWatch.ts";
 import type * as PullRequestService from "./PullRequestService.ts";
 
 /** Epoch fallback when a complete initial activity read observed zero non-own remarks. */
@@ -198,10 +203,19 @@ export function seedPullRequestWatch(input: {
       ? 0
       : activity.reviewThreads.filter((thread) => !thread.isResolved).length;
 
+  const relevant = actionableWatchRemarks(
+    watchRemarks(nonOwnRemarks, activity?.reviewThreads ?? []),
+    {
+      limit:
+        activityComplete && !activity?.commentsTruncated && !activity?.reviewThreadsTruncated
+          ? MAX_SNAPSHOT_REMARKS
+          : 0,
+    },
+  );
   const latestRemarks =
-    nonOwnRemarks.length === 0
+    relevant.length === 0
       ? undefined
-      : [...nonOwnRemarks]
+      : relevant
           .toSorted((left, right) => {
             const diff = Date.parse(activeAt(left)) - Date.parse(activeAt(right));
             return Number.isFinite(diff) && diff !== 0
@@ -237,10 +251,8 @@ export function seedPullRequestWatch(input: {
   }
   if (detail.mergeability === "conflicting") clauses.push("branch conflicts with base");
   if (detail.rebaseRequired === true) clauses.push("rebase required");
-  if (nonOwnRemarks.length > 0) {
-    clauses.push(
-      `${nonOwnRemarks.length} existing ${nonOwnRemarks.length === 1 ? "remark" : "remarks"}`,
-    );
+  if (relevant.length > 0) {
+    clauses.push(`${relevant.length} existing ${relevant.length === 1 ? "remark" : "remarks"}`);
   }
   if (unresolvedThreads > 0) {
     clauses.push(

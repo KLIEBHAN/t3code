@@ -8,6 +8,7 @@ import {
   PULL_REQUEST_WATCH_WAKE_LIMIT,
   evaluatePullRequestWatch as evaluate,
   pullRequestWatchMessage,
+  watchRemarks,
 } from "./pullRequestWatch.ts";
 
 // These cases read the head once or at one moment, so the no-checks notice never comes due.
@@ -992,8 +993,113 @@ ${button}`,
       editedAt: "2026-10-02T12:06:00Z",
     };
     const result = evaluatePullRequestWatch(first.next, detail(), [completed]);
+    const receipt = {
+      ...completed,
+      id: "receipt",
+      body: "<!-- codex-review-receipt:v1 -->\nCodex Review: Didn't find any major issues.\n\n**Reviewed commit:** `aaaaaaaaaa`",
+    };
+    assert.deepEqual(
+      evaluatePullRequestWatch(first.next, detail(), [receipt, completed]).changes,
+      result.changes,
+    );
+    assert.deepEqual(evaluatePullRequestWatch(first.next, detail(), [receipt]).changes, [
+      { kind: "remarks", remarks: [receipt] },
+    ]);
     assert.deepEqual(result.changes, [{ kind: "remarks", remarks: [completed] }]);
     assert.deepEqual(evaluatePullRequestWatch(result.next, detail(), [completed]).changes, []);
+  });
+
+  it("keeps actionable comments and advances past routine bot updates and resolved threads", () => {
+    const at = "2026-10-02T12:06:00Z";
+    const limit =
+      "Sorry @owner, Sourcery didn't review this pull request. You've used all 10,000 of your free open source reviewed lines for this month.";
+    const quota = { ...remark("sourcery-ai[bot]", at, limit), kind: "issue-comment" as const };
+    const fixed = remark("coderabbitai", at);
+    const human = remark("reviewer", at, limit);
+    const open = { ...fixed, id: "open" };
+    const comments = watchRemarks(
+      [quota, fixed, human, open],
+      [
+        {
+          id: "resolved",
+          path: "src/index.ts",
+          line: 2,
+          side: "right",
+          isResolved: true,
+          isOutdated: false,
+          comments: [fixed, human],
+        },
+      ],
+    );
+    const report = evaluatePullRequestWatch(watch(), detail(), comments);
+    assert.deepEqual(report.changes, [{ kind: "remarks", remarks: comments.slice(2) }]);
+    assert.equal(report.next.remarkIds.length, 4);
+    assert.deepEqual(evaluatePullRequestWatch(report.next, detail(), comments).changes, []);
+    const silent = evaluatePullRequestWatch(watch(), detail(), comments.slice(0, 2));
+    assert.deepEqual(silent.changes, []);
+    assert.equal(silent.next.wakes, 0);
+    assert.equal(silent.next.remarksThrough, at);
+  });
+
+  it("bundles inline comments from the same review without losing a finding or its link", () => {
+    const at = "2026-10-02T12:06:00Z";
+    const reviewUrl = "https://github.com/o/r/pull/1#review";
+    const bot = remark("coderabbitai", at);
+    const index = {
+      ...bot,
+      kind: "review" as const,
+      body: "<!-- actionable-findings-layout:v1 -->\n#### Inline Comments",
+      url: reviewUrl,
+    };
+    const comments = ["one", "two"].map((id) => ({
+      ...bot,
+      id,
+      reviewUrl,
+      url: reviewUrl + id,
+      body: id,
+    }));
+    const report = evaluatePullRequestWatch(watch(), detail(), [index, ...comments]);
+    assert.deepEqual(report.changes, [{ kind: "remarks", remarks: comments }]);
+    const message = pullRequestWatchMessage({
+      number: 1,
+      url: "https://github.com/o/r/pull/1",
+      baseBranch: "main",
+      headSha: null,
+      report,
+    });
+    assert.include(message.text, "2 comments on " + reviewUrl);
+    for (const comment of comments) assert.include(message.text, comment.url);
+
+    // Earlier findings can already be behind this watch's cursor when the index arrives.
+    const later = { ...index, id: "index", createdAt: "2026-10-02T12:06:01Z" };
+    assert.deepEqual(
+      evaluatePullRequestWatch(report.next, detail(), [...comments, later]).changes,
+      [{ kind: "remarks", remarks: [later] }],
+    );
+  });
+
+  it("limits the arrival list before grouping review comments", () => {
+    const at = "2026-10-02T12:06:00Z";
+    const inline = Array.from({ length: 10 }, (_, i) => ({
+      ...remark("reviewer", at, `Inline ${i}`),
+      id: String(i),
+      reviewUrl: "https://github.com/o/r/pull/1#review",
+    }));
+    const report = evaluatePullRequestWatch(watch(), detail(), [
+      ...inline.slice(0, 9),
+      remark("owner", at, "Please wait for me"),
+      inline[9]!,
+    ]);
+    const { text } = pullRequestWatchMessage({
+      number: 1,
+      url: "https://github.com/o/r/pull/1",
+      baseBranch: "main",
+      headSha: null,
+      report,
+    });
+    assert.include(text, "Please wait for me");
+    assert.notInclude(text, "Inline 9");
+    assert.include(text, "and 1 more");
   });
 
   it("reports a CodeRabbit limit notice only when its failed checks are news", () => {

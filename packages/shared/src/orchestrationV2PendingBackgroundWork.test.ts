@@ -426,13 +426,19 @@ describe("derivePendingBackgroundWork kinds", () => {
         },
       ]);
       expect(backgroundWorkHoldsCompletion(tasks)).toBe(false);
-      // Unlike a monitor that wakes per line, it lets a comment wake's run complete too.
+      // Intermediate PR updates stay quiet, but a user turn or a terminal wake still completes.
+      expect(
+        monitorHoldsWakeCompletion({
+          latestRunBackgroundWake: false,
+          pendingBackgroundTasks: tasks,
+        }),
+      ).toBe(false);
       expect(
         monitorHoldsWakeCompletion({
           latestRunBackgroundWake: true,
           pendingBackgroundTasks: tasks,
         }),
-      ).toBe(false);
+      ).toBe(true);
       expect(
         monitorHoldsWakeCompletion({
           latestRunBackgroundWake: true,
