@@ -197,7 +197,7 @@ it("answers another thread's question from the Needs you list and keeps it after
   await screen.getByRole("button", { name: "1 thread needs you" }).click();
   const dialog = page.getByRole("dialog", { name: "Needs you" });
   const send = dialog.getByRole("button", { name: "Send answer" });
-  await dialog.getByText("Monday", { exact: true }).click();
+  await dialog.getByText("Monday", { exact: true }).dblClick();
   await expect.element(send).toBeDisabled();
   const answer = dialog.getByRole("textbox", { name: "Answer", exact: true });
   await answer.fill("Ada");
@@ -235,16 +235,20 @@ it("answers another thread's question from the Needs you list and keeps it after
   await expect.element(send).toBeDisabled();
   await act(() => clearDraftThread(questionDraft));
 
-  await send.click();
+  await dialog.getByText("Today", { exact: true }).click();
+  await expect.element(send).toBeEnabled();
+  await dialog.getByRole("radio", { name: "Monday" }).dblClick();
   await vi.waitFor(() =>
-    expect(dispatchedCommands()).toContainEqual(
+    expect(
+      dispatchedCommands().filter((command) => command.type === "runtime-request.respond"),
+    ).toEqual([
       expect.objectContaining({
         type: "runtime-request.respond",
         threadId: asking.id,
         requestId,
         answers: { "0": "Monday", "1": "Ada Lovelace" },
       }),
-    ),
+    ]),
   );
   await expect.element(dialog.getByRole("button", { name: "Sending…" })).toBeDisabled();
 
