@@ -25,7 +25,12 @@ import * as ProjectStore from "../orchestration-v2/ProjectStore.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import { forkParked } from "../serverActivation.ts";
 import * as Settings from "../serverSettings.ts";
-import { type PendingPhonePush, classifyMilestoneForPush, formatPhonePushBatch } from "./policy.ts";
+import {
+  type PendingPhonePush,
+  classifyMilestoneForPush,
+  formatPhonePushBatch,
+  isWithinQuietHours,
+} from "./policy.ts";
 import { type ForkPhonePushMessage, sendForkPhonePush, shortHostLabel } from "./sender.ts";
 
 export interface ForkPhonePushOptions {
@@ -117,18 +122,35 @@ export const makeForkPhonePush = Effect.fn("ForkPhonePush.make")(function* (
         { items: [], hasUrgent: false, flushFiber: null },
       ]),
     );
-    const formatted = formatPhonePushBatch(hostLabel, drained);
-    if (formatted === null) return;
-    // Re-check enabled state and foreground activity in case settings or focus changed during coalescing.
-    const rawSettings = yield* serverSettings.getSettings.pipe(
-      Effect.orElseSucceed(() => undefined),
-    );
+    if (drained.length === 0) return;
+    // Re-check policy at delivery time in case settings, focus, or quiet hours changed during coalescing.
+    const [rawSettings, localHour] = yield* Effect.all([
+      serverSettings.getSettings.pipe(Effect.orElseSucceed(() => undefined)),
+      getLocalHour(),
+    ]);
     const settings = resolveForkPhonePushSettings(rawSettings);
     if (!settings.enabled) return;
     if (settings.skipWhenActive) {
       const bgSnapshot = yield* background.snapshot.pipe(Effect.orElseSucceed(() => null));
       if ((bgSnapshot?.activeForegroundLeaseCount ?? 0) > 0) return;
     }
+    const inQuietHours =
+      settings.quietHoursEnabled &&
+      isWithinQuietHours(localHour, settings.quietStartHour, settings.quietEndHour);
+    const deliverable = drained.filter((item) => {
+      if (item.projectId !== null && settings.mutedProjectIds.includes(item.projectId)) {
+        return false;
+      }
+      if (!item.urgent && settings.events !== "all") {
+        return false;
+      }
+      if (inQuietHours && !(settings.allowUrgentDuringQuiet && item.urgent)) {
+        return false;
+      }
+      return true;
+    });
+    const formatted = formatPhonePushBatch(hostLabel, deliverable);
+    if (formatted === null) return;
     const result = yield* deliver({
       barkEvent: formatted.barkEvent,
       ntfyPriority: formatted.ntfyPriority,

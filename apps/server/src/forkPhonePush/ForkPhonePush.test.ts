@@ -341,92 +341,107 @@ describe("ForkPhonePush service", () => {
     }).pipe(Effect.provide(NodeServices.layer)),
   );
 
-  it.effect("suppresses a buffered batch if phone push is disabled before flush", () =>
-    Effect.gen(function* () {
-      const fs = yield* FileSystem.FileSystem;
-      const root = yield* fs.makeTempDirectoryScoped({ prefix: "t3-fork-push-cancel-" });
-      const sent: ForkPhonePushMessage[] = [];
-      let enabled = true;
+  it.effect(
+    "suppresses a buffered batch if phone push is disabled or quiet hours start before flush",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const root = yield* fs.makeTempDirectoryScoped({ prefix: "t3-fork-push-cancel-" });
+        const sent: ForkPhonePushMessage[] = [];
+        let enabled = true;
+        let hour = 21;
 
-      const depsLayer = Layer.mergeAll(
-        MilestoneHub.layer,
-        Layer.succeed(ServerActivation.ServerActivation, Effect.void),
-        Layer.succeed(ServerConfig.ServerConfig, {
-          logsDir: root,
-        } as unknown as ServerConfig.ServerConfig["Service"]),
-        Layer.succeed(Settings.ServerSettingsService, {
-          getSettings: Effect.sync(() => ({
-            ...DEFAULT_SERVER_SETTINGS,
-            forkPhonePush: {
-              enabled,
-              events: "all" as const,
-              skipWhenActive: false,
-            },
-          })),
-          subscribeChanges: Effect.succeed(Stream.empty),
-        } as unknown as Settings.ServerSettingsService["Service"]),
-        Layer.succeed(BackgroundPolicy.BackgroundPolicy, {
-          snapshot: Effect.succeed({
-            hostPower: {
-              onBattery: "false",
-              lowPowerMode: "false",
-              locked: "false",
-              suspended: false,
-              thermalState: "nominal",
-              stale: false,
+        const depsLayer = Layer.mergeAll(
+          MilestoneHub.layer,
+          Layer.succeed(ServerActivation.ServerActivation, Effect.void),
+          Layer.succeed(ServerConfig.ServerConfig, {
+            logsDir: root,
+          } as unknown as ServerConfig.ServerConfig["Service"]),
+          Layer.succeed(Settings.ServerSettingsService, {
+            getSettings: Effect.sync(() => ({
+              ...DEFAULT_SERVER_SETTINGS,
+              forkPhonePush: {
+                enabled,
+                events: "all" as const,
+                skipWhenActive: false,
+                quietHoursEnabled: true,
+                quietStartHour: 22,
+                quietEndHour: 7,
+                allowUrgentDuringQuiet: false,
+              },
+            })),
+            subscribeChanges: Effect.succeed(Stream.empty),
+          } as unknown as Settings.ServerSettingsService["Service"]),
+          Layer.succeed(BackgroundPolicy.BackgroundPolicy, {
+            snapshot: Effect.succeed({
+              hostPower: {
+                onBattery: "false",
+                lowPowerMode: "false",
+                locked: "false",
+                suspended: false,
+                thermalState: "nominal",
+                stale: false,
+                updatedAt: DateTime.makeUnsafe(0),
+              },
+              leases: [],
+              activeForegroundLeaseCount: 0,
+              activeScopeKeys: [],
+              shouldRunOpportunisticWork: false,
               updatedAt: DateTime.makeUnsafe(0),
-            },
-            leases: [],
-            activeForegroundLeaseCount: 0,
-            activeScopeKeys: [],
-            shouldRunOpportunisticWork: false,
-            updatedAt: DateTime.makeUnsafe(0),
+            }),
+          } as unknown as BackgroundPolicy.BackgroundPolicy["Service"]),
+          Layer.succeed(ProjectionStore.ProjectionStoreV2, {
+            getThreadShell: () =>
+              Effect.succeed({
+                title: "Release build",
+                snoozedUntil: null,
+                settledOverride: null,
+                pendingBackgroundTasks: [],
+              }),
+          } as unknown as ProjectionStore.ProjectionStoreV2["Service"]),
+          Layer.succeed(ProjectStore.ProjectStoreV2, {
+            getShell: () => Effect.succeedSome({ title: "t3code" }),
+          } as unknown as ProjectStore.ProjectStoreV2["Service"]),
+          Layer.succeed(HostProcess.Hostname, "mac-mini.local"),
+          Layer.succeed(HostProcess.HomeDirectory, root),
+          Layer.succeed(HostProcess.Environment, {}),
+          Layer.succeed(ChildProcessSpawner.ChildProcessSpawner, {
+            exitCode: () => Effect.succeed(ChildProcessSpawner.ExitCode(0)),
+          } as unknown as ChildProcessSpawner.ChildProcessSpawner["Service"]),
+        );
+
+        const serviceLayer = Layer.effect(
+          ForkPhonePush.ForkPhonePush,
+          ForkPhonePush.makeForkPhonePush({
+            urgentCoalesceMs: 100,
+            normalCoalesceMs: 250,
+            localHour: () => Effect.sync(() => hour),
+            send: (payload) =>
+              Effect.sync(() => {
+                sent.push(payload);
+                return { delivered: true, channels: ["bark"], message: "Sent." };
+              }),
           }),
-        } as unknown as BackgroundPolicy.BackgroundPolicy["Service"]),
-        Layer.succeed(ProjectionStore.ProjectionStoreV2, {
-          getThreadShell: () =>
-            Effect.succeed({
-              title: "Release build",
-              snoozedUntil: null,
-              settledOverride: null,
-              pendingBackgroundTasks: [],
-            }),
-        } as unknown as ProjectionStore.ProjectionStoreV2["Service"]),
-        Layer.succeed(ProjectStore.ProjectStoreV2, {
-          getShell: () => Effect.succeedSome({ title: "t3code" }),
-        } as unknown as ProjectStore.ProjectStoreV2["Service"]),
-        Layer.succeed(HostProcess.Hostname, "mac-mini.local"),
-        Layer.succeed(HostProcess.HomeDirectory, root),
-        Layer.succeed(HostProcess.Environment, {}),
-        Layer.succeed(ChildProcessSpawner.ChildProcessSpawner, {
-          exitCode: () => Effect.succeed(ChildProcessSpawner.ExitCode(0)),
-        } as unknown as ChildProcessSpawner.ChildProcessSpawner["Service"]),
-      );
+        ).pipe(Layer.provideMerge(depsLayer), Layer.provide(NodeServices.layer));
 
-      const serviceLayer = Layer.effect(
-        ForkPhonePush.ForkPhonePush,
-        ForkPhonePush.makeForkPhonePush({
-          urgentCoalesceMs: 100,
-          normalCoalesceMs: 250,
-          localHour: () => Effect.succeed(15),
-          send: (payload) =>
-            Effect.sync(() => {
-              sent.push(payload);
-              return { delivered: true, channels: ["bark"], message: "Sent." };
-            }),
-        }),
-      ).pipe(Layer.provideMerge(depsLayer), Layer.provide(NodeServices.layer));
+        yield* Effect.gen(function* () {
+          const hub = yield* MilestoneHub.MilestoneHub;
+          const push = yield* ForkPhonePush.ForkPhonePush;
+          yield* hub.publish(makeNeedsInputEvent("approval"));
+          yield* Effect.yieldNow;
+          yield* Effect.yieldNow;
+          hour = 22;
+          yield* push.flush;
+          expect(sent).toHaveLength(0);
 
-      yield* Effect.gen(function* () {
-        const hub = yield* MilestoneHub.MilestoneHub;
-        const push = yield* ForkPhonePush.ForkPhonePush;
-        yield* hub.publish(makeNeedsInputEvent("approval"));
-        yield* Effect.yieldNow;
-        yield* Effect.yieldNow;
-        enabled = false;
-        yield* push.flush;
-        expect(sent).toHaveLength(0);
-      }).pipe(Effect.provide(serviceLayer));
-    }).pipe(Effect.provide(NodeServices.layer)),
+          hour = 21;
+          yield* hub.publish(makeNeedsInputEvent("approval"));
+          yield* Effect.yieldNow;
+          yield* Effect.yieldNow;
+          enabled = false;
+          yield* push.flush;
+          expect(sent).toHaveLength(0);
+        }).pipe(Effect.provide(serviceLayer));
+      }).pipe(Effect.provide(NodeServices.layer)),
   );
 });
