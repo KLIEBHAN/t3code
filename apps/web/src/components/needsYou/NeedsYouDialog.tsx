@@ -5,7 +5,6 @@ import { formatRelativeTimeLabel } from "@t3tools/client-runtime/relative-time";
 import {
   anchorInboxRow,
   canSettleFromInbox,
-  type InboxOpenRow,
   inboxRows,
   inboxModelName,
   inboxSettlementWarning,
@@ -23,15 +22,7 @@ import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import { useRouter } from "@tanstack/react-router";
 import { useMessages } from "gt-react";
 import { AppWindowIcon, ArrowLeftIcon, CircleCheckIcon, InboxIcon, Undo2Icon } from "lucide-react";
-import {
-  type MouseEvent,
-  type ReactNode,
-  useEffect,
-  useId,
-  useLayoutEffect,
-  useRef,
-  useState,
-} from "react";
+import { type MouseEvent, type ReactNode, useEffect, useId, useRef, useState } from "react";
 
 import { requestConfirmDialog } from "~/confirmDialog";
 import { isEditableFocused } from "~/lib/editableFocus";
@@ -191,7 +182,7 @@ export function NeedsYouDialog() {
             Questions, approvals and finished work from all your threads.
           </DialogDescription>
         </DialogHeader>
-        <InboxPanel row={row}>
+        <InboxPanel>
           {waiting.length + finished.length === 0 ? (
             <div className="motion-safe:animate-step-in">
               <Empty>
@@ -214,6 +205,16 @@ export function NeedsYouDialog() {
                 data-inbox-row={key}
                 className="flex flex-col gap-3 motion-safe:animate-step-in"
                 ref={key === row.jumpedTo ? showRow : undefined}
+                onFocus={(event) => {
+                  // All questions are expanded. Hold arrivals for the one being edited.
+                  if (
+                    key !== row.open &&
+                    isEditableFocused(event.target) &&
+                    !finished.some((entry) => entry.key === row.open)
+                  ) {
+                    setRow({ ...row, open: key, jumpedTo: null });
+                  }
+                }}
               >
                 <ThreadRequests
                   thread={thread}
@@ -284,16 +285,34 @@ export function NeedsYouDialog() {
 
 // Measure the natural content, never the animated wrapper. A short dialog stays centered as
 // rows leave, and an interrupted resize continues from the height already on screen.
-function easeInboxHeight(content: HTMLDivElement | null) {
+function easeInboxHeight(list: HTMLDivElement | null) {
+  const content = list?.parentElement;
   const frame = content?.parentElement;
   const view = content?.ownerDocument.defaultView;
   const viewport = frame?.closest<HTMLElement>('[data-slot="scroll-area-viewport"]');
-  if (!content || !frame || !view || !viewport) return;
+  if (!list || !content || !frame || !view || !viewport) return;
   const reduced = view.matchMedia("(prefers-reduced-motion: reduce)");
   let height = content.offsetHeight;
   let animation: Animation | undefined;
   const cancel = () => animation?.cancel();
-  const stop = observeResize(content, () => {
+  let anchor: { field: Element; measure: ReturnType<typeof anchorInboxRow> } | undefined;
+  const onFocus = () => {
+    const field = list.ownerDocument.activeElement;
+    const card = field?.closest("[data-inbox-row]");
+    if (!field || !card || !isEditableFocused(field)) return;
+    // Carry existing padding across fields, but never into a replacement for a removed card.
+    const baseline = anchor?.field.isConnected ? content : list;
+    anchor = { field, measure: anchorInboxRow(baseline, card) };
+  };
+  list.addEventListener("focusin", onFocus);
+  const stop = observeResize(list, () => {
+    // A question can shrink before its row disappears from the thread list.
+    if (anchor) {
+      if (anchor.field !== list.ownerDocument.activeElement) anchor = undefined;
+      const spacing = anchor?.measure(list);
+      content.style.paddingTop = spacing ? `${spacing.paddingTop}px` : "";
+      content.style.paddingBottom = spacing ? `${spacing.paddingBottom}px` : "";
+    }
     const next = content.offsetHeight;
     if (height === next) return;
     const from = animation?.playState === "running" ? frame.offsetHeight : height;
@@ -323,49 +342,17 @@ function easeInboxHeight(content: HTMLDivElement | null) {
   return () => {
     stop();
     cancel();
+    list.removeEventListener("focusin", onFocus);
     reduced.removeEventListener("change", cancel);
   };
 }
 
-function InboxPanel({ row, children }: { row: InboxOpenRow; children: ReactNode }) {
-  const anchor = useRef<{
-    key: string;
-    field: HTMLElement;
-    list: HTMLElement;
-    measure: ReturnType<typeof anchorInboxRow>;
-  } | null>(null);
-  const [spacing, setSpacing] = useState<{ paddingTop: number; paddingBottom: number }>();
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- compensate for removed rows before the browser recenters the dialog
-  useLayoutEffect(() => {
-    const saved = anchor.current;
-    if (
-      saved &&
-      (!row.keys.includes(saved.key) || saved.field.ownerDocument.activeElement !== saved.field)
-    )
-      anchor.current = null;
-    setSpacing(anchor.current?.measure(anchor.current.list));
-  }, [row]);
+function InboxPanel({ children }: { children: ReactNode }) {
   return (
     <DialogPanel>
       <div className="overflow-clip">
-        <div ref={easeInboxHeight} style={spacing}>
-          <div
-            className="space-y-4"
-            onFocus={(event) => {
-              const field = event.target;
-              if (!isEditableFocused(field)) return;
-              const card = field.closest<HTMLElement>("[data-inbox-row]");
-              if (card?.dataset.inboxRow && field !== anchor.current?.field) {
-                const list = event.currentTarget;
-                anchor.current = {
-                  key: card.dataset.inboxRow,
-                  field,
-                  list,
-                  measure: anchorInboxRow(list, card),
-                };
-              }
-            }}
-          >
+        <div>
+          <div ref={easeInboxHeight} className="space-y-4">
             {children}
           </div>
         </div>

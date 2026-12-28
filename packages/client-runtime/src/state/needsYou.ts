@@ -176,7 +176,6 @@ function advanceInboxOpenRow(
 ): InboxOpenRow {
   if (arrayElementsEqual(row.keys, keys)) return row;
   const { open } = row;
-  if (keys.length === 0) return NO_OPEN_ROW;
   if (open === undefined) return { ...row, keys, open: opensItself, jumpedTo: null };
   if (open === null || keys.includes(open)) return { ...row, keys };
   const after = row.keys.slice(row.keys.indexOf(open) + 1);
