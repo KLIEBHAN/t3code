@@ -476,8 +476,13 @@ describe.skipIf(NodeOS.platform() !== "darwin")("scripts/fork/update-ios.sh", ()
       `device=UDID-TEST-1\ncommit=${head}\nprofile_expires=${FIXED_NOW + 20 * 3600}\n`,
     );
 
-    const first = runUpdateIos(fixture, ["--scheduled"], { TEST_NOW_HOUR: "14" });
+    const outcomeFile = NodePath.join(fixture.stateDir, "ui-ios-outcome.txt");
+    const first = runUpdateIos(fixture, ["--scheduled"], {
+      TEST_NOW_HOUR: "14",
+      FORK_IOS_RESULT_FILE: outcomeFile,
+    });
     expect(first.exitCode).toBe(0);
+    expect(NodeFS.readFileSync(outcomeFile, "utf8").trim()).toBe("status=waiting");
     expect(readLines(fixture.buildLog)).toEqual(["--stage --renew-profile"]);
     // Install attempted immediately; unreachable device leaves staged build waiting without failing run.
     expect(readLines(fixture.installLog)).toHaveLength(1);

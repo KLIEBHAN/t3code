@@ -21,6 +21,12 @@ case "${1:-}" in
     ;;
 esac
 
+write_result() {
+  [ -n "${FORK_IOS_RESULT_FILE:-}" ] || return 0
+  mkdir -p "$(dirname "$FORK_IOS_RESULT_FILE")"
+  printf 'status=%s\n' "$1" >"$FORK_IOS_RESULT_FILE.tmp" && mv "$FORK_IOS_RESULT_FILE.tmp" "$FORK_IOS_RESULT_FILE"
+}
+
 # One iOS update run at a time; lockf releases on exit.
 if [ "${FORK_IOS_UPDATE_LOCKED:-}" != 1 ]; then
   mkdir -p "$FORK_STATE_DIR"
@@ -29,6 +35,7 @@ if [ "${FORK_IOS_UPDATE_LOCKED:-}" != 1 ]; then
     scripts/fork/update-ios.sh "$@" || locked=$?
   if [ "$locked" = 75 ]; then
     echo "update-ios: another run is active"
+    write_result busy
     exit 0
   fi
   exit "$locked"
@@ -64,14 +71,17 @@ done
 
 # Only runs on the build Mac when enabled and CocoaPods is installed.
 if [ -n "$FORK_BUILD_HOST" ] || [ "$FORK_IOS_AUTO_UPDATE" = 0 ]; then
+  write_result skipped
   exit 0
 fi
 if ! command -v pod >/dev/null 2>&1; then
   echo "update-ios: CocoaPods not installed; skipping iOS update"
+  write_result skipped
   exit 0
 fi
 if [ "$scheduled" = 1 ] && [ "$(git branch --show-current)" != "$FORK_BRANCH" ]; then
   echo "update-ios: check out $FORK_BRANCH first" >&2
+  write_result failed
   exit 2
 fi
 
@@ -126,7 +136,9 @@ renew_seconds="$((FORK_IOS_RENEW_BEFORE_HOURS * 3600))"
 warn_seconds="$((FORK_IOS_WARN_BEFORE_HOURS * 3600))"
 
 status=0
+outcome="current"
 if [ -z "$device_udid" ]; then
+  outcome="unavailable"
   if [ -n "$query" ]; then
     echo "update-ios: configured device '$query' not found in paired iOS devices; skipping build/install"
   else
@@ -188,9 +200,11 @@ else
         fi
       elif [ "$build_rc" = 75 ]; then
         echo "update-ios: another iOS build is already running; skipping"
+        outcome="busy"
       else
         echo "$fail_key" >"$failed_file"
         status=1
+        outcome="failed"
         push_ios fehler 4 "iOS-Build für T3 Code (Fork) fehlgeschlagen. Log: $FORK_STATE_DIR/logs"
       fi
     fi
@@ -224,10 +238,14 @@ else
       expiry_label=""
       [ -z "$staged_expires" ] || expiry_label=" (Profil bis $(format_local_expiry "$staged_expires"))"
       echo "update-ios: installed ${staged_commit:0:10} on $device_udid"
+      outcome="installed"
       push_ios info 3 "iOS-App aktualisiert${expiry_label}."
     else
       echo "update-ios: device $device_udid unreachable right now; staged build waits for next run"
+      outcome="waiting"
     fi
+  elif [ "$build_only" = 1 ] && [ -d "$FORK_IOS_STAGED_APP" ] && [ -n "$staged_commit" ] && [ "$outcome" = "current" ]; then
+    outcome="waiting"
   fi
 fi
 
@@ -245,4 +263,6 @@ if [ -n "$installed_expires" ] && [ "$((installed_expires - now))" -le "$warn_se
 fi
 
 fork_report_devices
+[ "$status" = 0 ] || outcome="failed"
+write_result "$outcome"
 exit "$status"

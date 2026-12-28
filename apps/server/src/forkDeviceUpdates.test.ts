@@ -164,4 +164,43 @@ describe("ForkDeviceUpdates", () => {
         }).pipe(Effect.provide(serviceLayer));
       }).pipe(Effect.provide(NodeServices.layer)),
   );
+
+  it.effect(
+    "serializes concurrent update triggers and reports unreachable iPhone outcomes accurately",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const fixture = yield* makeFixture({ stagedMac: true });
+        let spawnCount = 0;
+        let iosResultPath = "";
+        let alive = true;
+        const serviceLayer = makeServiceLayer(fixture, {
+          spawnDetached: ({ args }) => {
+            spawnCount += 1;
+            iosResultPath = args[4] ?? "";
+            return 5151;
+          },
+          isPidAlive: (pid) => pid === 5151 && alive,
+        });
+
+        yield* Effect.gen(function* () {
+          const service = yield* ForkDeviceUpdates.ForkDeviceUpdates;
+          const [first, second] = yield* Effect.all(
+            [service.run({ action: "install_iphone" }), service.run({ action: "install_iphone" })],
+            { concurrency: "unbounded" },
+          );
+          expect(spawnCount).toBe(1);
+          expect([first.status, second.status].toSorted()).toEqual(["busy", "started"]);
+
+          alive = false;
+          yield* fs.writeFileString(iosResultPath, "status=waiting\n");
+          const settled = yield* service.read;
+          expect(settled?.control?.lastResult).toMatchObject({
+            action: "install_iphone",
+            status: "failed",
+            summary: "iPhone update is staged, but the iPhone was unreachable.",
+          });
+        }).pipe(Effect.provide(serviceLayer));
+      }).pipe(Effect.provide(NodeServices.layer)),
+  );
 });

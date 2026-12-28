@@ -18,6 +18,7 @@ import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
+import * as Semaphore from "effect/Semaphore";
 
 const decodeReport = Schema.decodeUnknownEffect(Schema.fromJsonString(ForkDeviceUpdatesSchema));
 
@@ -129,21 +130,58 @@ function parseManualResult(
 }
 
 function parseIosResult(raw: string, finishedAt: string): ForkDeviceUpdateLastResult {
-  const match = /\brc=(\d+)/.exec(raw);
-  if (match?.[1] === "0") {
-    return {
-      action: "install_iphone",
-      status: "succeeded",
-      finishedAt,
-      summary: "iPhone update finished.",
-    };
+  const match = /\bstatus=([a-z]+)/.exec(raw);
+  switch (match?.[1]) {
+    case "installed":
+      return {
+        action: "install_iphone",
+        status: "succeeded",
+        finishedAt,
+        summary: "iPhone update installed.",
+      };
+    case "current":
+      return {
+        action: "install_iphone",
+        status: "succeeded",
+        finishedAt,
+        summary: "iPhone is already up to date.",
+      };
+    case "waiting":
+      return {
+        action: "install_iphone",
+        status: "failed",
+        finishedAt,
+        summary: "iPhone update is staged, but the iPhone was unreachable.",
+      };
+    case "busy":
+      return {
+        action: "install_iphone",
+        status: "busy",
+        finishedAt,
+        summary: "Another iPhone update run was already active.",
+      };
+    case "unavailable":
+      return {
+        action: "install_iphone",
+        status: "failed",
+        finishedAt,
+        summary: "No paired iPhone was found on this Mac.",
+      };
+    case "skipped":
+      return {
+        action: "install_iphone",
+        status: "failed",
+        finishedAt,
+        summary: "iPhone updates are disabled or unavailable on this Mac.",
+      };
+    default:
+      return {
+        action: "install_iphone",
+        status: "failed",
+        finishedAt,
+        summary: "iPhone update failed. Check update-ios-ui.log on this Mac.",
+      };
   }
-  return {
-    action: "install_iphone",
-    status: "failed",
-    finishedAt,
-    summary: "iPhone update failed. Check update-ios-ui.log on this Mac.",
-  };
 }
 
 function defaultActiveDetail(action: ForkDeviceUpdateAction): string {
@@ -193,6 +231,7 @@ export const makeForkDeviceUpdates = Effect.fn("ForkDeviceUpdates.make")(functio
   const repoDir = env.FORK_REPO_DIR || path.join(home, "workspace", "t3code-fork");
   const manualScript = path.join(repoDir, "scripts", "fork", "manual-update.sh");
   const iosScript = path.join(repoDir, "scripts", "fork", "update-ios.sh");
+  const runLock = yield* Semaphore.make(1);
 
   const fileExists = (filePath: string) =>
     fs.stat(filePath).pipe(
@@ -350,10 +389,14 @@ export const makeForkDeviceUpdates = Effect.fn("ForkDeviceUpdates.make")(functio
   });
 
   const readEffect = Effect.fn("ForkDeviceUpdates.read")(function* () {
-    const report = yield* readRawReport();
-    if (report === null) return null;
-    const control = yield* reconcileControl(report);
-    return { ...report, control };
+    return yield* runLock.withPermits(1)(
+      Effect.gen(function* () {
+        const report = yield* readRawReport();
+        if (report === null) return null;
+        const control = yield* reconcileControl(report);
+        return { ...report, control };
+      }),
+    );
   });
   const read: ForkDeviceUpdates["Service"]["read"] = Effect.suspend(() => readEffect());
 
@@ -363,75 +406,82 @@ export const makeForkDeviceUpdates = Effect.fn("ForkDeviceUpdates.make")(functio
     if (platform !== "darwin") {
       return yield* new ForkDeviceUpdateError({ reason: "unsupported" });
     }
-    const report = yield* readRawReport();
-    const control = yield* reconcileControl(report);
-    if (control.activeAction !== null) {
-      return {
-        started: false,
-        status: "busy",
-        message: "An update is already running on this Mac.",
-      };
-    }
-    if (!control.availableActions.includes(action)) {
-      return {
-        started: false,
-        status: "unavailable",
-        message:
-          action === "install_mac"
-            ? "No Mac update is staged right now."
-            : "This update action is not available on this Mac.",
-      };
-    }
-
-    const now = yield* DateTime.now;
-    const runId = `ui-${DateTime.toEpochMillis(now)}`;
-    const startedAt = DateTime.formatIso(now).replace(/\.\d{3}Z$/, "Z");
-    const logsDir = path.join(stateDir, "logs");
-    yield* fs
-      .makeDirectory(logsDir, { recursive: true })
-      .pipe(
-        Effect.mapError((cause) => new ForkDeviceUpdateError({ reason: "spawn_failed", cause })),
-      );
-
-    const baseEnv: Record<string, string | undefined> = {
-      ...env,
-      FORK_STATE_DIR: stateDir,
-    };
-    const spawnSpec =
-      action === "install_iphone"
-        ? {
-            command: "/bin/bash",
-            args: [
-              "-c",
-              'scripts/fork/update-ios.sh --now >>"$1" 2>&1; rc=$?; printf "rc=%d\\n" "$rc" >"$2.tmp" && mv "$2.tmp" "$2"',
-              "_",
-              path.join(logsDir, "update-ios-ui.log"),
-              path.join(stateDir, `ui-ios-result.${runId}`),
-            ],
-            cwd: repoDir,
-            env: baseEnv,
-          }
-        : {
-            command: "/bin/bash",
-            args: action === "install_mac" ? [manualScript, "--restart"] : [manualScript],
-            cwd: repoDir,
-            env: { ...baseEnv, MANUAL_RUN_ID: runId },
+    return yield* runLock.withPermits(1)(
+      Effect.gen(function* () {
+        const report = yield* readRawReport();
+        const control = yield* reconcileControl(report);
+        if (control.activeAction !== null) {
+          return {
+            started: false,
+            status: "busy" as const,
+            message: "An update is already running on this Mac.",
           };
+        }
+        if (!control.availableActions.includes(action)) {
+          return {
+            started: false,
+            status: "unavailable" as const,
+            message:
+              action === "install_mac"
+                ? "No Mac update is staged right now."
+                : "This update action is not available on this Mac.",
+          };
+        }
 
-    const pid = yield* Effect.try({
-      try: () => runtime.spawnDetached(spawnSpec),
-      catch: (cause) => new ForkDeviceUpdateError({ reason: "spawn_failed", cause }),
-    });
+        const now = yield* DateTime.now;
+        const runId = `ui-${DateTime.toEpochMillis(now)}`;
+        const startedAt = DateTime.formatIso(now).replace(/\.\d{3}Z$/, "Z");
+        const logsDir = path.join(stateDir, "logs");
+        yield* fs
+          .makeDirectory(logsDir, { recursive: true })
+          .pipe(
+            Effect.mapError(
+              (cause) => new ForkDeviceUpdateError({ reason: "spawn_failed", cause }),
+            ),
+          );
 
-    yield* writeStoredAction({ runId, action, pid, startedAt }).pipe(
-      Effect.mapError((cause) => new ForkDeviceUpdateError({ reason: "spawn_failed", cause })),
+        const baseEnv: Record<string, string | undefined> = {
+          ...env,
+          FORK_STATE_DIR: stateDir,
+        };
+        const iosResultPath = path.join(stateDir, `ui-ios-result.${runId}`);
+        const spawnSpec =
+          action === "install_iphone"
+            ? {
+                command: "/bin/bash",
+                args: [
+                  "-c",
+                  'FORK_IOS_RESULT_FILE="$2" scripts/fork/update-ios.sh --now >>"$1" 2>&1; if [ ! -f "$2" ]; then printf "status=failed\\n" >"$2.tmp" && mv "$2.tmp" "$2"; fi',
+                  "_",
+                  path.join(logsDir, "update-ios-ui.log"),
+                  iosResultPath,
+                ],
+                cwd: repoDir,
+                env: baseEnv,
+              }
+            : {
+                command: "/bin/bash",
+                args: action === "install_mac" ? [manualScript, "--restart"] : [manualScript],
+                cwd: repoDir,
+                env: { ...baseEnv, MANUAL_RUN_ID: runId },
+              };
+
+        const pid = yield* Effect.try({
+          try: () => runtime.spawnDetached(spawnSpec),
+          catch: (cause) => new ForkDeviceUpdateError({ reason: "spawn_failed", cause }),
+        });
+
+        yield* writeStoredAction({ runId, action, pid, startedAt }).pipe(
+          Effect.mapError((cause) => new ForkDeviceUpdateError({ reason: "spawn_failed", cause })),
+        );
+
+        return {
+          started: true,
+          status: "started" as const,
+          message: startedMessage(action),
+        };
+      }),
     );
-
-    return {
-      started: true,
-      status: "started",
-      message: startedMessage(action),
-    };
   });
 
   return ForkDeviceUpdates.of({ read, run });
