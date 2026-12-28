@@ -19,7 +19,8 @@ import {
   isAtomCommandInterrupted,
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
-import { useRef, useState, type RefObject, type SetStateAction } from "react";
+import { use, useRef, useState, type RefObject, type SetStateAction } from "react";
+import { InboxReplySentContext } from "../needsYou/inboxReply";
 import { useShallow } from "zustand/react/shallow";
 import {
   type ComposerThreadDraftState,
@@ -303,6 +304,7 @@ export function usePendingThreadRequests(input: {
     composerRef,
     setThreadError,
   } = input;
+  const onInboxReplySent = use(InboxReplySentContext);
   const respondToThreadApproval = useOrchestrationCommand(threadEnvironment.respondToApproval, {
     reportFailure: false,
   });
@@ -508,7 +510,9 @@ export function usePendingThreadRequests(input: {
             : {}),
         },
       });
-      if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
+      // Fork: a rejected answer stays in the popup for correction.
+      if (result._tag === "Success") onInboxReplySent?.();
+      else if (!isAtomCommandInterrupted(result)) {
         const error = squashAtomCommandFailure(result);
         setThreadError(
           activeThreadId,

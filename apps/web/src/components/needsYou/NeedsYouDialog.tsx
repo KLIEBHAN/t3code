@@ -9,6 +9,7 @@ import { formatRelativeTimeLabel } from "@t3tools/client-runtime/relative-time";
 import {
   advanceInboxOpenRow,
   canSettleFromInbox,
+  inboxModelName,
   inboxSettlementWarning,
   NO_OPEN_ROW,
 } from "@t3tools/client-runtime/state/needs-you";
@@ -41,6 +42,7 @@ import {
   useServerConfigEnvironmentIds,
 } from "../../state/entities";
 import { useEnvironmentScopeDenied } from "../../state/session";
+import { providersIgnoringCheckedAtAtom } from "../../state/server";
 import {
   finishedUnreadThreadsAtom,
   setNeedsYouOpen,
@@ -66,6 +68,7 @@ import {
 import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "../ui/empty";
 import { ConnectedThreadPane } from "../workflows/WorkflowThreadPane";
 import { FinishedThread } from "./FinishedThread";
+import { InboxReplySentContext } from "./inboxReply";
 import { QuestionCard } from "./QuestionCard";
 
 type OpenThread = (threadId: ThreadId, environmentId?: EnvironmentId) => void;
@@ -107,7 +110,8 @@ export function NeedsYouDialog() {
       <ThreadControls
         thread={thread}
         onInspect={() => {
-          if (!revealThreadPopout(ref)) setDetail(ref);
+          // A late send must not close a newer popup, even for the same thread.
+          if (!revealThreadPopout(ref)) setDetail({ ...ref });
         }}
         onMove={async (until) => {
           if (!until) {
@@ -221,7 +225,11 @@ export function NeedsYouDialog() {
                   </span>
                 </DialogTitle>
               </div>
-              <ConnectedThreadPane threadRef={detail} onOpenThread={openThread} />
+              <InboxReplySentContext
+                value={() => setDetail((current) => (current === detail ? null : current))}
+              >
+                <ConnectedThreadPane threadRef={detail} onOpenThread={openThread} />
+              </InboxReplySentContext>
             </DialogPopup>
           </Dialog>
         ) : null}
@@ -381,7 +389,7 @@ function FinishedRow({
       cwd={thread.worktreePath ?? project?.workspaceRoot}
       heading={
         <ThreadHeading
-          title={thread.title}
+          thread={thread}
           project={project?.title}
           since={thread.latestRun?.completedAt ?? null}
         />
@@ -422,7 +430,7 @@ function ThreadRequests({
     <div className="flex items-center gap-2">
       <h4 className="min-w-0 flex-1">
         <ThreadHeading
-          title={thread.title}
+          thread={thread}
           project={project?.title}
           since={since}
           onOpen={() => onOpenThread(thread.id)}
@@ -465,18 +473,22 @@ function ThreadRequests({
 }
 
 function ThreadHeading({
-  title,
+  thread,
   project,
   since,
   onOpen,
 }: {
-  title: string;
+  thread: EnvironmentThreadShell;
   project: string | undefined;
   since: string | null;
   onOpen?: () => void;
 }) {
   const m = useMessages();
   const now = Date.parse(`${useNowMinute()}Z`);
+  const { title } = thread;
+  const model = useAtomValue(providersIgnoringCheckedAtAtom(thread.environmentId), (providers) =>
+    inboxModelName(thread, providers),
+  );
   return (
     <span className="flex min-w-0 flex-1 flex-col gap-0.5 text-xs text-muted-foreground sm:flex-row sm:items-center sm:gap-3">
       <span className="flex min-w-0 flex-1 flex-col gap-0.5">
@@ -492,7 +504,11 @@ function ThreadHeading({
             title
           )}
         </span>
-        {project === undefined ? null : <bdi className="truncate">{project}</bdi>}
+        <span className="flex min-w-0 items-center gap-1.5">
+          {project ? <bdi className="truncate">{project}</bdi> : null}
+          {project && model ? <span aria-hidden>·</span> : null}
+          <bdi className="truncate">{model}</bdi>
+        </span>
       </span>
       {since === null ? null : (
         <span className="shrink-0 tabular-nums">{formatRelativeTimeLabel(since, m, now)}</span>

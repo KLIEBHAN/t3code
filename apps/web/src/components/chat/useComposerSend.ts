@@ -54,7 +54,7 @@ import {
   scopeThreadRef,
 } from "@t3tools/client-runtime/environment";
 import { createModelSelection } from "@t3tools/shared/model";
-import { type SetStateAction, useLayoutEffect, useRef } from "react";
+import { type SetStateAction, use, useLayoutEffect, useRef } from "react";
 import { useNavigate } from "@tanstack/react-router";
 import {
   isAtomCommandInterrupted,
@@ -68,6 +68,7 @@ import {
 } from "../../composer-logic";
 import { type ChatMessage, DEFAULT_INTERACTION_MODE } from "../../types";
 import { recordPromptSent } from "../GitHubStarPrompt";
+import { InboxReplySentContext } from "../needsYou/inboxReply";
 import { stackedThreadToast, toastManager } from "../ui/toast";
 import { writeTextToClipboard } from "~/hooks/useCopyToClipboard";
 import { rememberCopiedComposerAttachments } from "~/lib/copiedComposerAttachments";
@@ -342,6 +343,7 @@ interface ComposerSendInput {
  */
 export function useComposerSend(input: ComposerSendInput) {
   const m = useStableCallback(useMessages());
+  const onInboxReplySent = use(InboxReplySentContext);
   const {
     environmentId,
     routeThreadKey,
@@ -1462,6 +1464,7 @@ export function useComposerSend(input: ComposerSendInput) {
           clearComposerDraftContent(composerDraftTarget);
           composerRef.current?.resetCursorState();
         }
+        if (sent) onInboxReplySent?.();
         return;
       }
       const declined =
@@ -1839,7 +1842,9 @@ export function useComposerSend(input: ComposerSendInput) {
             });
           }
         } else if (currentRouteThreadKeyRef.current === routeThreadKey) {
-          if (submissionIntent === "background") handleNewThreadInActiveProject();
+          // Fork: keep the inbox in place instead of navigating its underlying page.
+          if (onInboxReplySent) onInboxReplySent();
+          else if (submissionIntent === "background") handleNewThreadInActiveProject();
           else advanceToNextThread?.();
         }
         void recordPromptSent(environmentId);
