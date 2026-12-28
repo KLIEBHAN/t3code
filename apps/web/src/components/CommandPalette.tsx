@@ -2048,6 +2048,9 @@ function OpenCommandPaletteDialog(props: {
       "notifications",
       "answer",
       "finished",
+      "work overview",
+      "updates",
+      "installed builds",
     ],
     // oxlint-disable-next-line t3code/no-untranslated-copy -- fork text stays English
     title: "Open questions and approvals",

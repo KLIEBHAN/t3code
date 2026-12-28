@@ -1,6 +1,10 @@
 /* oxlint-disable t3code/no-untranslated-copy -- fork text stays English */
 import { useAtomValue } from "@effect/atom-react";
-import { scopeProjectRef, scopeThreadRef } from "@t3tools/client-runtime/environment";
+import {
+  scopeProjectRef,
+  scopeThreadRef,
+  scopedThreadKey,
+} from "@t3tools/client-runtime/environment";
 import { formatRelativeTimeLabel } from "@t3tools/client-runtime/relative-time";
 import {
   anchorInboxRow,
@@ -8,6 +12,7 @@ import {
   inboxRows,
   inboxSections,
   type InboxSection,
+  type InboxWorkItem,
   inboxModelName,
   inboxSettlementWarning,
   NO_OPEN_ROW,
@@ -36,7 +41,9 @@ import { type MouseEvent, type ReactNode, useEffect, useId, useRef, useState } f
 import { requestConfirmDialog } from "~/confirmDialog";
 import { isEditableFocused } from "~/lib/editableFocus";
 import { observeResize } from "~/lib/observeResize";
+import { useOpenPrLink } from "~/lib/openPullRequestLink";
 import { isElementOfAnyWindow } from "~/lib/ownerWindow";
+import { rightPanelHostRef } from "~/rightPanelStore";
 import { useThreadUndoNotice } from "../../hooks/showThreadUndoNotice";
 import { useNowAfter } from "../../hooks/useDeadline";
 import { useNowMinute } from "../../hooks/useNowMinute";
@@ -47,11 +54,13 @@ import {
   useProject,
   useQuietThreadShellSelector,
   useServerConfigEnvironmentIds,
+  useServerConfigs,
 } from "../../state/entities";
 import { useEnvironmentScopeDenied } from "../../state/session";
 import { providersIgnoringCheckedAtAtom } from "../../state/server";
 import {
   finishedUnreadThreadsAtom,
+  inboxWorkAtom,
   setNeedsYouOpen,
   threadsNeedingYouAtom,
 } from "../../state/needsYou";
@@ -96,7 +105,7 @@ export function NeedsYouDialog() {
   );
   const [section, setSection] = useState<InboxSection>("Inbox");
   const [stored, setRow] = useState(NO_OPEN_ROW);
-  const { row, waiting, finished, shortcuts, select } = inboxRows(
+  const { row, waiting, finished, shortcuts, select, reveal } = inboxRows(
     stored,
     useAtomValue(threadsNeedingYouAtom),
     useAtomValue(finishedUnreadThreadsAtom),
@@ -222,13 +231,24 @@ export function NeedsYouDialog() {
             ))}
           </ToggleGroup>
           <DialogDescription className="sr-only">
-            Questions, approvals and finished work from all your threads.
+            Questions, approvals, work across projects and device updates.
           </DialogDescription>
         </DialogHeader>
         {section === "Updates" ? (
           <DialogPanel>
             <InboxUpdates />
           </DialogPanel>
+        ) : section === "Work" ? (
+          <InboxPanel>
+            <InboxWork
+              actions={actions}
+              openThread={openThread}
+              onDecision={(thread) => {
+                setRow(reveal(thread));
+                setSection("Inbox");
+              }}
+            />
+          </InboxPanel>
         ) : (
           <InboxPanel>
             {waiting.length + finished.length === 0 ? (
@@ -422,6 +442,101 @@ function InboxPanel({ children }: { children: ReactNode }) {
         </div>
       </div>
     </DialogPanel>
+  );
+}
+
+function InboxWork({
+  actions,
+  openThread,
+  onDecision,
+}: {
+  actions: (thread: EnvironmentThreadShell) => ReactNode;
+  openThread: (ref: ScopedThreadRef) => void;
+  onDecision: (thread: EnvironmentThreadShell) => void;
+}) {
+  const groups = useAtomValue(inboxWorkAtom);
+  const configs = useServerConfigs();
+  const openPr = useOpenPrLink();
+  if (!groups.length)
+    return (
+      <Empty>
+        <EmptyHeader>
+          <EmptyMedia variant="icon">
+            <InboxIcon />
+          </EmptyMedia>
+          <EmptyTitle>No active work</EmptyTitle>
+          <EmptyDescription>
+            Questions, failed runs, running agents and open pull requests appear here.
+          </EmptyDescription>
+        </EmptyHeader>
+      </Empty>
+    );
+  return groups.map(({ title, items }) => (
+    <ThreadGroup
+      key={title}
+      title={title}
+      count={items.length}
+      waiting={items.some((item) => item.inInbox)}
+    >
+      <div className="divide-y overflow-hidden rounded-xl border bg-card">
+        {items.map((item) => {
+          const { thread } = item;
+          const ref = scopeThreadRef(thread.environmentId, thread.id);
+          const host =
+            configs.size > 1 ? configs.get(thread.environmentId)?.environment.label : undefined;
+          return (
+            <div key={scopedThreadKey(ref)} className="space-y-1 px-3 py-2.5">
+              <div className="flex items-center gap-2">
+                <WorkHeading
+                  item={item}
+                  host={host}
+                  onOpen={() => (item.inInbox ? onDecision(thread) : openThread(ref))}
+                />
+                {actions(thread)}
+              </div>
+              {item.links.map((link) => (
+                <div key={link.url} className="text-xs">
+                  <InlineButton
+                    onClick={(event) => {
+                      if (openPr(event, link.url, ref)) openThread(rightPanelHostRef(ref));
+                    }}
+                  >
+                    <span className="text-start whitespace-normal wrap-anywhere">{link.label}</span>
+                  </InlineButton>
+                </div>
+              ))}
+            </div>
+          );
+        })}
+      </div>
+    </ThreadGroup>
+  ));
+}
+
+function WorkHeading({
+  item: { thread, status, inInbox },
+  host,
+  onOpen,
+}: {
+  item: InboxWorkItem;
+  host: string | undefined;
+  onOpen: () => void;
+}) {
+  const project = useProject(scopeProjectRef(thread.environmentId, thread.projectId));
+  return (
+    <div className="flex min-w-0 flex-1 flex-col items-start gap-1 sm:flex-row sm:items-center sm:gap-3">
+      <ThreadHeading
+        thread={thread}
+        project={[project?.title, host].filter(Boolean).join(" · ")}
+        since={null}
+        onOpen={onOpen}
+      />
+      <Badge
+        variant={inInbox ? "warning" : thread.runtime?.status === "failed" ? "error" : "secondary"}
+      >
+        {status}
+      </Badge>
+    </div>
   );
 }
 

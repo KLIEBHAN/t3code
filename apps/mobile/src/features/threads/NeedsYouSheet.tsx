@@ -42,6 +42,7 @@ import { ListSection } from "../../components/ui/ListSection";
 import { ScreenContent } from "../../components/ui/ScreenContent";
 import { ScreenScrollView } from "../../components/ui/ScreenScrollView";
 import { InboxUpdates } from "./InboxUpdates";
+import { InboxWork } from "./InboxWork";
 import { SheetHeader } from "../../components/ui/SheetHeader";
 import { useReduceMotionEnabled } from "../../lib/appState";
 import { cn } from "../../lib/cn";
@@ -100,7 +101,7 @@ export function NeedsYouSheet() {
   const notice = useThreadUndoNotice();
   const [section, setSection] = useState<InboxSection>("Inbox");
   const [stored, setRow] = useState(NO_OPEN_ROW);
-  const { row, waiting, finished, shortcuts, select } = inboxRows(
+  const { row, waiting, finished, shortcuts, select, reveal } = inboxRows(
     stored,
     useAtomValue(threadsNeedingYouAtom),
     useAtomValue(finishedUnreadThreadsAtom),
@@ -342,6 +343,15 @@ export function NeedsYouSheet() {
             </View>
             {section === "Updates" ? (
               <InboxUpdates />
+            ) : section === "Work" ? (
+              <InboxWork
+                actions={actions}
+                onDecision={(thread) => {
+                  manual.current = null;
+                  setRow(reveal(thread));
+                  setSection("Inbox");
+                }}
+              />
             ) : (
               <>
                 {waiting.length + finished.length === 0 ? (

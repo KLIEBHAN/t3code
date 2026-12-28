@@ -407,7 +407,16 @@ export function CommandPalette(props: {
         kind: "action",
         // oxlint-disable-next-line t3code/no-untranslated-copy -- fork text stays English
         title: "Open questions and approvals",
-        searchTerms: ["needs you", "inbox", "notifications", "answer", "finished"],
+        searchTerms: [
+          "needs you",
+          "inbox",
+          "notifications",
+          "answer",
+          "finished",
+          "work overview",
+          "updates",
+          "installed builds",
+        ],
         run: () => navigation.navigate("NeedsYou"),
       },
       {

@@ -1,6 +1,11 @@
 import type { ForkDeviceUpdates, ServerConfig, ServerProvider } from "@t3tools/contracts/server";
 import { formatModelSlugName, resolveSelectableModel } from "@t3tools/shared/model";
-import { monitorHoldsWakeCompletion } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
+import {
+  backgroundWorkHoldsCompletion,
+  isPullRequestWatchTask,
+  monitorHoldsWakeCompletion,
+} from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
+import { visibleThreadPullRequests } from "@t3tools/shared/threadPullRequests";
 import * as DateTime from "effect/DateTime";
 import * as Atom from "effect/reactivity/Atom";
 
@@ -11,11 +16,13 @@ import { composerRunsDraftLocally } from "./composerDispatch.ts";
 import { arrayElementsEqual } from "./entities.ts";
 import { type EnvironmentThreadShell, threadRuntimeIsActive } from "./models.ts";
 import { nextSnoozeWakeAfter } from "./threadListLayout.ts";
-import { effectiveSnoozed } from "./threadSettled.ts";
+import { effectiveSnoozed, hasUnseenPermissionDenial } from "./threadSettled.ts";
 import {
   hasUnseenCompletion,
   resolveThreadListRowStatus,
+  resolveThreadListStatus,
   resolveThreadRequest,
+  type ThreadListStatus,
 } from "./threadStatus.ts";
 
 export function inboxModelName(
@@ -44,6 +51,9 @@ export function waitingSince({
 
 const needsYou = (thread: EnvironmentThreadShell) =>
   thread.hasPendingApprovals || thread.hasPendingUserInput || thread.pendingSubagentRequest != null;
+
+const hiddenFromInbox = (thread: EnvironmentThreadShell, clock: { now: string }) =>
+  thread.settledOverride === "settled" || effectiveSnoozed(thread, clock);
 
 export function canSettleFromInbox(
   shown: EnvironmentThreadShell,
@@ -100,7 +110,7 @@ export function makeNeedsYouAtoms(
     const waiting: EnvironmentThreadShell[] = [];
     const finished: EnvironmentThreadShell[] = [];
     for (const thread of threads) {
-      if (thread.settledOverride === "settled" || effectiveSnoozed(thread, clock)) continue;
+      if (hiddenFromInbox(thread, clock)) continue;
       if (needsYou(thread)) waiting.push(thread);
       else if (
         hasUnseenCompletion(thread) &&
@@ -112,14 +122,22 @@ export function makeNeedsYouAtoms(
     }
     waiting.sort((left, right) => waitingSince(left) - waitingSince(right));
     finished.sort((left, right) => finishedAt(right) - finishedAt(left));
-    return { waiting, finished };
+    return { waiting, finished, threads, clock };
   });
   const group = (name: "waiting" | "finished") =>
     Atom.make((get) => get(inbox)[name]).pipe(
       Atom.withEquality(arrayElementsEqual<EnvironmentThreadShell>),
       Atom.withLabel(`needs-you-${name}`),
     );
-  return { threadsNeedingYouAtom: group("waiting"), finishedUnreadThreadsAtom: group("finished") };
+  const inboxWorkAtom = Atom.make((get) => {
+    const { threads, clock } = get(inbox);
+    return workGroups(threads, clock);
+  }).pipe(Atom.withLabel("needs-you-work"));
+  return {
+    threadsNeedingYouAtom: group("waiting"),
+    finishedUnreadThreadsAtom: group("finished"),
+    inboxWorkAtom,
+  };
 }
 
 /** Whether a reply is a command that only the thread's composer runs, such as `/clear`. */
@@ -340,6 +358,22 @@ export function inboxRows(
     finished: visible.filter((entry) => !entry.waiting),
     shortcuts,
     select,
+    reveal(thread: EnvironmentThreadShell) {
+      for (const [key, entry] of rows) {
+        if (
+          entry.waiting &&
+          entry.thread.id === thread.id &&
+          entry.thread.environmentId === thread.environmentId
+        ) {
+          return {
+            ...select(key, true),
+            keys: keys.includes(key) ? keys : [key, ...keys],
+            resume: key === row.open ? row.resume : (row.open ?? null),
+          };
+        }
+      }
+      return row;
+    },
   };
 }
 
@@ -366,9 +400,99 @@ export function deviceUpdateRows(report: ForkDeviceUpdates) {
 /* oxlint-disable t3code/no-untranslated-copy -- Fork copy stays English outside upstream catalogs. */
 export const inboxSections = [
   { value: "Inbox", label: "Inbox" },
+  { value: "Work", label: "Work" },
   { value: "Updates", label: "Updates" },
 ] as const;
 export type InboxSection = (typeof inboxSections)[number]["value"];
+
+function pullRequestStatus({ snapshot, watch }: EnvironmentThreadShell["pullRequests"][number]) {
+  if (snapshot ? snapshot.state !== "open" : !watch) return null;
+  if (snapshot?.mergeability === "conflicting" || watch?.conflicting) return "Conflicts";
+  if (snapshot?.rebaseRequired || watch?.rebaseRequired) return "Rebase needed";
+  if (snapshot?.reviewDecision === "changes-requested") return "Changes requested";
+  if (snapshot?.checksState === "failing" || watch?.failedChecks.length) return "Checks failed";
+  if (watch?.awaitingApproval?.length) return "Checks need approval";
+  if (snapshot?.checksState === "pending" || watch?.checksPending) return "Checks pending";
+  if (snapshot?.isDraft) return "Draft";
+  if (snapshot?.reviewDecision === "review-required") return "Review required";
+  if (snapshot?.checksState === "passing" || watch?.passed) return "Checks passed";
+  return watch ? "Watching" : "Open";
+}
+
+const attentionLabels: Partial<Record<ThreadListStatus, string>> = {
+  approval: "Approval",
+  input: "Question",
+  action: "Action needed",
+  request: "Guest request",
+  offline: "Offline",
+  connecting: "Connecting",
+  reconnecting: "Reconnecting",
+};
+
+export interface InboxWorkItem {
+  thread: EnvironmentThreadShell;
+  status: string;
+  inInbox: boolean;
+  links: Array<{ url: string; label: string }>;
+}
+
+function workGroups(threads: ReadonlyArray<EnvironmentThreadShell>, clock: { now: string }) {
+  const decisions: InboxWorkItem[] = [];
+  const failed: InboxWorkItem[] = [];
+  const running: InboxWorkItem[] = [];
+  const reviews: InboxWorkItem[] = [];
+  for (const thread of threads) {
+    if (hiddenFromInbox(thread, clock)) continue;
+    const status = resolveThreadListStatus(thread);
+    if (
+      status === "ready" &&
+      !thread.pullRequests.length &&
+      !thread.runningSubagentCount &&
+      !hasUnseenPermissionDenial(thread)
+    )
+      continue;
+    const links = visibleThreadPullRequests(thread.pullRequests).flatMap((link) => {
+      const state = pullRequestStatus(link);
+      return state
+        ? [{ url: link.url, label: `${link.repository}#${link.number} · ${state}` }]
+        : [];
+    });
+    const item = { thread, links, inInbox: needsYou(thread) };
+    const agents = thread.runningSubagentCount ?? 0;
+    const attention = attentionLabels[status];
+    if (attention) {
+      decisions.push({ ...item, status: attention });
+    } else if (status === "failed" || status === "limited") {
+      failed.push({ ...item, status: status === "limited" ? "Usage limit" : "Run failed" });
+    } else if (status === "ready" && hasUnseenPermissionDenial(thread)) {
+      decisions.push({ ...item, status: "Permission denied" });
+    } else if (agents) {
+      running.push({ ...item, status: `${agents} subagent${agents === 1 ? "" : "s"}` });
+    } else if (status === "working" || status === "preparing") {
+      running.push({ ...item, status: status === "preparing" ? "Preparing" : "Running" });
+    } else if (thread.blockedOnThreadWait) {
+      running.push({ ...item, status: "Waiting for thread" });
+    } else if (
+      backgroundWorkHoldsCompletion(
+        thread.pendingBackgroundTasks.filter((task) => !isPullRequestWatchTask(task)),
+      )
+    ) {
+      running.push({ ...item, status: "Background task" });
+    } else if (links.length) {
+      reviews.push({
+        ...item,
+        status: links.length === 1 ? "Pull request" : `${links.length} pull requests`,
+      });
+    }
+  }
+  decisions.sort((a, b) => waitingSince(a.thread) - waitingSince(b.thread));
+  return [
+    { title: "Needs attention", items: decisions },
+    { title: "Failed", items: failed },
+    { title: "Running", items: running },
+    { title: "Pull requests", items: reviews },
+  ].filter((group) => group.items.length > 0);
+}
 
 export function updateReportUnavailable(
   connected: boolean,
