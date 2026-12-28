@@ -163,6 +163,7 @@ export function inboxRows(
   waiting: ReadonlyArray<EnvironmentThreadShell>,
   finished: ReadonlyArray<EnvironmentThreadShell>,
   surface: "desktop" | "mobile",
+  composerErrors?: Readonly<Record<string, unknown>>,
 ) {
   const rows = new Map<string, { thread: EnvironmentThreadShell; waiting: boolean }>();
   // A thread finishing after a question is a new notification.
@@ -180,6 +181,15 @@ export function inboxRows(
 
   const hold = previous.open != null && rows.has(previous.open);
   const keys = hold ? previous.keys.filter((key) => rows.has(key)) : [...rows.keys()];
+  // The mobile outbox returns rejected replies to their drafts. Show the reason below
+  // the existing cards without moving the editor the user has already started using.
+  if (hold && composerErrors && keys.length < rows.size) {
+    const shown = new Set(keys);
+    for (const threadKey of Object.keys(composerErrors)) {
+      const key = `finished:${threadKey}`;
+      if (rows.has(key) && !shown.has(key)) keys.push(key);
+    }
+  }
   // Don't skip past a newly arrived question to expand the next finished thread.
   const row =
     !hold && waiting.length > 0 && previous.open != null

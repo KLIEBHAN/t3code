@@ -260,7 +260,8 @@ export function NeedsYouDialog() {
 function easeInboxHeight(content: HTMLDivElement | null) {
   const frame = content?.parentElement;
   const view = content?.ownerDocument.defaultView;
-  if (!content || !frame || !view) return;
+  const viewport = frame?.closest<HTMLElement>('[data-slot="scroll-area-viewport"]');
+  if (!content || !frame || !view || !viewport) return;
   const reduced = view.matchMedia("(prefers-reduced-motion: reduce)");
   let height = content.offsetHeight;
   let animation: Animation | undefined;
@@ -271,11 +272,21 @@ function easeInboxHeight(content: HTMLDivElement | null) {
     const from = animation?.playState === "running" ? frame.offsetHeight : height;
     height = next;
     cancel();
-    if (reduced.matches || Math.max(from, next) >= view.innerHeight || Math.abs(next - from) < 2)
+    // Let showRow scroll to the full extent immediately, including the dialog padding.
+    if (
+      reduced.matches ||
+      Math.abs(next - from) < 2 ||
+      viewport.scrollHeight > viewport.clientHeight
+    )
       return;
     // A manual toggle already animates the panel height. Following every frame with
     // another transition makes the dialog lag behind the user's click.
-    if (content.querySelector('[data-slot="collapsible-panel"]')?.getAnimations().length) return;
+    if (
+      content
+        .getAnimations({ subtree: true })
+        .some((effect) => "transitionProperty" in effect && effect.transitionProperty === "height")
+    )
+      return;
     animation = frame.animate([{ height: `${from}px` }, { height: `${next}px` }], {
       duration: 200,
       easing: "cubic-bezier(0.2, 0, 0, 1)",

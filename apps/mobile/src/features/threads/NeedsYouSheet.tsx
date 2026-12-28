@@ -90,6 +90,7 @@ export function NeedsYouSheet() {
     useAtomValue(threadsNeedingYouAtom),
     useAtomValue(finishedUnreadThreadsAtom),
     "mobile",
+    useAtomValue(threadComposerErrorsAtom),
   );
   if (row !== stored) setRow(row);
   const toggle = (key: string) =>
