@@ -250,7 +250,7 @@ build_head() {
   fi
   if scripts/fork/build-app.sh; then
     rm -f "$failed"
-    built="$(plutil -extract CFBundleShortVersionString raw "$FORK_STAGED_APP/Contents/Info.plist" 2>/dev/null || true)"
+    built="$(fork_app_version "$FORK_STAGED_APP")"
     push info 3 "Neuer Build${built:+: $(version_label "$built")}. Installieren mit „T3 Code Fork Update“, sonst nachts, sobald kein Thread läuft."
   else
     echo "$head" >"$failed"
@@ -546,6 +546,7 @@ if [ -n "$staged" ] && [ "$staged" != "$(fork_app_commit "$FORK_APP_PATH")" ]; t
   relaunch
 fi
 
+fork_report_devices
 # The applet's source moves with these scripts; a failure here leaves the old applet working.
 scripts/fork/install-applet.sh --if-changed || echo "update: could not refresh the Dock applet" >&2
 exit "$status"

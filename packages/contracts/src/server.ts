@@ -1213,7 +1213,27 @@ export const ServerUpdateRefusal = Schema.Struct({
 });
 export type ServerUpdateRefusal = typeof ServerUpdateRefusal.Type;
 
+// Fork: only the public build metadata crosses the connection, never signing or pairing details.
+const ForkDeviceBuild = Schema.Struct({
+  commit: Schema.String.check(Schema.isPattern(/^[a-f0-9]{40}$/)),
+  version: Schema.String.check(Schema.isMaxLength(100)),
+  pullRequests: Schema.Array(PositiveInt).check(Schema.isMaxLength(12)),
+});
+const ForkDeviceBuilds = Schema.Struct({
+  installed: Schema.NullOr(ForkDeviceBuild),
+  staged: Schema.NullOr(ForkDeviceBuild),
+});
+export const ForkDeviceUpdates = Schema.Struct({
+  reportedAt: Schema.String.check(
+    Schema.isPattern(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|\+00:00)$/),
+  ),
+  mac: ForkDeviceBuilds,
+  iphone: Schema.NullOr(ForkDeviceBuilds),
+});
+export type ForkDeviceUpdates = typeof ForkDeviceUpdates.Type;
+
 export const ServerConfig = Schema.Struct({
+  forkDeviceUpdates: Schema.optionalKey(Schema.Boolean),
   environment: ExecutionEnvironmentDescriptor,
   auth: ServerAuthDescriptor,
   cwd: TrimmedNonEmptyString,

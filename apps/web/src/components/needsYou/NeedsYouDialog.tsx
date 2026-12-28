@@ -6,6 +6,8 @@ import {
   anchorInboxRow,
   canSettleFromInbox,
   inboxRows,
+  inboxSections,
+  type InboxSection,
   inboxModelName,
   inboxSettlementWarning,
   NO_OPEN_ROW,
@@ -72,6 +74,8 @@ import {
 } from "../ui/dialog";
 import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "../ui/empty";
 import { ConnectedThreadPane } from "../workflows/WorkflowThreadPane";
+import { Toggle, ToggleGroup } from "../ui/toggle-group";
+import { InboxUpdates } from "./InboxUpdates";
 import { FinishedThread, SECOND_CLICK_MS, useInboxFocus } from "./FinishedThread";
 import { InboxReplySentContext } from "./inboxReply";
 import { QuestionCard } from "./QuestionCard";
@@ -90,6 +94,7 @@ export function NeedsYouDialog() {
   const notice = useThreadUndoNotice(({ notice }) =>
     notice?.action === "Snoozed" || notice?.action === "Settled" ? notice : null,
   );
+  const [section, setSection] = useState<InboxSection>("Inbox");
   const [stored, setRow] = useState(NO_OPEN_ROW);
   const { row, waiting, finished, shortcuts, select } = inboxRows(
     stored,
@@ -170,7 +175,10 @@ export function NeedsYouDialog() {
                   <Button
                     size="sm"
                     variant="secondary"
-                    onClick={() => setRow(shortcut.jump())}
+                    onClick={() => {
+                      setSection("Inbox");
+                      setRow(shortcut.jump());
+                    }}
                     aria-label={shortcut.label}
                   >
                     {shortcut.kind === "back" && <ArrowLeftIcon />}
@@ -199,78 +207,98 @@ export function NeedsYouDialog() {
               </Button>
             ) : null}
           </div>
+          <ToggleGroup
+            aria-label="View"
+            value={[section]}
+            onValueChange={(values) => {
+              const selected = inboxSections.find((entry) => entry.value === values[0]);
+              if (selected) setSection(selected.value);
+            }}
+          >
+            {inboxSections.map(({ value, label }) => (
+              <Toggle key={value} value={value}>
+                {label}
+              </Toggle>
+            ))}
+          </ToggleGroup>
           <DialogDescription className="sr-only">
             Questions, approvals and finished work from all your threads.
           </DialogDescription>
         </DialogHeader>
-        <InboxPanel>
-          {waiting.length + finished.length === 0 ? (
-            <div className="motion-safe:animate-step-in">
-              <Empty>
-                <EmptyHeader>
-                  <EmptyMedia variant="icon">
-                    <InboxIcon />
-                  </EmptyMedia>
-                  <EmptyTitle>Nothing needs you</EmptyTitle>
-                  <EmptyDescription>
-                    When a thread asks a question, needs an approval or finishes, it shows here.
-                  </EmptyDescription>
-                </EmptyHeader>
-              </Empty>
-            </div>
-          ) : null}
-          <ThreadGroup title="Questions and approvals" count={waiting.length} waiting>
-            {waiting.map(({ key, thread }) => (
-              <div
-                key={key}
-                data-inbox-row={key}
-                className="flex flex-col gap-3 motion-safe:animate-step-in"
-                ref={key === row.jumpedTo ? showRow : undefined}
-                onFocus={(event) => {
-                  // All questions are expanded. Hold arrivals for the one being edited.
-                  if (
-                    key !== row.open &&
-                    isEditableFocused(event.target) &&
-                    !finished.some((entry) => entry.key === row.open)
-                  ) {
-                    setRow(select(key, false));
-                  }
-                }}
-              >
-                <ThreadRequests
-                  thread={thread}
-                  actions={actions(thread)}
-                  threadRef={scopeThreadRef(thread.environmentId, thread.id)}
-                  onOpenThread={(threadId, environmentId) =>
-                    openThread({ threadId, environmentId: environmentId ?? thread.environmentId })
-                  }
-                />
+        {section === "Updates" ? (
+          <DialogPanel>
+            <InboxUpdates />
+          </DialogPanel>
+        ) : (
+          <InboxPanel>
+            {waiting.length + finished.length === 0 ? (
+              <div className="motion-safe:animate-step-in">
+                <Empty>
+                  <EmptyHeader>
+                    <EmptyMedia variant="icon">
+                      <InboxIcon />
+                    </EmptyMedia>
+                    <EmptyTitle>Nothing needs you</EmptyTitle>
+                    <EmptyDescription>
+                      When a thread asks a question, needs an approval or finishes, it shows here.
+                    </EmptyDescription>
+                  </EmptyHeader>
+                </Empty>
               </div>
-            ))}
-          </ThreadGroup>
-          <ThreadGroup title="Finished" count={finished.length}>
-            <div className="divide-y divide-border overflow-hidden rounded-xl border border-border bg-card">
-              {finished.map(({ key, thread }) => (
+            ) : null}
+            <ThreadGroup title="Questions and approvals" count={waiting.length} waiting>
+              {waiting.map(({ key, thread }) => (
                 <div
                   key={key}
                   data-inbox-row={key}
-                  ref={key === row.open ? showRow : undefined}
-                  className="motion-safe:animate-step-in"
+                  className="flex flex-col gap-3 motion-safe:animate-step-in"
+                  ref={key === row.jumpedTo ? showRow : undefined}
+                  onFocus={(event) => {
+                    // All questions are expanded. Hold arrivals for the one being edited.
+                    if (
+                      key !== row.open &&
+                      isEditableFocused(event.target) &&
+                      !finished.some((entry) => entry.key === row.open)
+                    ) {
+                      setRow(select(key, false));
+                    }
+                  }}
                 >
-                  <FinishedRow
+                  <ThreadRequests
                     thread={thread}
-                    focus={focus}
                     actions={actions(thread)}
-                    open={key === row.open}
-                    advancing={row.jumpedTo !== null}
-                    onOpenChange={(open) => setRow(select(open ? key : null, false))}
-                    onOpenThread={openThread}
+                    threadRef={scopeThreadRef(thread.environmentId, thread.id)}
+                    onOpenThread={(threadId, environmentId) =>
+                      openThread({ threadId, environmentId: environmentId ?? thread.environmentId })
+                    }
                   />
                 </div>
               ))}
-            </div>
-          </ThreadGroup>
-        </InboxPanel>
+            </ThreadGroup>
+            <ThreadGroup title="Finished" count={finished.length}>
+              <div className="divide-y divide-border overflow-hidden rounded-xl border border-border bg-card">
+                {finished.map(({ key, thread }) => (
+                  <div
+                    key={key}
+                    data-inbox-row={key}
+                    ref={key === row.open ? showRow : undefined}
+                    className="motion-safe:animate-step-in"
+                  >
+                    <FinishedRow
+                      thread={thread}
+                      focus={focus}
+                      actions={actions(thread)}
+                      open={key === row.open}
+                      advancing={row.jumpedTo !== null}
+                      onOpenChange={(open) => setRow(select(open ? key : null, false))}
+                      onOpenThread={openThread}
+                    />
+                  </div>
+                ))}
+              </div>
+            </ThreadGroup>
+          </InboxPanel>
+        )}
         {detail ? (
           <Dialog
             open

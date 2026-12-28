@@ -65,6 +65,23 @@ fork_app_commit() {
   plutil -extract T3ForkCommit raw "$1/Contents/Info.plist" 2>/dev/null || true
 }
 
+fork_app_version() {
+  plutil -extract CFBundleShortVersionString raw "$1/Contents/Info.plist" 2>/dev/null || true
+}
+
+# The receiving Mac has no Node toolchain. Pass only public build fields to the reporter.
+fork_report_devices() {
+  local installed="$FORK_IOS_INSTALLED_META" staged="$FORK_IOS_STAGED_META"
+  [ -d "$FORK_IOS_STAGED_APP" ] || staged=""
+  python3 -I scripts/fork/device-updates.py "$FORK_STATE_DIR" \
+    "$(fork_app_commit "$FORK_APP_PATH")" "$(fork_app_version "$FORK_APP_PATH")" \
+    "$(fork_app_commit "$FORK_STAGED_APP")" "$(fork_app_version "$FORK_STAGED_APP")" \
+    "$(fork_ios_meta_get "$installed" commit)" "$(fork_ios_meta_get "$installed" version)" \
+    "$(fork_ios_meta_get "$staged" commit)" "$(fork_ios_meta_get "$staged" version)" \
+    "$(fork_ios_meta_get "$installed" profile_expires)" "$(fork_ios_meta_get "$staged" profile_expires)" \
+    || echo "update: could not refresh device status" >&2
+}
+
 fork_app_running() {
   # Executable paths, not arguments: a shell or editor that only names the app does not count.
   ps -axo comm= | grep -F "$FORK_APP_PATH/Contents/" >/dev/null

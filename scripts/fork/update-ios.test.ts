@@ -90,6 +90,10 @@ function createFixture(
     NodePath.join(repo, "scripts/fork/config.sh"),
     NodeFS.readFileSync(CONFIG_SH, "utf8"),
   );
+  NodeFS.copyFileSync(
+    NodePath.join(REPO_ROOT, "scripts/fork/device-updates.py"),
+    NodePath.join(repo, "scripts/fork/device-updates.py"),
+  );
   if (options.realUpdateScript) {
     writeExecutable(
       NodePath.join(repo, "scripts/fork/update.sh"),
@@ -411,12 +415,30 @@ describe.skipIf(NodeOS.platform() !== "darwin")("scripts/fork/update-ios.sh", ()
     expect(buildOnlyResult.exitCode).toBe(0);
     expect(readLines(fixture.buildLog)).toEqual(["--stage"]);
     expect(readLines(fixture.installLog)).toEqual([]);
+    const report = NodePath.join(fixture.stateDir, "device-updates.json");
+    const readReport = () => NodeFS.readFileSync(report, "utf8");
+    expect(NodeFS.statSync(report).mode & 0o777).toBe(0o600);
+    expect(JSON.parse(readReport())).toEqual({
+      reportedAt: expect.any(String),
+      mac: { installed: null, staged: null },
+      iphone: {
+        installed: { commit: initialHead, version: "", pullRequests: [] },
+        staged: { commit: stagedOnlyHead, version: "2.3.0", pullRequests: [] },
+      },
+    });
 
     // A regular scheduled daytime run installs the staged bundle wirelessly immediately and notifies once.
     const daytimeResult = runUpdateIos(fixture, ["--scheduled"], { TEST_NOW_HOUR: "14" });
     expect(daytimeResult.exitCode).toBe(0);
     expect(readLines(fixture.buildLog)).toEqual(["--stage"]);
     expect(readLines(fixture.installLog)).toHaveLength(1);
+    expect(JSON.parse(readReport())).toMatchObject({
+      iphone: {
+        installed: { commit: stagedOnlyHead, version: "2.3.0", pullRequests: [] },
+        staged: null,
+      },
+    });
+    expect(readReport()).not.toContain("UDID-TEST-1");
     expect(
       NodeFS.readFileSync(NodePath.join(fixture.stateDir, "ios-installed.env"), "utf8"),
     ).toContain(`commit=${stagedOnlyHead}`);
