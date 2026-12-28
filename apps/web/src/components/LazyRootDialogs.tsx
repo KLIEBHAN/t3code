@@ -45,7 +45,7 @@ const LazyNeedsYouDialog = lazy(() =>
   import("./needsYou/NeedsYouDialog").then((module) => ({ default: module.NeedsYouDialog })),
 );
 
-/** Fork: opened from the sidebar, Cmd-K, or Cmd/Ctrl+Shift+I. */
+/** Fork: opened from the sidebar, Cmd-K, or Cmd/Ctrl+Shift+Y. */
 export function NeedsYouDialogHost() {
   const open = useNeedsYouOpen((state) => state.open);
 
@@ -55,7 +55,7 @@ export function NeedsYouDialogHost() {
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.defaultPrevented || event.repeat || event.altKey || !event.shiftKey) return;
       const mod = isMac ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey;
-      if (!mod || event.key.toLowerCase() !== "i") return;
+      if (!mod || event.key.toLowerCase() !== "y") return;
       if (
         event.target instanceof Element &&
         event.target.closest(".xterm, [data-terminal-surface]") !== null

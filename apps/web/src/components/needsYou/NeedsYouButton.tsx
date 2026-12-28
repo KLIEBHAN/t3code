@@ -14,7 +14,7 @@ import { Badge } from "../ui/badge";
 export function NeedsYouButton() {
   const count = useAtomValue(threadsNeedingYouAtom, (threads) => threads.length);
   const finished = useAtomValue(finishedUnreadThreadsAtom, (threads) => threads.length);
-  const shortcut = isMacPlatform(navigator.platform) ? "⌘⇧I" : "Ctrl+Shift+I";
+  const shortcut = isMacPlatform(navigator.platform) ? "⌘⇧Y" : "Ctrl+Shift+Y";
   const baseLabel =
     count === 0
       ? finished
