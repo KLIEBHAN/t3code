@@ -13,7 +13,7 @@ import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import { useNavigate } from "@tanstack/react-router";
 import { useMessages } from "gt-react";
 import { InboxIcon } from "lucide-react";
-import { type ReactNode, useState } from "react";
+import { type ReactNode, useId, useState } from "react";
 
 import { observeResize } from "~/lib/observeResize";
 import { useNowMinute } from "../../hooks/useNowMinute";
@@ -27,6 +27,7 @@ import { childThreadApprovalsAtom, environmentThreadDetails } from "../../state/
 import { textDirection } from "../../textDirection";
 import { revealThreadPopout } from "../../threadPopoutStore";
 import { ChildApproval } from "../chat/ChildThreadApprovals";
+import { Badge } from "../ui/badge";
 import { InlineButton } from "../ui/button";
 import {
   Dialog,
@@ -63,10 +64,10 @@ export function NeedsYouDialog() {
   };
   return (
     <Dialog open onOpenChange={setNeedsYouOpen}>
-      <DialogPopup className="sm:max-w-xl">
+      <DialogPopup className="sm:max-w-4xl">
         <DialogHeader>
           <DialogTitle>Needs you</DialogTitle>
-          <DialogDescription>
+          <DialogDescription className="sr-only">
             Questions, approvals and finished work from all your threads.
           </DialogDescription>
         </DialogHeader>
@@ -84,46 +85,71 @@ export function NeedsYouDialog() {
               </EmptyHeader>
             </Empty>
           ) : null}
-          {waiting.map((thread) => {
-            const threadRef = scopeThreadRef(thread.environmentId, thread.id);
-            return (
-              <ThreadRequests
-                key={scopedThreadKey(threadRef)}
-                thread={thread}
-                threadRef={threadRef}
-                onOpenThread={(threadId, environmentId) =>
-                  openThread({ threadId, environmentId: environmentId ?? thread.environmentId })
-                }
-              />
-            );
-          })}
-          {finished.length === 0 ? null : (
-            <section aria-labelledby="needs-you-finished" className="flex flex-col gap-2">
-              <h3 id="needs-you-finished" className="text-sm font-medium text-muted-foreground">
-                Finished
-              </h3>
-              <div className="divide-y divide-border overflow-hidden rounded-xl border border-border bg-card">
-                {finished.map((thread, index) => {
-                  const key = finishedKeys[index]!;
-                  return (
-                    <div key={key} ref={key === row.jumpedTo ? showRow : undefined}>
-                      <FinishedRow
-                        thread={thread}
-                        open={key === row.open}
-                        onOpenChange={(open) =>
-                          setRow({ ...row, open: open ? key : null, jumpedTo: null })
-                        }
-                        onOpenThread={openThread}
-                      />
-                    </div>
-                  );
-                })}
-              </div>
-            </section>
-          )}
+          <ThreadGroup title="Questions and approvals" count={waiting.length} waiting>
+            {waiting.map((thread) => {
+              const threadRef = scopeThreadRef(thread.environmentId, thread.id);
+              return (
+                <ThreadRequests
+                  key={scopedThreadKey(threadRef)}
+                  thread={thread}
+                  threadRef={threadRef}
+                  onOpenThread={(threadId, environmentId) =>
+                    openThread({ threadId, environmentId: environmentId ?? thread.environmentId })
+                  }
+                />
+              );
+            })}
+          </ThreadGroup>
+          <ThreadGroup title="Finished" count={finished.length}>
+            <div className="divide-y divide-border overflow-hidden rounded-xl border border-border bg-card">
+              {finished.map((thread, index) => {
+                const key = finishedKeys[index]!;
+                return (
+                  <div key={key} ref={key === row.open ? showRow : undefined}>
+                    <FinishedRow
+                      thread={thread}
+                      open={key === row.open}
+                      onOpenChange={(open) =>
+                        setRow({ ...row, open: open ? key : null, jumpedTo: null })
+                      }
+                      onOpenThread={openThread}
+                    />
+                  </div>
+                );
+              })}
+            </div>
+          </ThreadGroup>
         </DialogPanel>
       </DialogPopup>
     </Dialog>
+  );
+}
+
+function ThreadGroup({
+  title,
+  count,
+  waiting,
+  children,
+}: {
+  title: string;
+  count: number;
+  waiting?: boolean;
+  children: ReactNode;
+}) {
+  const id = useId();
+  if (count === 0) return null;
+  return (
+    <section aria-labelledby={id} className="flex flex-col gap-3">
+      <div className="flex items-center gap-2">
+        <h3 id={id} className="text-sm font-semibold">
+          {title}
+        </h3>
+        <Badge variant={waiting ? "warning" : "secondary"}>
+          {count === 1 ? "1 thread" : `${count} threads`}
+        </Badge>
+      </div>
+      {children}
+    </section>
   );
 }
 
@@ -158,7 +184,13 @@ function FinishedRow({
       thread={thread}
       threadRef={threadRef}
       cwd={thread.worktreePath ?? project?.workspaceRoot}
-      meta={<ThreadMeta project={project?.title} since={thread.latestRun?.completedAt ?? null} />}
+      heading={
+        <ThreadHeading
+          title={thread.title}
+          project={project?.title}
+          since={thread.latestRun?.completedAt ?? null}
+        />
+      }
       open={open}
       onOpenChange={onOpenChange}
       onOpenThread={() => onOpenThread(threadRef)}
@@ -190,12 +222,14 @@ function ThreadRequests({
     (request) => request.responseCapability !== "not_resumable",
   );
   const heading = (since: string | null) => (
-    <ThreadHeading
-      title={thread.title}
-      project={project?.title}
-      since={since}
-      onOpen={() => onOpenThread(thread.id)}
-    />
+    <h4>
+      <ThreadHeading
+        title={thread.title}
+        project={project?.title}
+        since={since}
+        onOpen={() => onOpenThread(thread.id)}
+      />
+    </h4>
   );
 
   return (
@@ -238,28 +272,30 @@ function ThreadHeading({
   title: string;
   project: string | undefined;
   since: string | null;
-  onOpen: () => void;
-}): ReactNode {
-  return (
-    <div className="flex min-w-0 items-baseline gap-2 text-sm">
-      {/* The padding keeps the truncation from clipping the focus ring. */}
-      <h3 className="-m-1 min-w-0 truncate p-1 font-medium" dir={textDirection(title)}>
-        <InlineButton onClick={onOpen}>{title}</InlineButton>
-      </h3>
-      <span className="ml-auto shrink-0">
-        <ThreadMeta project={project} since={since} />
-      </span>
-    </div>
-  );
-}
-
-function ThreadMeta({ project, since }: { project: string | undefined; since: string | null }) {
+  onOpen?: () => void;
+}) {
   const m = useMessages();
   const now = Date.parse(`${useNowMinute()}Z`);
   return (
-    <span className="flex min-w-0 gap-2 text-xs text-muted-foreground">
-      {project === undefined ? null : <bdi className="max-w-40 truncate">{project}</bdi>}
-      {since === null ? null : <span>{formatRelativeTimeLabel(since, m, now)}</span>}
+    <span className="flex min-w-0 flex-1 items-center gap-3 text-xs text-muted-foreground">
+      <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+        <span
+          className="text-sm font-medium wrap-anywhere text-foreground"
+          dir={textDirection(title)}
+        >
+          {onOpen ? (
+            <InlineButton onClick={onOpen}>
+              <span className="text-start whitespace-normal">{title}</span>
+            </InlineButton>
+          ) : (
+            title
+          )}
+        </span>
+        {project === undefined ? null : <bdi className="truncate">{project}</bdi>}
+      </span>
+      {since === null ? null : (
+        <span className="shrink-0 tabular-nums">{formatRelativeTimeLabel(since, m, now)}</span>
+      )}
     </span>
   );
 }
