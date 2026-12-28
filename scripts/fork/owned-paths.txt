@@ -147,6 +147,7 @@ apps/server/src/orchestration-v2/Adapters/ClaudeAdapter.test.ts
 apps/server/src/provider/AgentContextBudget.test.ts
 packages/client-runtime/package.json
 packages/client-runtime/src/state/needsYou.ts
+packages/client-runtime/src/state/needsYou.fork.test.ts
 apps/web/src/state/needsYou.ts
 apps/web/src/components/needsYou/
 apps/web/src/components/ui/dialog-styles.ts
@@ -171,6 +172,7 @@ apps/mobile/src/features/threads/ThreadRouteScreen.tsx
 apps/mobile/src/features/threads/NeedsYouReplyField.tsx
 apps/mobile/src/features/threads/NeedsYouSheet.tsx
 apps/mobile/src/features/threads/InboxUpdates.tsx
+apps/mobile/src/features/threads/InboxWork.tsx
 apps/mobile/src/features/threads/NeedsYouRow.tsx
 apps/mobile/src/features/threads/ThreadHeader.tsx
 apps/mobile/src/features/threads/WaitingThreadRow.tsx
