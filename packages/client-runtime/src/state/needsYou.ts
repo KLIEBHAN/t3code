@@ -25,14 +25,30 @@ export function waitingSince({
 const needsYou = (thread: EnvironmentThreadShell) =>
   thread.hasPendingApprovals || thread.hasPendingUserInput || thread.pendingSubagentRequest != null;
 
-export function canSettleFromInbox(thread: EnvironmentThreadShell): boolean {
+export function canSettleFromInbox(
+  shown: EnvironmentThreadShell,
+  thread: EnvironmentThreadShell | null = shown,
+): boolean {
   return (
+    thread !== null &&
+    thread.source.pendingRuntimeRequest?.id === shown.source.pendingRuntimeRequest?.id &&
     !thread.hasPendingApprovals &&
     !thread.pendingSubagentRequest &&
     !threadRuntimeIsActive(thread.runtime) &&
     (!thread.hasPendingUserInput || thread.source.pendingRuntimeRequest?.blocking === false)
   );
 }
+
+/* oxlint-disable t3code/no-untranslated-copy -- Fork copy stays English outside upstream catalogs. */
+export function inboxSettlementWarning(thread: EnvironmentThreadShell) {
+  if (!thread.hasPendingUserInput) return null;
+  return {
+    title: `Settle “${thread.title}”?`,
+    message:
+      "This dismisses all open questions. Undo can reopen the thread, but cannot restore the questions.",
+  };
+}
+/* oxlint-enable t3code/no-untranslated-copy */
 
 const finishedAt = ({ latestRun }: EnvironmentThreadShell) =>
   Date.parse(latestRun?.completedAt ?? "");
@@ -45,9 +61,20 @@ export function makeNeedsYouAtoms(
   const inbox = Atom.make((get) => {
     const threads = get(shells);
     const queued = queuedKeys && get(queuedKeys);
-    const now = DateTime.nowUnsafe();
-    const wake = nextSnoozeWakeAfter(threads, DateTime.toEpochMillis(now));
-    if (wake !== null) get.addFinalizer(deadlineStore(wake).subscribe(() => get.refreshSelf()));
+    let now = DateTime.nowUnsafe();
+    for (;;) {
+      const wake = nextSnoozeWakeAfter(threads, DateTime.toEpochMillis(now));
+      if (wake === null) break;
+      const deadline = deadlineStore(wake);
+      const stop = deadline.subscribe(() => get.refreshSelf());
+      if (!deadline.getSnapshot()) {
+        get.addFinalizer(stop);
+        break;
+      }
+      // A deadline passed during subscription won't notify us. Include it and arm the next one.
+      stop();
+      now = DateTime.max(DateTime.nowUnsafe(), DateTime.makeUnsafe(wake));
+    }
 
     const clock = { now: DateTime.formatIso(now) };
     const waiting: EnvironmentThreadShell[] = [];

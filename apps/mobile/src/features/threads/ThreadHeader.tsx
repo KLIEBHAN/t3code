@@ -2,7 +2,10 @@ import { useGT, useMessages } from "gt-react-native";
 import { useAtomValue } from "@effect/atom-react";
 import { useState } from "react";
 import { View } from "react-native";
-import { canSettleFromInbox } from "@t3tools/client-runtime/state/needs-you";
+import {
+  canSettleFromInbox,
+  inboxSettlementWarning,
+} from "@t3tools/client-runtime/state/needs-you";
 import { atomCommandFailureMessage } from "@t3tools/client-runtime/state/runtime";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
 import {
@@ -15,6 +18,7 @@ import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
 
 import * as Dialog from "../../components/ui/Dialog";
+import { readThreadShell } from "../../state/entities";
 import { serverEnvironment } from "../../state/server";
 import { shellEnvironment } from "../../state/shell";
 import {
@@ -111,8 +115,27 @@ export function useThreadTriageMenu(
               icon: "arrow.uturn.backward",
             }
           : { title: gt({ context: "verb, thread action" })`Settle`, icon: "checkmark" };
-    if (source === "title" || id !== "settleThread" || canSettleFromInbox(thread)) {
+    if (source === "title" || id !== "settleThread") {
       titleMenu.push({ id, ...action, onPress: () => void triage[id](thread) });
+    } else if (canSettleFromInbox(thread)) {
+      const settle = () => {
+        const current = readThreadShell({ environmentId, threadId: thread.id });
+        if (current && canSettleFromInbox(thread, current)) void triage.settleThread(current);
+      };
+      titleMenu.push({
+        id,
+        ...action,
+        onPress: () => {
+          const warning = inboxSettlementWarning(thread);
+          if (!warning) return settle();
+          void Dialog.confirm({
+            ...warning,
+            confirmText: action.title,
+            destructive: true,
+            onConfirm: settle,
+          });
+        },
+      });
     }
   }
   const customSnooze =

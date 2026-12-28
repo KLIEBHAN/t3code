@@ -9,6 +9,7 @@ import { formatRelativeTimeLabel } from "@t3tools/client-runtime/relative-time";
 import {
   advanceInboxOpenRow,
   canSettleFromInbox,
+  inboxSettlementWarning,
   NO_OPEN_ROW,
 } from "@t3tools/client-runtime/state/needs-you";
 import {
@@ -25,6 +26,7 @@ import { useMessages } from "gt-react";
 import { AppWindowIcon, ArrowLeftIcon, CircleCheckIcon, InboxIcon, Undo2Icon } from "lucide-react";
 import { type ReactNode, useEffect, useId, useState } from "react";
 
+import { requestConfirmDialog } from "~/confirmDialog";
 import { isEditableFocused } from "~/lib/editableFocus";
 import { observeResize } from "~/lib/observeResize";
 import { useThreadUndoNotice } from "../../hooks/showThreadUndoNotice";
@@ -33,6 +35,7 @@ import { useNowMinute } from "../../hooks/useNowMinute";
 import { useClientSettings } from "../../hooks/useSettings";
 import { useThreadActions } from "../../hooks/useThreadActions";
 import {
+  readThreadShell,
   useProject,
   useQuietThreadShellSelector,
   useServerConfigEnvironmentIds,
@@ -107,6 +110,16 @@ export function NeedsYouDialog() {
           if (!revealThreadPopout(ref)) setDetail(ref);
         }}
         onMove={async (until) => {
+          if (!until) {
+            const warning = inboxSettlementWarning(thread);
+            if (warning) {
+              const confirmed = await requestConfirmDialog(`${warning.title}\n${warning.message}`, {
+                variant: "destructive",
+              });
+              if (!confirmed) return;
+            }
+            if (!canSettleFromInbox(thread, readThreadShell(ref))) return;
+          }
           const result = await (until ? snoozeThread(ref, until) : settleThread(ref));
           if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
             const error = squashAtomCommandFailure(result);
