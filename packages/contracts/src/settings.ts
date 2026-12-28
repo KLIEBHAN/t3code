@@ -91,6 +91,23 @@ export const DiffLayout = Schema.Literals(["stacked", "split"]);
 /** Fork: thinking a suggestion request asks for, as pi-prompt-autocomplete 0.8.0 accepts it. */
 export const DraftCompletionThinking = Schema.Literals(["off", "minimal", "low", "medium", "high"]);
 export type DraftCompletionThinking = typeof DraftCompletionThinking.Type;
+
+export const ForkPhonePushEvents = Schema.Literals(["needed", "all"]);
+export type ForkPhonePushEvents = typeof ForkPhonePushEvents.Type;
+
+export const ForkPhonePushSettings = Schema.Struct({
+  enabled: Schema.optionalKey(Schema.Boolean),
+  events: Schema.optionalKey(ForkPhonePushEvents),
+  skipWhenActive: Schema.optionalKey(Schema.Boolean),
+  quietHoursEnabled: Schema.optionalKey(Schema.Boolean),
+  quietStartHour: Schema.optionalKey(
+    Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 23 })),
+  ),
+  quietEndHour: Schema.optionalKey(Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 23 }))),
+  allowUrgentDuringQuiet: Schema.optionalKey(Schema.Boolean),
+  mutedProjectIds: Schema.optionalKey(Schema.Array(ProjectId)),
+});
+export type ForkPhonePushSettings = typeof ForkPhonePushSettings.Type;
 export type DiffLayout = typeof DiffLayout.Type;
 const DEFAULT_DIFF_LAYOUT: DiffLayout = "stacked";
 
@@ -1707,6 +1724,8 @@ export const ServerSettings = Schema.Struct({
   antigravitySessionFilesOnDelete: Schema.optionalKey(Schema.Boolean),
   /** Fork: the server removes the Antigravity session files of settled threads past the trim age; absent is off. */
   antigravitySessionFilesOnSettle: Schema.optionalKey(Schema.Boolean),
+  /** Fork: server-side phone push alerts via Bark/ntfy with quiet hours and project filters; absent is off. */
+  forkPhonePush: Schema.optionalKey(ForkPhonePushSettings),
   /** Beta: harnesses compact a thread's context beside the turn. Codex threads follow a change at their next turn. */
   backgroundCompactionEnabled: Schema.Boolean.pipe(
     Schema.withDecodingDefault(Effect.succeed(false)),
@@ -1858,6 +1877,33 @@ export const ServerSettings = Schema.Struct({
   disabledSkills: DisabledSkills.pipe(Schema.withDecodingDefault(Effect.succeed([]))),
 });
 export type ServerSettings = typeof ServerSettings.Type;
+
+export interface ResolvedForkPhonePushSettings {
+  readonly enabled: boolean;
+  readonly events: ForkPhonePushEvents;
+  readonly skipWhenActive: boolean;
+  readonly quietHoursEnabled: boolean;
+  readonly quietStartHour: number;
+  readonly quietEndHour: number;
+  readonly allowUrgentDuringQuiet: boolean;
+  readonly mutedProjectIds: ReadonlyArray<ProjectId>;
+}
+
+export function resolveForkPhonePushSettings(
+  settings: Pick<ServerSettings, "forkPhonePush"> | null | undefined,
+): ResolvedForkPhonePushSettings {
+  const push = settings?.forkPhonePush;
+  return {
+    enabled: push?.enabled === true,
+    events: push?.events ?? "needed",
+    skipWhenActive: push?.skipWhenActive !== false,
+    quietHoursEnabled: push?.quietHoursEnabled === true,
+    quietStartHour: push?.quietStartHour ?? 22,
+    quietEndHour: push?.quietEndHour ?? 7,
+    allowUrgentDuringQuiet: push?.allowUrgentDuringQuiet === true,
+    mutedProjectIds: push?.mutedProjectIds ?? [],
+  };
+}
 
 const DEFAULT_SETTLED_HISTORY_RETENTION_DAYS = 14;
 /** Fork: days a thread stays settled before its history is trimmed, or null when it never is. */
@@ -2499,6 +2545,7 @@ export const ServerSettingsPatch = Schema.Struct({
   settledHistoryRetentionDays: Schema.optionalKey(StorageRetentionDays),
   antigravitySessionFilesOnDelete: Schema.optionalKey(Schema.Boolean),
   antigravitySessionFilesOnSettle: Schema.optionalKey(Schema.Boolean),
+  forkPhonePush: Schema.optionalKey(ForkPhonePushSettings),
   backgroundCompactionEnabled: Schema.optionalKey(Schema.Boolean),
   eagerMcpServers: Schema.optionalKey(Schema.Array(Schema.String)),
   setMcpServerEager: Schema.optionalKey(

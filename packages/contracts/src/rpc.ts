@@ -405,6 +405,7 @@ import {
   ForkDeviceUpdateRunInput,
   ForkDeviceUpdateRunResult,
   ForkDeviceUpdates,
+  ForkPhonePushTestResult,
   ServerConfigStreamEvent,
   DesktopUpdateCommitInput,
   OtlpEndpointCheckInput,
@@ -707,6 +708,7 @@ export const WS_METHODS = {
   serverLogoutAcpRegistry: "server.logoutAcpRegistry",
   serverForkDeviceUpdates: "server.forkDeviceUpdates",
   serverRunForkDeviceUpdate: "server.runForkDeviceUpdate",
+  serverTestForkPhonePush: "server.testForkPhonePush",
   serverGetTraceDiagnostics: "server.getTraceDiagnostics",
   serverGetProcessDiagnostics: "server.getProcessDiagnostics",
   serverGetHostResources: "server.getHostResources",
@@ -1320,6 +1322,12 @@ const WsServerRunForkDeviceUpdateRpc = Rpc.make(WS_METHODS.serverRunForkDeviceUp
   payload: ForkDeviceUpdateRunInput,
   success: ForkDeviceUpdateRunResult,
   error: Schema.Union([ForkDeviceUpdateError, EnvironmentAuthorizationError]),
+});
+
+const WsServerTestForkPhonePushRpc = Rpc.make(WS_METHODS.serverTestForkPhonePush, {
+  payload: Schema.Struct({}),
+  success: ForkPhonePushTestResult,
+  error: EnvironmentAuthorizationError,
 });
 
 const WsServerGetTraceDiagnosticsRpc = Rpc.make(WS_METHODS.serverGetTraceDiagnostics, {
@@ -2925,6 +2933,7 @@ export const WsRpcGroup = RpcGroup.make(
   WsServerLogoutAcpRegistryRpc,
   WsServerForkDeviceUpdatesRpc,
   WsServerRunForkDeviceUpdateRpc,
+  WsServerTestForkPhonePushRpc,
   WsServerGetTraceDiagnosticsRpc,
   WsServerGetProcessDiagnosticsRpc,
   WsServerGetHostResourcesRpc,

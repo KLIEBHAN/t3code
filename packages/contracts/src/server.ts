@@ -1279,6 +1279,15 @@ export class ForkDeviceUpdateError extends Schema.TaggedError<ForkDeviceUpdateEr
   }
 }
 
+export const ForkPhonePushChannel = Schema.Literals(["bark", "ntfy"]);
+export type ForkPhonePushChannel = typeof ForkPhonePushChannel.Type;
+export const ForkPhonePushTestResult = Schema.Struct({
+  delivered: Schema.Boolean,
+  channels: Schema.Array(ForkPhonePushChannel),
+  message: Schema.String.check(Schema.isMaxLength(200)),
+});
+export type ForkPhonePushTestResult = typeof ForkPhonePushTestResult.Type;
+
 export const ServerConfig = Schema.Struct({
   forkDeviceUpdates: Schema.optionalKey(Schema.Boolean),
   forkDeviceUpdateControls: Schema.optionalKey(Schema.Boolean),

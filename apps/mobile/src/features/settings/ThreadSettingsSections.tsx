@@ -30,6 +30,7 @@ import {
   resolveMobileSettingsTargets,
   uniformMobileSetting,
 } from "./settings-scoped-server";
+import { ForkPhonePushSection } from "./ForkPhonePushSection";
 import { PromptSuggestionsBetaSection } from "./PromptSuggestionsBetaSection";
 
 export function SettingsLabsRouteScreen() {
@@ -129,8 +130,9 @@ export function SettingsLabsRouteScreen() {
           setting="backgroundCompactionEnabled"
           description={m(backgroundCompactionDescription)}
         />
-        {/* Fork: Labs toggle for prompt suggestions on connected machines. */}
+        {/* Fork: Labs controls for prompt suggestions and Bark/ntfy phone pushes. */}
         <PromptSuggestionsBetaSection />
+        <ForkPhonePushSection />
       </ScrollView>
     </SettingsScreen>
   );

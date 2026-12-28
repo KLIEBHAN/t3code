@@ -91,6 +91,8 @@ export const CLIENT_GUARDED_RPC_SCOPES = {
   [WS_METHODS.serverCompleteDraft]: AuthOrchestrationOperateScope,
   // Fork: triggering Mac/iPhone fork updates restarts or installs builds on this host.
   [WS_METHODS.serverRunForkDeviceUpdate]: AuthEnvironmentMaintainScope,
+  // Fork: testing phone push settings writes no state, gated with settings write scope.
+  [WS_METHODS.serverTestForkPhonePush]: AuthSettingsWriteScope,
   [WS_METHODS.scheduledTasksUpsert]: AuthOrchestrationOperateScope,
   [WS_METHODS.scheduledTasksSetEnabled]: AuthOrchestrationOperateScope,
   [WS_METHODS.scheduledTasksDelete]: AuthOrchestrationOperateScope,

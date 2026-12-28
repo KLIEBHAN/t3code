@@ -354,8 +354,9 @@ import * as SqlClient from "effect/sql/SqlClient";
 import * as PullRequestSyncReactor from "./orchestration-v2/PullRequestSyncReactor.ts";
 import * as SourceControlDiscovery from "./sourceControl/SourceControlDiscovery.ts";
 import * as OtlpEndpointCheck from "./observability/OtlpEndpointCheck.ts";
-// Fork: draft completion and device update control.
+// Fork: draft completion, device update control, and phone push test.
 import * as ForkDeviceUpdates from "./forkDeviceUpdates.ts";
+import { sendTestForkPhonePush } from "./forkPhonePush/sender.ts";
 import * as DraftCompletion from "./draftCompletion/DraftCompletion.ts";
 import * as TextGenerators from "./textGeneration/TextGenerators.ts";
 import * as SourceControlRepositoryService from "./sourceControl/SourceControlRepositoryService.ts";
@@ -4498,6 +4499,7 @@ const layerWsRpc = (
             }),
           [WS_METHODS.serverForkDeviceUpdates]: () => forkDeviceUpdates.read,
           [WS_METHODS.serverRunForkDeviceUpdate]: (input) => forkDeviceUpdates.run(input),
+          [WS_METHODS.serverTestForkPhonePush]: () => sendTestForkPhonePush(),
           [WS_METHODS.serverGetProcessDiagnostics]: (_input) => processDiagnostics.read,
           [WS_METHODS.serverGetHostResources]: (_input) => hostResources.read,
           [WS_METHODS.serverGetProcessResourceHistory]: (input) =>

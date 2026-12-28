@@ -1,12 +1,24 @@
 import {
   DraftCompletionThinking,
+  ForkPhonePushEvents,
   NeedsYouSize,
+  resolveForkPhonePushSettings,
   settledHistoryRetentionDays,
 } from "@t3tools/contracts/settings";
+import {
+  isAtomCommandInterrupted,
+  squashAtomCommandFailure,
+} from "@t3tools/client-runtime/state/runtime";
+import { useState } from "react";
 
+import { useProjects } from "../../state/entities";
 import { useEnvironmentProviders } from "../../state/environments";
+import { serverEnvironment } from "../../state/server";
+import { useAtomCommand } from "../../state/use-atom-command";
+import { Button } from "../ui/button";
 import { Kbd } from "../ui/kbd";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
+import { toastManager } from "../ui/toast";
 import { ScopedSwitch } from "./ScopedSwitch";
 import { SettingsRow } from "./settingsLayout";
 import { useSearchableSetting } from "./settingsSearch";
@@ -317,6 +329,244 @@ function AntigravitySettledSessionFilesRow() {
     />
   );
 }
+const PHONE_PUSH_EVENT_LABELS: Record<ForkPhonePushEvents, string> = {
+  needed: "Approvals, questions & failures",
+  all: "Also finished threads & PR updates",
+};
+
+const HOURS = Array.from({ length: 24 }, (_, hour) => hour);
+const formatHour = (hour: number) => `${String(hour).padStart(2, "0")}:00`;
+
+/** Configures server-side Bark/ntfy phone alerts with quiet hours and per-project muting. */
+function ForkPhonePushRows() {
+  const settings = useScopedSettings();
+  const updateSettings = useUpdateScopedSettings();
+  const { environment } = useSettingsScope();
+  const allProjects = useProjects();
+  const testPush = useAtomCommand(serverEnvironment.testForkPhonePush);
+  const [testing, setTesting] = useState(false);
+
+  const push = resolveForkPhonePushSettings(settings);
+  const environmentId = environment?.environmentId;
+  const projects =
+    environmentId === undefined
+      ? []
+      : allProjects
+          .filter((project) => project.environmentId === environmentId)
+          .toSorted((a, b) => a.title.localeCompare(b.title));
+
+  const patchPush = (partial: Partial<typeof push>) =>
+    updateSettings({ forkPhonePush: { ...push, ...partial } });
+
+  const toggleMutedProject = (projectId: (typeof projects)[number]["id"]) => {
+    const next = push.mutedProjectIds.includes(projectId)
+      ? push.mutedProjectIds.filter((id) => id !== projectId)
+      : [...push.mutedProjectIds, projectId];
+    patchPush({ mutedProjectIds: next });
+  };
+
+  const sendTest = async () => {
+    if (environmentId === undefined || testing) return;
+    setTesting(true);
+    const result = await testPush({ environmentId, input: {} });
+    setTesting(false);
+    if (result._tag === "Failure") {
+      if (isAtomCommandInterrupted(result)) return;
+      const failure = squashAtomCommandFailure(result);
+      toastManager.add({
+        type: "error",
+        title: "Test push failed",
+        description: failure instanceof Error ? failure.message : String(failure),
+      });
+      return;
+    }
+    toastManager.add({
+      type: result.value.delivered ? "info" : "warning",
+      title: result.value.delivered ? "Test push sent" : "Test push not delivered",
+      description: result.value.message,
+    });
+  };
+
+  return (
+    <>
+      <SettingsRow
+        serverScoped
+        id="fork-phone-push"
+        title="Phone push notifications (Bark / ntfy)"
+        settingKeys={["forkPhonePush"]}
+        description="Pushes approvals, questions, and failed runs from this Mac to your phone through the local Bark/ntfy senders set up by scripts/fork/setup.sh. Bursts are combined."
+        control={
+          <div className="flex items-center gap-2">
+            {environmentId !== undefined && (
+              <Button
+                size="sm"
+                variant="outline"
+                disabled={testing}
+                onClick={() => void sendTest()}
+              >
+                {testing ? "Sending…" : "Send test"}
+              </Button>
+            )}
+            <ScopedSwitch
+              settingKeys={["forkPhonePush"]}
+              checked={push.enabled}
+              onCheckedChange={(checked) => patchPush({ enabled: Boolean(checked) })}
+              aria-label="Phone push notifications (Bark / ntfy)"
+            />
+          </div>
+        }
+      />
+      {push.enabled && (
+        <>
+          <SettingsRow
+            serverScoped
+            id="fork-phone-push-events"
+            title="Phone push events"
+            settingKeys={["forkPhonePush"]}
+            description="Choose whether only urgent events or also finished threads and completed PR watches push to your phone."
+            control={
+              <Select
+                value={push.events}
+                onValueChange={(next) => {
+                  const mode = ForkPhonePushEvents.literals.find((candidate) => candidate === next);
+                  if (mode !== undefined) patchPush({ events: mode });
+                }}
+              >
+                <SelectTrigger size="sm" className="w-full sm:w-64" aria-label="Phone push events">
+                  <SelectValue>{PHONE_PUSH_EVENT_LABELS[push.events]}</SelectValue>
+                </SelectTrigger>
+                <SelectPopup align="end" alignItemWithTrigger={false}>
+                  {ForkPhonePushEvents.literals.map((mode) => (
+                    <SelectItem hideIndicator key={mode} value={mode}>
+                      {PHONE_PUSH_EVENT_LABELS[mode]}
+                    </SelectItem>
+                  ))}
+                </SelectPopup>
+              </Select>
+            }
+          />
+          <SettingsRow
+            serverScoped
+            id="fork-phone-push-skip-active"
+            title="Skip phone push while active in T3 Code"
+            settingKeys={["forkPhonePush"]}
+            description="Suppresses phone pushes whenever a desktop, web, or mobile client is actively open in the foreground."
+            control={
+              <ScopedSwitch
+                settingKeys={["forkPhonePush"]}
+                checked={push.skipWhenActive}
+                onCheckedChange={(checked) => patchPush({ skipWhenActive: Boolean(checked) })}
+                aria-label="Skip phone push while active in T3 Code"
+              />
+            }
+          />
+          <SettingsRow
+            serverScoped
+            id="fork-phone-push-quiet-hours"
+            title="Phone push quiet hours"
+            settingKeys={["forkPhonePush"]}
+            description="Pauses phone pushes during local quiet hours on this Mac."
+            control={
+              <div className="flex flex-wrap items-center justify-end gap-2">
+                {push.quietHoursEnabled && (
+                  <>
+                    <Select
+                      value={String(push.quietStartHour)}
+                      onValueChange={(next) => {
+                        if (next !== null) patchPush({ quietStartHour: Number(next) });
+                      }}
+                    >
+                      <SelectTrigger size="sm" className="w-24" aria-label="Quiet hours start">
+                        <SelectValue>{formatHour(push.quietStartHour)}</SelectValue>
+                      </SelectTrigger>
+                      <SelectPopup align="end" alignItemWithTrigger={false}>
+                        {HOURS.map((hour) => (
+                          <SelectItem hideIndicator key={hour} value={String(hour)}>
+                            {formatHour(hour)}
+                          </SelectItem>
+                        ))}
+                      </SelectPopup>
+                    </Select>
+                    <span className="text-xs text-muted-foreground">to</span>
+                    <Select
+                      value={String(push.quietEndHour)}
+                      onValueChange={(next) => {
+                        if (next !== null) patchPush({ quietEndHour: Number(next) });
+                      }}
+                    >
+                      <SelectTrigger size="sm" className="w-24" aria-label="Quiet hours end">
+                        <SelectValue>{formatHour(push.quietEndHour)}</SelectValue>
+                      </SelectTrigger>
+                      <SelectPopup align="end" alignItemWithTrigger={false}>
+                        {HOURS.map((hour) => (
+                          <SelectItem hideIndicator key={hour} value={String(hour)}>
+                            {formatHour(hour)}
+                          </SelectItem>
+                        ))}
+                      </SelectPopup>
+                    </Select>
+                  </>
+                )}
+                <ScopedSwitch
+                  settingKeys={["forkPhonePush"]}
+                  checked={push.quietHoursEnabled}
+                  onCheckedChange={(checked) => patchPush({ quietHoursEnabled: Boolean(checked) })}
+                  aria-label="Phone push quiet hours"
+                />
+              </div>
+            }
+          />
+          {push.quietHoursEnabled && (
+            <SettingsRow
+              serverScoped
+              id="fork-phone-push-quiet-urgent"
+              title="Allow approvals and failures during quiet hours"
+              settingKeys={["forkPhonePush"]}
+              description="Still send urgent approvals, questions, and failed runs during quiet hours."
+              control={
+                <ScopedSwitch
+                  settingKeys={["forkPhonePush"]}
+                  checked={push.allowUrgentDuringQuiet}
+                  onCheckedChange={(checked) =>
+                    patchPush({ allowUrgentDuringQuiet: Boolean(checked) })
+                  }
+                  aria-label="Allow approvals and failures during quiet hours"
+                />
+              }
+            />
+          )}
+          {projects.length > 0 && (
+            <SettingsRow
+              serverScoped
+              id="fork-phone-push-muted-projects"
+              title="Muted projects for phone push"
+              settingKeys={["forkPhonePush"]}
+              description="Click a project to mute or unmute its phone pushes on this Mac."
+              control={
+                <div className="flex max-w-md flex-wrap justify-end gap-1.5">
+                  {projects.map((project) => {
+                    const muted = push.mutedProjectIds.includes(project.id);
+                    return (
+                      <Button
+                        key={project.id}
+                        size="xs"
+                        variant={muted ? "secondary" : "outline"}
+                        aria-pressed={muted}
+                        onClick={() => toggleMutedProject(project.id)}
+                      >
+                        {muted ? `Muted · ${project.title}` : project.title}
+                      </Button>
+                    );
+                  })}
+                </div>
+              }
+            />
+          )}
+        </>
+      )}
+    </>
+  );
+}
 /* oxlint-enable t3code/no-untranslated-copy */
 
 export function ForkLabsSettingsRows() {
@@ -325,6 +575,7 @@ export function ForkLabsSettingsRows() {
       <DraftCompletionModelRow />
       <DraftCompletionThinkingRow />
       <SuggestionKeysRow />
+      <ForkPhonePushRows />
       <SettledHistoryRetentionRow />
       <AntigravitySessionFilesRow />
       <AntigravitySettledSessionFilesRow />

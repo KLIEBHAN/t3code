@@ -138,6 +138,7 @@ export const RPC_REQUIRED_SCOPES = {
   [WS_METHODS.serverDiscoverSourceControl]: AuthOrchestrationReadScope,
   [WS_METHODS.serverForkDeviceUpdates]: AuthDiagnosticsReadScope,
   [WS_METHODS.serverRunForkDeviceUpdate]: AuthEnvironmentMaintainScope,
+  [WS_METHODS.serverTestForkPhonePush]: AuthSettingsWriteScope,
   [WS_METHODS.serverGetTraceDiagnostics]: AuthDiagnosticsReadScope,
   [WS_METHODS.serverGetProcessDiagnostics]: AuthDiagnosticsReadScope,
   // Thread load balancing reads host load, so it needs thread scope rather than diagnostics scope.
