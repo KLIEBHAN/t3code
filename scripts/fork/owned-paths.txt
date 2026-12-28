@@ -50,6 +50,7 @@ apps/web/src/components/settings/settingsSearch.ts
 packages/contracts/src/threadPullRequest.ts
 packages/contracts/src/orchestrationV2.ts
 apps/server/src/orchestration-v2/Orchestrator.ts
+apps/server/src/orchestration-v2/ProjectionStore.ts
 apps/server/src/orchestration-v2/pullRequestWatch.ts
 apps/server/src/orchestration-v2/pullRequestWatch.test.ts
 apps/server/src/orchestration-v2/PullRequestWatchReactor.ts
