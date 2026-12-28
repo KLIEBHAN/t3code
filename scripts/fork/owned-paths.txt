@@ -154,6 +154,8 @@ packages/client-runtime/src/state/draftCompletion.ts
 apps/mobile/src/features/threads/QuestionAnswerSuggestions.tsx
 apps/mobile/src/features/threads/QuestionAttachments.tsx
 apps/mobile/src/features/threads/PendingUserInputCard.tsx
+apps/mobile/src/features/threads/useQuestionOptionPress.ts
+apps/mobile/src/components/ui/ListChoiceRow.tsx
 apps/mobile/src/state/needs-you.ts
 apps/mobile/src/state/use-selected-thread-requests.ts
 apps/mobile/src/state/use-thread-composer-state.ts

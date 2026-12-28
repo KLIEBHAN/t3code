@@ -37,6 +37,7 @@ import {
 import { PendingApprovalCard } from "./PendingApprovalCard";
 import { type FocusedAnswer, QuestionAnswerSuggestions } from "./QuestionAnswerSuggestions";
 import { QuestionAttachments } from "./QuestionAttachments";
+import { useQuestionOptionPress } from "./useQuestionOptionPress";
 
 type ThreadRequests = ReturnType<typeof useThreadRequests>;
 type Submit = (command: Promise<unknown>) => Promise<void>;
@@ -165,36 +166,42 @@ function NextRequest({
   if (question !== undefined) {
     return (
       <Request key={question.requestId}>
-        {(submit, busy) => (
-          <>
-            <Questions
-              thread={thread}
-              request={question}
-              requests={requests}
-              disabled={busy || !canOperate}
-              onGrow={onGrow}
-            />
-            <Button
-              label={busy ? "Sending…" : "Send answer"}
-              fullWidth
-              tone={requests.activePendingUserInputAnswers ? "primary" : "secondary"}
-              disabled={busy || !canOperate || requests.activePendingUserInputAnswers === null}
-              onPress={() => void submit(requests.onSubmitUserInput())}
-            />
-            {more}
-            <View className="-mr-4 flex-row justify-between">
-              {openThread}
-              {question.dismissible ? (
-                <Button
-                  tone="text"
-                  label="Dismiss"
-                  disabled={busy || !canOperate}
-                  onPress={() => void submit(requests.onDismissUserInput())}
-                />
-              ) : null}
-            </View>
-          </>
-        )}
+        {(submit, busy) => {
+          const disabled = busy || !canOperate;
+          const send = () => void submit(requests.onSubmitUserInput());
+          const submitDisabled = disabled || requests.activePendingUserInputAnswers === null;
+          return (
+            <>
+              <Questions
+                thread={thread}
+                request={question}
+                requests={requests}
+                disabled={disabled}
+                onSubmit={submitDisabled ? null : send}
+                onGrow={onGrow}
+              />
+              <Button
+                label={busy ? "Sending…" : "Send answer"}
+                fullWidth
+                tone={requests.activePendingUserInputAnswers ? "primary" : "secondary"}
+                disabled={submitDisabled}
+                onPress={send}
+              />
+              {more}
+              <View className="-mr-4 flex-row justify-between">
+                {openThread}
+                {question.dismissible ? (
+                  <Button
+                    tone="text"
+                    label="Dismiss"
+                    disabled={disabled}
+                    onPress={() => void submit(requests.onDismissUserInput())}
+                  />
+                ) : null}
+              </View>
+            </>
+          );
+        }}
       </Request>
     );
   }
@@ -244,9 +251,15 @@ function Questions(props: {
   readonly request: ThreadPendingUserInput;
   readonly requests: ThreadRequests;
   readonly disabled: boolean;
+  readonly onSubmit: (() => void) | null;
   readonly onGrow: (height: number) => void;
 }) {
   const { thread, request, requests, disabled } = props;
+  const pressOption = useQuestionOptionPress(
+    request.requestId,
+    requests.onSelectUserInputOption,
+    props.onSubmit,
+  );
   const [answering, setAnswering] = useState<FocusedAnswer | null>(null);
   return request.questions.map((question: ThreadUserInputQuestion) => {
     const draft: PendingUserInputDraftAnswer | undefined =
@@ -263,6 +276,7 @@ function Questions(props: {
           <View className="overflow-hidden rounded-2xl border border-foreground/15">
             {question.options.map((option, index) => {
               const value = option.value ?? option.label.trim();
+              const selected = isPendingUserInputOptionSelected(question, draft, value);
               return (
                 <View
                   key={value}
@@ -274,10 +288,10 @@ function Questions(props: {
                       ? { description: option.description }
                       : null)}
                     multiple={question.multiSelect === true}
-                    selected={isPendingUserInputOptionSelected(question, draft, value)}
+                    selected={selected}
                     disabled={disabled}
-                    onPress={() =>
-                      requests.onSelectUserInputOption(request.requestId, question, value)
+                    onPress={({ nativeEvent }) =>
+                      pressOption(question, value, selected, nativeEvent.timestamp)
                     }
                   />
                   {option.preview ? (
