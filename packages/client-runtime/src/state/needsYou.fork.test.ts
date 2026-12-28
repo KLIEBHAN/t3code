@@ -14,14 +14,19 @@ import { presentThreadShell } from "./models.ts";
 import {
   combineWorkGroups,
   deviceUpdateRows,
+  deviceUpdateStatusBadge,
   EMPTY_WORK_FILTER,
   filterWorkGroups,
   forkUpdateActionState,
   inboxRows,
   isWorkFilterActive,
   makeNeedsYouAtoms,
+  needsYouTabSummary,
   NO_OPEN_ROW,
   normalizeWorkFilter,
+  profileExpiryRemainingRatio,
+  resolveActiveInboxKey,
+  stepInboxRowKey,
   visibleWorkProjects,
   workFilterOptions,
 } from "./needsYou.ts";
@@ -317,7 +322,59 @@ it("exposes snoozed threads, direct stop/retry metadata, and filters work by sta
         projectKey: options.projects[0]!.key,
       }).flatMap((g) => g.items.map((item) => item.thread.id)),
     ).toEqual([running.id, snoozed.id]);
+
+    expect(needsYouTabSummary(2, 3, combined)).toEqual({
+      inboxWaiting: 2,
+      inboxFinished: 3,
+      workFailed: 2,
+      workTotal: 4,
+    });
   } finally {
     registry.dispose();
   }
+});
+
+it("resolves active selection, keyboard stepping, profile expiry ratio, and device status badges", () => {
+  const keys = ["waiting:a", "waiting:b", "finished:c"];
+  expect(resolveActiveInboxKey(keys, undefined)).toBe("waiting:a");
+  expect(resolveActiveInboxKey(keys, "waiting:b")).toBe("waiting:b");
+  expect(resolveActiveInboxKey(keys, "missing")).toBe("waiting:a");
+  expect(resolveActiveInboxKey([], "waiting:a")).toBeNull();
+
+  expect(stepInboxRowKey(keys, "waiting:a", 1)).toBe("waiting:b");
+  expect(stepInboxRowKey(keys, "waiting:a", -1)).toBe("waiting:a");
+  expect(stepInboxRowKey(keys, "finished:c", 1)).toBe("finished:c");
+  expect(stepInboxRowKey(keys, null, 1)).toBe("waiting:a");
+  expect(stepInboxRowKey(keys, null, -1)).toBe("finished:c");
+  expect(stepInboxRowKey([], null, 1)).toBeNull();
+
+  const now = Date.parse("2026-12-28T18:00:00Z");
+  expect(profileExpiryRemainingRatio("2027-01-04T18:00:00Z", now)).toBe(1);
+  expect(profileExpiryRemainingRatio("2026-12-28T18:00:00Z", now)).toBe(0);
+  expect(profileExpiryRemainingRatio("2026-12-27T18:00:00Z", now)).toBe(0);
+  expect(profileExpiryRemainingRatio("2027-01-01T06:00:00Z", now)).toBeCloseTo(0.5, 4);
+  expect(profileExpiryRemainingRatio(undefined, now)).toBeNull();
+
+  const commit = "a".repeat(40);
+  const rows = deviceUpdateRows(
+    {
+      reportedAt: "2026-12-28T18:00:00Z",
+      mac: { installed: { commit, version: "0.1.19", pullRequests: [130] }, staged: null },
+      iphone: {
+        installed: {
+          commit,
+          version: "2.6.3",
+          pullRequests: [130],
+          profileExpiresAt: "2026-12-29T12:00:00Z",
+        },
+        staged: null,
+      },
+    },
+    now,
+  );
+  expect(deviceUpdateStatusBadge(rows[0]!)).toEqual({ label: "Up to date", tone: "success" });
+  expect(deviceUpdateStatusBadge(rows[1]!)).toEqual({
+    label: "Profile expires in 18h",
+    tone: "warning",
+  });
 });

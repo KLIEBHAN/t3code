@@ -5,6 +5,7 @@ import {
   EMPTY_WORK_FILTER,
   filterWorkGroups,
   type InboxWorkFilter,
+  type InboxWorkGroupKind,
   type InboxWorkItem,
   isWorkFilterActive,
   normalizeWorkFilter,
@@ -22,11 +23,13 @@ import { MessageId } from "@t3tools/contracts/baseSchemas";
 import { useState } from "react";
 import { Pressable, ScrollView, View } from "react-native";
 
+import { SymbolView } from "../../components/ui/AppSymbol";
 import { AppText as Text } from "../../components/ui/AppText";
 import { Button } from "../../components/ui/Button";
 import * as Dialog from "../../components/ui/Dialog";
 import { EmptyState } from "../../components/ui/EmptyState";
 import { ListSection } from "../../components/ui/ListSection";
+import { Menu } from "../../components/ui/Menu";
 import { cn } from "../../lib/cn";
 import { makeQueuedMessageMetadata } from "../../lib/commandMetadata";
 import { scopedThreadKey } from "../../lib/scopedEntities";
@@ -37,7 +40,22 @@ import { useEnvironmentScope } from "../../state/session";
 import { threadEnvironment } from "../../state/threads";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { useSelectWorkspaceDetail } from "../layout/workspace/useSelectWorkspaceDetail";
-import { type InboxActions, NeedsYouRowHeader } from "./NeedsYouRow";
+import { type InboxActions, type NeedsYouDotTone, NeedsYouRowHeader } from "./NeedsYouRow";
+
+function workDotTone(kind: InboxWorkGroupKind): NeedsYouDotTone {
+  switch (kind) {
+    case "attention":
+      return "warning";
+    case "failed":
+      return "danger";
+    case "running":
+      return "success";
+    case "pull_request":
+      return "info";
+    case "snoozed":
+      return "muted";
+  }
+}
 
 export function InboxWork({
   actions,
@@ -137,81 +155,190 @@ export function InboxWork({
   };
 
   const visibleProjects = visibleWorkProjects(options, effectiveFilter);
+  const secondaryFilterCount =
+    (effectiveFilter.environmentId !== null ? 1 : 0) +
+    (effectiveFilter.projectKey !== null ? 1 : 0);
+  const hasSecondaryFilters = options.hosts.length > 1 || visibleProjects.length > 1;
+  const selectedHostLabel =
+    effectiveFilter.environmentId === null
+      ? null
+      : (options.hosts.find((host) => host.environmentId === effectiveFilter.environmentId)
+          ?.label ?? null);
+  const selectedProjectLabel =
+    effectiveFilter.projectKey === null
+      ? null
+      : (visibleProjects.find((project) => project.key === effectiveFilter.projectKey)?.title ??
+        null);
+  const activeScopeSummary = [selectedHostLabel, selectedProjectLabel].filter(Boolean).join(" · ");
+
+  const filterMenuActions = [
+    ...(options.hosts.length > 1
+      ? [
+          {
+            id: "machines",
+            title: "Machine",
+            displayInline: true,
+            subactions: [
+              {
+                id: "host:__all__",
+                title: "All machines",
+                state: effectiveFilter.environmentId === null ? ("on" as const) : ("off" as const),
+              },
+              ...options.hosts.map((host) => ({
+                id: `host:${host.environmentId}`,
+                title: `${host.label} (${host.count})`,
+                state:
+                  effectiveFilter.environmentId === host.environmentId
+                    ? ("on" as const)
+                    : ("off" as const),
+              })),
+            ],
+          },
+        ]
+      : []),
+    ...(visibleProjects.length > 1
+      ? [
+          {
+            id: "projects",
+            title: "Project",
+            displayInline: true,
+            subactions: [
+              {
+                id: "project:__all__",
+                title: "All projects",
+                state: effectiveFilter.projectKey === null ? ("on" as const) : ("off" as const),
+              },
+              ...visibleProjects.map((project) => ({
+                id: `project:${project.key}`,
+                title: `${effectiveFilter.environmentId === null ? project.label : project.title} (${project.count})`,
+                state:
+                  effectiveFilter.projectKey === project.key ? ("on" as const) : ("off" as const),
+              })),
+            ],
+          },
+        ]
+      : []),
+    ...(hasFilter
+      ? [
+          {
+            id: "clear",
+            title: "Clear all filters",
+          },
+        ]
+      : []),
+  ];
+
+  const handleFilterMenuEvent = (eventId: string) => {
+    if (eventId === "clear") {
+      setFilter(EMPTY_WORK_FILTER);
+      return;
+    }
+    if (eventId.startsWith("host:")) {
+      const value = eventId.slice("host:".length);
+      const environmentId =
+        value === "__all__"
+          ? null
+          : (options.hosts.find((host) => host.environmentId === value)?.environmentId ?? null);
+      setFilter((current) => ({ ...current, environmentId, projectKey: null }));
+      return;
+    }
+    if (eventId.startsWith("project:")) {
+      const value = eventId.slice("project:".length);
+      setFilter((current) => ({
+        ...current,
+        projectKey: value === "__all__" ? null : value,
+      }));
+    }
+  };
 
   return (
     <View className="gap-4">
-      {options.kinds.length > 1 || options.hosts.length > 1 || visibleProjects.length > 1 ? (
+      {options.kinds.length > 1 || hasSecondaryFilters ? (
         <View className="gap-2">
-          {options.kinds.length > 1 ? (
-            <ScrollView
-              horizontal
-              showsHorizontalScrollIndicator={false}
-              contentContainerClassName="gap-2"
-            >
-              <FilterChip
-                label={`All (${options.totalCount})`}
-                selected={effectiveFilter.kind === "all"}
-                onPress={() => setFilter((current) => ({ ...current, kind: "all" }))}
-              />
-              {options.kinds.map((entry) => (
+          <View className="flex-row items-center gap-2">
+            {options.kinds.length > 1 ? (
+              <ScrollView
+                horizontal
+                showsHorizontalScrollIndicator={false}
+                className="flex-1"
+                contentContainerClassName="gap-2"
+              >
                 <FilterChip
-                  key={entry.kind}
-                  label={`${entry.label} (${entry.count})`}
-                  selected={effectiveFilter.kind === entry.kind}
-                  onPress={() => setFilter((current) => ({ ...current, kind: entry.kind }))}
+                  label={`All (${options.totalCount})`}
+                  selected={effectiveFilter.kind === "all"}
+                  onPress={() => setFilter((current) => ({ ...current, kind: "all" }))}
                 />
-              ))}
-            </ScrollView>
-          ) : null}
-          {options.hosts.length > 1 ? (
-            <ScrollView
-              horizontal
-              showsHorizontalScrollIndicator={false}
-              contentContainerClassName="gap-2"
-            >
-              <FilterChip
-                label="All machines"
-                selected={effectiveFilter.environmentId === null}
+                {options.kinds.map((entry) => (
+                  <FilterChip
+                    key={entry.kind}
+                    label={`${entry.label} (${entry.count})`}
+                    selected={effectiveFilter.kind === entry.kind}
+                    onPress={() => setFilter((current) => ({ ...current, kind: entry.kind }))}
+                  />
+                ))}
+              </ScrollView>
+            ) : (
+              <View className="flex-1" />
+            )}
+            {hasSecondaryFilters ? (
+              <Menu
+                accessibilityLabel={
+                  secondaryFilterCount > 0
+                    ? `Filter by machine or project (${secondaryFilterCount} active)`
+                    : "Filter by machine or project"
+                }
+                accessibilityRole="button"
+                actions={filterMenuActions}
+                onPressAction={({ nativeEvent }) => handleFilterMenuEvent(nativeEvent.event)}
+              >
+                <View
+                  className={cn(
+                    "min-h-[44px] flex-row items-center gap-1.5 rounded-full px-3.5 android:min-h-[48px]",
+                    secondaryFilterCount > 0 ? "bg-primary" : "bg-subtle-strong",
+                  )}
+                >
+                  <SymbolView
+                    name={
+                      secondaryFilterCount > 0
+                        ? "line.3.horizontal.decrease.circle.fill"
+                        : "line.3.horizontal.decrease.circle"
+                    }
+                    size={16}
+                    tintColorClassName={
+                      secondaryFilterCount > 0 ? "accent-primary-foreground" : "accent-foreground"
+                    }
+                  />
+                  <Text
+                    textRole="footnote"
+                    className={
+                      secondaryFilterCount > 0
+                        ? "font-t3-medium text-primary-foreground"
+                        : "text-foreground"
+                    }
+                  >
+                    {secondaryFilterCount > 0 ? `Filter (${secondaryFilterCount})` : "Filter"}
+                  </Text>
+                </View>
+              </Menu>
+            ) : null}
+          </View>
+          {activeScopeSummary ? (
+            <View className="flex-row items-center justify-between gap-2 px-1">
+              <Text textRole="footnote" numberOfLines={1} className="flex-1 text-foreground-muted">
+                Filtered: {activeScopeSummary}
+              </Text>
+              <Pressable
+                accessibilityRole="button"
                 onPress={() =>
                   setFilter((current) => ({ ...current, environmentId: null, projectKey: null }))
                 }
-              />
-              {options.hosts.map((host) => (
-                <FilterChip
-                  key={host.environmentId}
-                  label={`${host.label} (${host.count})`}
-                  selected={effectiveFilter.environmentId === host.environmentId}
-                  onPress={() =>
-                    setFilter((current) => ({
-                      ...current,
-                      environmentId: host.environmentId,
-                      projectKey: null,
-                    }))
-                  }
-                />
-              ))}
-            </ScrollView>
-          ) : null}
-          {visibleProjects.length > 1 ? (
-            <ScrollView
-              horizontal
-              showsHorizontalScrollIndicator={false}
-              contentContainerClassName="gap-2"
-            >
-              <FilterChip
-                label="All projects"
-                selected={effectiveFilter.projectKey === null}
-                onPress={() => setFilter((current) => ({ ...current, projectKey: null }))}
-              />
-              {visibleProjects.map((project) => (
-                <FilterChip
-                  key={project.key}
-                  label={`${effectiveFilter.environmentId === null ? project.label : project.title} (${project.count})`}
-                  selected={effectiveFilter.projectKey === project.key}
-                  onPress={() => setFilter((current) => ({ ...current, projectKey: project.key }))}
-                />
-              ))}
-            </ScrollView>
+                className="min-h-[44px] justify-center px-2 active:opacity-70"
+              >
+                <Text textRole="footnote" className="font-t3-medium text-primary-text">
+                  Clear
+                </Text>
+              </Pressable>
+            </View>
           ) : null}
         </View>
       ) : null}
@@ -243,6 +370,7 @@ export function InboxWork({
                   <NeedsYouRowHeader
                     thread={thread}
                     actions={actions}
+                    dotTone={workDotTone(kind)}
                     since={null}
                     status={
                       <>
@@ -250,9 +378,9 @@ export function InboxWork({
                           textRole="footnote"
                           className={
                             inInbox
-                              ? "text-primary-text"
+                              ? "font-t3-medium text-warning-foreground"
                               : thread.runtime?.status === "failed"
-                                ? "text-danger-foreground"
+                                ? "font-t3-medium text-danger-foreground"
                                 : "text-foreground-muted"
                           }
                         >

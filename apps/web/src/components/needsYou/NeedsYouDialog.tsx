@@ -7,25 +7,28 @@ import {
 } from "@t3tools/client-runtime/environment";
 import { formatRelativeTimeLabel } from "@t3tools/client-runtime/relative-time";
 import {
-  anchorInboxRow,
   canSettleFromInbox,
   combineWorkGroups,
   EMPTY_WORK_FILTER,
   filterWorkGroups,
+  inboxModelName,
   inboxRows,
   inboxSections,
+  inboxSettlementWarning,
+  isWorkFilterActive,
+  needsYouTabSummary,
+  NO_OPEN_ROW,
+  normalizeWorkFilter,
+  resolveActiveInboxKey,
+  stepInboxRowKey,
+  visibleWorkProjects,
+  waitingSince,
+  workFilterOptions,
+  workFiltersEqual,
   type InboxSection,
   type InboxWorkFilter,
   type InboxWorkGroupKind,
   type InboxWorkItem,
-  inboxModelName,
-  inboxSettlementWarning,
-  isWorkFilterActive,
-  NO_OPEN_ROW,
-  normalizeWorkFilter,
-  visibleWorkProjects,
-  workFilterOptions,
-  workFiltersEqual,
 } from "@t3tools/client-runtime/state/needs-you";
 import {
   isAtomCommandInterrupted,
@@ -33,6 +36,7 @@ import {
 } from "@t3tools/client-runtime/state/runtime";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
 import { threadTitleActions, threadTitleDeadline } from "@t3tools/client-runtime/state/thread-list";
+import { resolveThreadRequest } from "@t3tools/client-runtime/state/thread-status";
 import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
 import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
@@ -43,8 +47,12 @@ import {
   ArrowLeftIcon,
   BellRingIcon,
   CircleCheckIcon,
+  EllipsisIcon,
+  ExternalLinkIcon,
+  FolderIcon,
   HistoryIcon,
   InboxIcon,
+  MonitorIcon,
   RotateCwIcon,
   SquareIcon,
   Undo2Icon,
@@ -53,16 +61,15 @@ import { type MouseEvent, type ReactNode, useEffect, useId, useRef, useState } f
 
 import { requestConfirmDialog } from "~/confirmDialog";
 import { isEditableFocused } from "~/lib/editableFocus";
-import { observeResize } from "~/lib/observeResize";
 import { useOpenPrLink } from "~/lib/openPullRequestLink";
-import { isElementOfAnyWindow } from "~/lib/ownerWindow";
+import { isElementOfAnyWindow, useOwnerWindow } from "~/lib/ownerWindow";
 import { rightPanelHostRef } from "~/rightPanelStore";
 import { useThreadUndoNotice } from "../../hooks/showThreadUndoNotice";
 import { useNowAfter } from "../../hooks/useDeadline";
 import { useNowMinute } from "../../hooks/useNowMinute";
 import { useClientSettings } from "../../hooks/useSettings";
 import { useThreadActions } from "../../hooks/useThreadActions";
-import { newMessageId } from "../../lib/utils";
+import { cn, newMessageId } from "../../lib/utils";
 import {
   readThreadShell,
   useProject,
@@ -71,8 +78,6 @@ import {
   useServerConfigEnvironmentIds,
   useServerConfigs,
 } from "../../state/entities";
-import { useEnvironmentScopeDenied } from "../../state/session";
-import { providersIgnoringCheckedAtAtom } from "../../state/server";
 import {
   finishedUnreadThreadsAtom,
   inboxWorkAtom,
@@ -80,6 +85,8 @@ import {
   snoozedThreadsAtom,
   threadsNeedingYouAtom,
 } from "../../state/needsYou";
+import { providersIgnoringCheckedAtAtom } from "../../state/server";
+import { useEnvironmentScopeDenied } from "../../state/session";
 import {
   childThreadApprovalsAtom,
   environmentThreadDetails,
@@ -89,33 +96,33 @@ import { useAtomCommand } from "../../state/use-atom-command";
 import { textDirection } from "../../textDirection";
 import { revealThreadPopout } from "../../threadPopoutStore";
 import { ChildApproval } from "../chat/ChildThreadApprovals";
+import { PullRequestGlyph } from "../pullRequest/pullRequestIcons";
 import { SnoozeMenuButton } from "../sidebar/SidebarThreadRow";
 import { Badge } from "../ui/badge";
 import { Button, InlineButton } from "../ui/button";
+import { Dialog, DialogDescription, DialogPopup, DialogTitle } from "../ui/dialog";
+import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "../ui/empty";
+import { Kbd } from "../ui/kbd";
+import { Menu, MenuItem, MenuPopup, MenuSeparator, MenuTrigger } from "../ui/menu";
+import { ScrollArea } from "../ui/scroll-area";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 import { toastManager } from "../ui/toast";
-import {
-  Dialog,
-  DialogDescription,
-  DialogHeader,
-  DialogPanel,
-  DialogPopup,
-  DialogTitle,
-} from "../ui/dialog";
-import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "../ui/empty";
-import { ConnectedThreadPane } from "../workflows/WorkflowThreadPane";
-import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
 import { Toggle, ToggleGroup } from "../ui/toggle-group";
-import { InboxUpdates } from "./InboxUpdates";
-import { FinishedThread, SECOND_CLICK_MS, useInboxFocus } from "./FinishedThread";
+import { ConnectedThreadPane } from "../workflows/WorkflowThreadPane";
+import { FinishedAnswer, SECOND_CLICK_MS, useInboxFocus } from "./FinishedThread";
 import { InboxReplySentContext } from "./inboxReply";
+import { InboxUpdates } from "./InboxUpdates";
 import { QuestionCard } from "./QuestionCard";
 
 type OpenThread = (threadId: ThreadId, environmentId?: EnvironmentId) => void;
 
+const scrollSelectedRailItem = (element: HTMLButtonElement | null) => {
+  element?.scrollIntoView({ block: "nearest" });
+};
+
 /**
- * Fork: every thread's open questions and approvals in one place, answered there, and below them
- * the threads that finished since the user last looked.
+ * Fork: two-column triage workspace for open questions, approvals, finished threads,
+ * cross-project work, and fork device updates.
  */
 export function NeedsYouDialog() {
   const size = useClientSettings((s) => s.needsYouSize);
@@ -127,16 +134,28 @@ export function NeedsYouDialog() {
   );
   const [section, setSection] = useState<InboxSection>("Inbox");
   const [stored, setRow] = useState(NO_OPEN_ROW);
+  const waitingThreads = useAtomValue(threadsNeedingYouAtom);
+  const finishedThreads = useAtomValue(finishedUnreadThreadsAtom);
+  const activeWorkGroups = useAtomValue(inboxWorkAtom);
+  const snoozedThreads = useAtomValue(snoozedThreadsAtom);
   const { row, waiting, finished, shortcuts, select, reveal } = inboxRows(
     stored,
-    useAtomValue(threadsNeedingYouAtom),
-    useAtomValue(finishedUnreadThreadsAtom),
+    waitingThreads,
+    finishedThreads,
     "desktop",
   );
   if (row !== stored) setRow(row);
   const focus = useInboxFocus(row);
+  const allWorkGroups = combineWorkGroups(activeWorkGroups, snoozedThreads);
+  const tabSummary = needsYouTabSummary(waiting.length, finished.length, allWorkGroups);
+  const allInboxEntries = [...waiting, ...finished];
+  const activeKey = resolveActiveInboxKey(row.keys, row.open);
+  const activeEntry =
+    allInboxEntries.find((entry) => entry.key === activeKey) ?? allInboxEntries[0] ?? null;
   const crowded = shortcuts.length + (notice ? 1 : 0) > 2;
   const router = useRouter();
+  const ownerWindow = useOwnerWindow();
+
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- links inside the embedded chat can navigate directly, bypassing openThread
   useEffect(() => {
     if (!detail) return;
@@ -144,90 +163,153 @@ export function NeedsYouDialog() {
       if (pathChanged) setNeedsYouOpen(false);
     });
   }, [detail, router]);
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- handle Inbox Up/Down queue navigation across the dialog's owner window
+  useEffect(() => {
+    if (section !== "Inbox" || detail !== null) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (
+        event.metaKey ||
+        event.ctrlKey ||
+        event.altKey ||
+        (event.key !== "ArrowDown" && event.key !== "ArrowUp")
+      ) {
+        return;
+      }
+      if (isEditableFocused(event.target)) return;
+      if (
+        isElementOfAnyWindow(event.target) &&
+        event.target.closest('[role="radiogroup"], [role="menu"], [role="listbox"], select')
+      ) {
+        return;
+      }
+      const next = stepInboxRowKey(row.keys, activeKey, event.key === "ArrowDown" ? 1 : -1);
+      if (next !== null && next !== activeKey) {
+        event.preventDefault();
+        setRow(select(next, true));
+      }
+    };
+    ownerWindow.addEventListener("keydown", onKeyDown);
+    return () => ownerWindow.removeEventListener("keydown", onKeyDown);
+  }, [activeKey, detail, ownerWindow, row.keys, section, select]);
+
   const openThread = (threadRef: ScopedThreadRef) => {
     setNeedsYouOpen(false);
     if (revealThreadPopout(threadRef)) return;
     void router.navigate({ to: "/$environmentId/$threadId", params: threadRef });
   };
-  const actions = (thread: EnvironmentThreadShell) => {
+
+  const inspectThread = (thread: EnvironmentThreadShell) => {
     const ref = scopeThreadRef(thread.environmentId, thread.id);
-    return (
-      <ThreadControls
-        thread={thread}
-        onInspect={() => {
-          // A late send must not close a newer popup, even for the same thread.
-          if (!revealThreadPopout(ref)) setDetail({ ...ref });
-        }}
-        onMove={async (until) => {
-          if (!until) {
-            const warning = inboxSettlementWarning(thread);
-            if (warning) {
-              const confirmed = await requestConfirmDialog(`${warning.title}\n${warning.message}`, {
-                variant: "destructive",
-              });
-              if (!confirmed) return;
-            }
-            if (!canSettleFromInbox(thread, readThreadShell(ref))) return;
-          }
-          const result = await (until ? snoozeThread(ref, until) : settleThread(ref));
-          if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
-            const error = squashAtomCommandFailure(result);
-            toastManager.add({
-              type: "error",
-              title: until ? "Could not snooze thread" : "Could not settle thread",
-              description: error instanceof Error ? error.message : String(error),
-            });
-          }
-        }}
-      />
-    );
+    if (!revealThreadPopout(ref)) setDetail({ ...ref });
   };
+
+  const moveThread = async (thread: EnvironmentThreadShell, until?: string) => {
+    const ref = scopeThreadRef(thread.environmentId, thread.id);
+    if (!until) {
+      const warning = inboxSettlementWarning(thread);
+      if (warning) {
+        const confirmed = await requestConfirmDialog(`${warning.title}\n${warning.message}`, {
+          variant: "destructive",
+        });
+        if (!confirmed) return;
+      }
+      if (!canSettleFromInbox(thread, readThreadShell(ref))) return;
+    }
+    const result = await (until ? snoozeThread(ref, until) : settleThread(ref));
+    if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
+      const error = squashAtomCommandFailure(result);
+      toastManager.add({
+        type: "error",
+        title: until ? "Could not snooze thread" : "Could not settle thread",
+        description: error instanceof Error ? error.message : String(error),
+      });
+    }
+  };
+
   return (
     <Dialog open onOpenChange={setNeedsYouOpen}>
       <DialogPopup
         data-inbox-size={size}
-        className="sm:max-w-4xl sm:data-[inbox-size=compact]:max-w-2xl sm:data-[inbox-size=large]:max-w-6xl sm:data-[inbox-size=max]:max-w-none"
+        className="h-[88dvh] overflow-hidden sm:h-[min(82dvh,46rem)] sm:max-w-5xl sm:data-[inbox-size=compact]:h-[min(78dvh,40rem)] sm:data-[inbox-size=compact]:max-w-3xl sm:data-[inbox-size=large]:h-[min(88dvh,54rem)] sm:data-[inbox-size=large]:max-w-6xl sm:data-[inbox-size=max]:h-[92dvh] sm:data-[inbox-size=max]:max-w-none"
       >
-        <DialogHeader>
-          <div className="flex min-h-8 items-center gap-2 pe-6 sm:min-h-7">
+        <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-border bg-muted/20 px-4 py-2.5 pe-12">
+          <div className="flex min-w-0 flex-wrap items-center gap-3">
             <DialogTitle>
-              <span className={crowded ? "max-[440px]:sr-only" : undefined}>Needs you</span>
+              <span
+                className={cn(
+                  "inline-flex items-center gap-2 text-sm font-semibold",
+                  crowded && "max-[440px]:sr-only",
+                )}
+              >
+                <InboxIcon aria-hidden className="size-4 text-muted-foreground" />
+                Needs you
+              </span>
             </DialogTitle>
-            <div
-              className="flex min-w-0 flex-1 items-center gap-1"
-              aria-live="polite"
-              aria-atomic="true"
+            <ToggleGroup
+              aria-label="View"
+              value={[section]}
+              onValueChange={(values) => {
+                const selected = inboxSections.find((entry) => entry.value === values[0]);
+                if (selected) setSection(selected.value);
+              }}
             >
-              {shortcuts.map((shortcut) => (
-                <div
-                  key={shortcut.kind}
-                  className="grid min-w-0 grid-cols-1 motion-safe:transition-opacity motion-safe:duration-150 motion-safe:starting:opacity-0"
-                >
-                  <Button
-                    size="sm"
-                    variant="secondary"
-                    onClick={() => {
-                      setSection("Inbox");
-                      setRow(shortcut.jump());
-                    }}
-                    aria-label={shortcut.label}
-                  >
-                    {shortcut.kind === "back" && <ArrowLeftIcon />}
-                    {shortcut.kind === "restored" && <HistoryIcon />}
-                    {shortcut.kind === "arrivals" && <InboxIcon className="max-sm:hidden" />}
-                    <span
-                      key={shortcut.label}
-                      className="max-w-[29vw] truncate tabular-nums motion-safe:animate-step-in"
+              {inboxSections.map(({ value, label }) => (
+                <Toggle key={value} value={value}>
+                  <span>{label}</span>
+                  {value === "Inbox" && tabSummary.inboxWaiting + tabSummary.inboxFinished > 0 ? (
+                    <Badge
+                      size="sm"
+                      variant={tabSummary.inboxWaiting > 0 ? "warning" : "secondary"}
                     >
-                      {shortcut.kind === "arrivals" || shortcuts.length === 1 ? (
-                        <span className="text-xs sm:hidden">{shortcut.compact}</span>
-                      ) : null}
-                      <span className="max-sm:hidden">{shortcut.label}</span>
-                    </span>
-                  </Button>
-                </div>
+                      <span className="tabular-nums">
+                        {tabSummary.inboxWaiting > 0
+                          ? tabSummary.inboxWaiting
+                          : tabSummary.inboxFinished}
+                      </span>
+                    </Badge>
+                  ) : null}
+                  {value === "Work" && tabSummary.workTotal > 0 ? (
+                    <Badge size="sm" variant={tabSummary.workFailed > 0 ? "error" : "secondary"}>
+                      <span className="tabular-nums">
+                        {tabSummary.workFailed > 0 ? tabSummary.workFailed : tabSummary.workTotal}
+                      </span>
+                    </Badge>
+                  ) : null}
+                </Toggle>
               ))}
-            </div>
+            </ToggleGroup>
+          </div>
+          <div className="flex min-w-0 items-center gap-1.5" aria-live="polite" aria-atomic="true">
+            {shortcuts.map((shortcut) => (
+              <div
+                key={shortcut.kind}
+                className="grid min-w-0 grid-cols-1 motion-safe:transition-opacity motion-safe:duration-150 motion-safe:starting:opacity-0"
+              >
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  onClick={() => {
+                    setSection("Inbox");
+                    setRow(shortcut.jump());
+                  }}
+                  aria-label={shortcut.label}
+                >
+                  {shortcut.kind === "back" && <ArrowLeftIcon />}
+                  {shortcut.kind === "restored" && <HistoryIcon />}
+                  {shortcut.kind === "arrivals" && <InboxIcon className="max-sm:hidden" />}
+                  <span
+                    key={shortcut.label}
+                    className="max-w-[26vw] truncate tabular-nums motion-safe:animate-step-in"
+                  >
+                    {shortcut.kind === "arrivals" || shortcuts.length === 1 ? (
+                      <span className="text-xs sm:hidden">{shortcut.compact}</span>
+                    ) : null}
+                    <span className="max-sm:hidden">{shortcut.label}</span>
+                  </span>
+                </Button>
+              </div>
+            ))}
             {notice ? (
               <Button size="sm" variant="ghost" onClick={() => void notice.undo()}>
                 <Undo2Icon />
@@ -237,121 +319,114 @@ export function NeedsYouDialog() {
                 <span className="tabular-nums">({notice.count})</span>
               </Button>
             ) : null}
+            {section === "Inbox" && allInboxEntries.length > 1 && !crowded ? (
+              <span className="hidden items-center gap-1 text-xs text-muted-foreground lg:inline-flex">
+                <Kbd dir="ltr" variant="outline">
+                  ↑↓
+                </Kbd>
+              </span>
+            ) : null}
           </div>
-          <ToggleGroup
-            aria-label="View"
-            value={[section]}
-            onValueChange={(values) => {
-              const selected = inboxSections.find((entry) => entry.value === values[0]);
-              if (selected) setSection(selected.value);
-            }}
-          >
-            {inboxSections.map(({ value, label }) => (
-              <Toggle key={value} value={value}>
-                {label}
-              </Toggle>
-            ))}
-          </ToggleGroup>
           <DialogDescription className="sr-only">
             Questions, approvals, work across projects and device updates.
           </DialogDescription>
-        </DialogHeader>
+        </div>
+
         {section === "Updates" ? (
-          <DialogPanel>
-            <InboxUpdates />
-          </DialogPanel>
+          <InboxUpdates />
         ) : section === "Work" ? (
-          <InboxPanel>
-            <InboxWork
-              actions={actions}
-              openThread={openThread}
-              onWake={async (ref) => {
-                const result = await unsnoozeThread(ref);
-                if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
-                  const error = squashAtomCommandFailure(result);
-                  toastManager.add({
-                    type: "error",
-                    title: "Could not wake thread",
-                    description: error instanceof Error ? error.message : String(error),
-                  });
-                }
-              }}
-              onDecision={(thread) => {
-                setRow(reveal(thread));
-                setSection("Inbox");
-              }}
-            />
-          </InboxPanel>
+          <InboxWork
+            allGroups={allWorkGroups}
+            onInspect={inspectThread}
+            onMove={moveThread}
+            openThread={openThread}
+            onWake={async (ref) => {
+              const result = await unsnoozeThread(ref);
+              if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
+                const error = squashAtomCommandFailure(result);
+                toastManager.add({
+                  type: "error",
+                  title: "Could not wake thread",
+                  description: error instanceof Error ? error.message : String(error),
+                });
+              }
+            }}
+            onDecision={(thread) => {
+              setRow(reveal(thread));
+              setSection("Inbox");
+            }}
+          />
+        ) : allInboxEntries.length === 0 ? (
+          <div className="flex flex-1 items-center justify-center p-6 motion-safe:animate-step-in">
+            <Empty>
+              <EmptyHeader>
+                <EmptyMedia variant="icon">
+                  <InboxIcon />
+                </EmptyMedia>
+                <EmptyTitle>Nothing needs you</EmptyTitle>
+                <EmptyDescription>
+                  When a thread asks a question, needs an approval or finishes, it shows here.
+                </EmptyDescription>
+              </EmptyHeader>
+            </Empty>
+          </div>
         ) : (
-          <InboxPanel>
-            {waiting.length + finished.length === 0 ? (
-              <div className="motion-safe:animate-step-in">
-                <Empty>
-                  <EmptyHeader>
-                    <EmptyMedia variant="icon">
-                      <InboxIcon />
-                    </EmptyMedia>
-                    <EmptyTitle>Nothing needs you</EmptyTitle>
-                    <EmptyDescription>
-                      When a thread asks a question, needs an approval or finishes, it shows here.
-                    </EmptyDescription>
-                  </EmptyHeader>
-                </Empty>
-              </div>
-            ) : null}
-            <ThreadGroup title="Questions and approvals" count={waiting.length} waiting>
-              {waiting.map(({ key, thread }) => (
-                <div
-                  key={key}
-                  data-inbox-row={key}
-                  className="flex flex-col gap-3 motion-safe:animate-step-in"
-                  ref={key === row.jumpedTo ? showRow : undefined}
-                  onFocus={(event) => {
-                    // All questions are expanded. Hold arrivals for the one being edited.
-                    if (
-                      key !== row.open &&
-                      isEditableFocused(event.target) &&
-                      !finished.some((entry) => entry.key === row.open)
-                    ) {
-                      setRow(select(key, false));
-                    }
-                  }}
-                >
-                  <ThreadRequests
-                    thread={thread}
-                    actions={actions(thread)}
-                    threadRef={scopeThreadRef(thread.environmentId, thread.id)}
-                    onOpenThread={(threadId, environmentId) =>
-                      openThread({ threadId, environmentId: environmentId ?? thread.environmentId })
-                    }
-                  />
+          <div className="grid min-h-0 flex-1 grid-cols-1 md:grid-cols-[264px_minmax(0,1fr)] lg:grid-cols-[292px_minmax(0,1fr)]">
+            <aside
+              aria-label="Inbox queue"
+              className="flex min-h-0 flex-col border-b border-border bg-muted/25 md:border-e md:border-b-0 max-md:max-h-48"
+            >
+              <ScrollArea className="min-h-0 flex-1" scrollFade>
+                <div className="flex flex-col gap-3 p-2.5">
+                  {waiting.length > 0 ? (
+                    <RailGroup title="Waiting for you" count={waiting.length}>
+                      {waiting.map(({ key, thread }) => (
+                        <InboxRailItem
+                          key={key}
+                          rowKey={key}
+                          thread={thread}
+                          waiting
+                          selected={activeEntry?.key === key}
+                          jumped={key === row.jumpedTo}
+                          onSelect={() => setRow(select(key, false))}
+                        />
+                      ))}
+                    </RailGroup>
+                  ) : null}
+                  {finished.length > 0 ? (
+                    <RailGroup title="Finished" count={finished.length}>
+                      {finished.map(({ key, thread }) => (
+                        <InboxRailItem
+                          key={key}
+                          rowKey={key}
+                          thread={thread}
+                          waiting={false}
+                          selected={activeEntry?.key === key}
+                          jumped={key === row.jumpedTo}
+                          onSelect={() => setRow(select(key, false))}
+                        />
+                      ))}
+                    </RailGroup>
+                  ) : null}
                 </div>
-              ))}
-            </ThreadGroup>
-            <ThreadGroup title="Finished" count={finished.length}>
-              <div className="divide-y divide-border overflow-hidden rounded-xl border border-border bg-card">
-                {finished.map(({ key, thread }) => (
-                  <div
-                    key={key}
-                    data-inbox-row={key}
-                    ref={key === row.open ? showRow : undefined}
-                    className="motion-safe:animate-step-in"
-                  >
-                    <FinishedRow
-                      thread={thread}
-                      focus={focus}
-                      actions={actions(thread)}
-                      open={key === row.open}
-                      advancing={row.jumpedTo !== null}
-                      onOpenChange={(open) => setRow(select(open ? key : null, false))}
-                      onOpenThread={openThread}
-                    />
-                  </div>
-                ))}
-              </div>
-            </ThreadGroup>
-          </InboxPanel>
+              </ScrollArea>
+            </aside>
+
+            {activeEntry ? (
+              <InboxDetailPane
+                entry={activeEntry}
+                focus={focus}
+                onInspect={() => inspectThread(activeEntry.thread)}
+                onMove={(until) => moveThread(activeEntry.thread, until)}
+                onOpenThread={openThread}
+                onFocusEditable={() => {
+                  if (activeEntry.key !== row.open) setRow(select(activeEntry.key, false));
+                }}
+              />
+            ) : null}
+          </div>
         )}
+
         {detail ? (
           <Dialog
             open
@@ -359,7 +434,7 @@ export function NeedsYouDialog() {
               if (!open) setDetail(null);
             }}
           >
-            <DialogPopup className="h-[90dvh] sm:max-w-6xl overflow-hidden">
+            <DialogPopup className="h-[90dvh] overflow-hidden sm:max-w-6xl">
               <div className="flex items-center gap-3 border-b py-2 ps-3 pe-12">
                 <Button variant="ghost" onClick={() => setDetail(null)}>
                   <ArrowLeftIcon /> Needs you
@@ -383,73 +458,126 @@ export function NeedsYouDialog() {
   );
 }
 
-// Measure the natural content, never the animated wrapper. A short dialog stays centered as
-// rows leave, and an interrupted resize continues from the height already on screen.
-function easeInboxHeight(list: HTMLDivElement | null) {
-  const content = list?.parentElement;
-  const frame = content?.parentElement;
-  const view = content?.ownerDocument.defaultView;
-  const viewport = frame?.closest<HTMLElement>('[data-slot="scroll-area-viewport"]');
-  if (!list || !content || !frame || !view || !viewport) return;
-  const reduced = view.matchMedia("(prefers-reduced-motion: reduce)");
-  let height = content.offsetHeight;
-  let animation: Animation | undefined;
-  const cancel = () => animation?.cancel();
-  let anchor: { field: Element; measure: ReturnType<typeof anchorInboxRow> } | undefined;
-  const onFocus = () => {
-    const field = list.ownerDocument.activeElement;
-    const card = field?.closest("[data-inbox-row]");
-    if (!field || !card || !isEditableFocused(field)) return;
-    // Carry existing padding across fields, but never into a replacement for a removed card.
-    const baseline = anchor?.field.isConnected ? content : list;
-    anchor = { field, measure: anchorInboxRow(baseline, card) };
-  };
-  list.addEventListener("focusin", onFocus);
-  const stop = observeResize(list, () => {
-    // A question can shrink before its row disappears from the thread list.
-    if (anchor) {
-      if (anchor.field !== list.ownerDocument.activeElement) anchor = undefined;
-      const spacing = anchor?.measure(list);
-      content.style.paddingTop = spacing ? `${spacing.paddingTop}px` : "";
-      content.style.paddingBottom = spacing ? `${spacing.paddingBottom}px` : "";
-    }
-    const next = content.offsetHeight;
-    if (height === next) return;
-    const from = animation?.playState === "running" ? frame.offsetHeight : height;
-    height = next;
-    cancel();
-    // Let showRow scroll to the full extent immediately, including the dialog padding.
-    if (
-      reduced.matches ||
-      Math.abs(next - from) < 2 ||
-      viewport.scrollHeight > viewport.clientHeight
-    )
-      return;
-    // A manual toggle already animates the panel height. Following every frame with
-    // another transition makes the dialog lag behind the user's click.
-    if (
-      content
-        .getAnimations({ subtree: true })
-        .some((effect) => "transitionProperty" in effect && effect.transitionProperty === "height")
-    )
-      return;
-    animation = frame.animate([{ height: `${from}px` }, { height: `${next}px` }], {
-      duration: 200,
-      easing: "cubic-bezier(0.2, 0, 0, 1)",
-    });
-  });
-  reduced.addEventListener("change", cancel);
-  return () => {
-    stop();
-    cancel();
-    list.removeEventListener("focusin", onFocus);
-    reduced.removeEventListener("change", cancel);
-  };
+function RailGroup({
+  title,
+  count,
+  children,
+}: {
+  title: string;
+  count: number;
+  children: ReactNode;
+}) {
+  const id = useId();
+  return (
+    <section aria-labelledby={id} className="flex flex-col gap-1">
+      <div className="flex items-center justify-between px-2 py-0.5 text-xs font-semibold text-muted-foreground">
+        <h3 id={id}>{title}</h3>
+        <span className="tabular-nums">{count}</span>
+      </div>
+      <div className="flex flex-col gap-0.5">{children}</div>
+    </section>
+  );
 }
 
-function InboxPanel({ children }: { children: ReactNode }) {
+function InboxRailItem({
+  rowKey,
+  thread,
+  waiting,
+  selected,
+  jumped,
+  onSelect,
+}: {
+  rowKey: string;
+  thread: EnvironmentThreadShell;
+  waiting: boolean;
+  selected: boolean;
+  jumped: boolean;
+  onSelect: () => void;
+}) {
+  const m = useMessages();
+  const now = Date.parse(`${useNowMinute()}Z`);
+  const project = useProject(scopeProjectRef(thread.environmentId, thread.projectId));
+  const requestKind = waiting ? resolveThreadRequest(thread) : null;
+  const kindLabel = requestKind === "approval" ? "Approval" : waiting ? "Question" : null;
+  const timestamp = waiting
+    ? new Date(waitingSince(thread)).toISOString()
+    : (thread.latestRun?.completedAt ?? null);
+  return (
+    <button
+      type="button"
+      data-inbox-row={rowKey}
+      ref={jumped ? scrollSelectedRailItem : undefined}
+      aria-current={selected ? "true" : undefined}
+      onClick={onSelect}
+      className={cn(
+        "flex w-full cursor-pointer flex-col gap-0.5 rounded-lg px-2.5 py-2 text-start outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
+        selected ? "bg-card shadow-xs ring-1 ring-inset ring-border" : "hover:bg-accent/60",
+      )}
+    >
+      <span className="flex min-w-0 items-center gap-2">
+        <span
+          aria-hidden
+          className={cn(
+            "size-1.5 shrink-0 rounded-full",
+            waiting ? "bg-warning" : "bg-muted-foreground/45",
+          )}
+        />
+        <span
+          className="min-w-0 flex-1 truncate text-sm font-medium text-foreground"
+          dir={textDirection(thread.title)}
+        >
+          {thread.title}
+        </span>
+      </span>
+      <span className="flex min-w-0 items-center gap-1.5 ps-3.5 text-xs text-muted-foreground">
+        {kindLabel ? <span className="shrink-0">{kindLabel}</span> : null}
+        {kindLabel && project?.title ? <span aria-hidden>·</span> : null}
+        {project?.title ? <bdi className="min-w-0 truncate">{project.title}</bdi> : null}
+        {timestamp ? (
+          <>
+            <span aria-hidden>·</span>
+            <span className="shrink-0 tabular-nums">
+              {formatRelativeTimeLabel(timestamp, m, now)}
+            </span>
+          </>
+        ) : null}
+      </span>
+    </button>
+  );
+}
+
+function InboxDetailPane({
+  entry,
+  focus,
+  onInspect,
+  onMove,
+  onOpenThread,
+  onFocusEditable,
+}: {
+  entry: { key: string; thread: EnvironmentThreadShell; waiting: boolean };
+  focus: ReturnType<typeof useInboxFocus>;
+  onInspect: () => void;
+  onMove: (until?: string) => Promise<void>;
+  onOpenThread: (threadRef: ScopedThreadRef) => void;
+  onFocusEditable: () => void;
+}) {
+  const { thread, waiting } = entry;
+  const threadRef = scopeThreadRef(thread.environmentId, thread.id);
+  const project = useProject(scopeProjectRef(thread.environmentId, thread.projectId));
+  const configs = useServerConfigs();
+  const host = configs.size > 1 ? configs.get(thread.environmentId)?.environment.label : undefined;
+  const model = useAtomValue(providersIgnoringCheckedAtAtom(thread.environmentId), (providers) =>
+    inboxModelName(thread, providers),
+  );
+  const m = useMessages();
+  const now = Date.parse(`${useNowMinute()}Z`);
+  const requestKind = waiting ? resolveThreadRequest(thread) : null;
+  const badgeLabel = requestKind === "approval" ? "Approval" : waiting ? "Question" : "Finished";
+  const timestamp = waiting
+    ? new Date(waitingSince(thread)).toISOString()
+    : (thread.latestRun?.completedAt ?? null);
   const lastClick = useRef<{ timeStamp: number; clientX: number; clientY: number } | null>(null);
-  // A replacement button gets a fresh click count, even for the second half of a double click.
+
   const guardAction = (event: MouseEvent) => {
     const { target, detail, timeStamp, clientX, clientY } = event;
     if (detail === 0 || !isElementOfAnyWindow(target)) return;
@@ -465,34 +593,163 @@ function InboxPanel({ children }: { children: ReactNode }) {
       event.stopPropagation();
     }
   };
+
   return (
-    <DialogPanel>
-      <div className="overflow-clip">
-        <div>
-          <div ref={easeInboxHeight} className="space-y-4" onClickCapture={guardAction}>
-            {children}
+    <section
+      aria-label={thread.title}
+      className="flex min-h-0 min-w-0 flex-1 flex-col"
+      onClickCapture={guardAction}
+      onFocus={(event) => {
+        if (waiting && isEditableFocused(event.target)) onFocusEditable();
+      }}
+    >
+      <div className="flex flex-wrap items-start justify-between gap-3 border-b border-border px-5 py-3.5">
+        <div className="flex min-w-0 flex-1 flex-col gap-1">
+          <h3
+            className="min-w-0 text-sm font-semibold wrap-anywhere text-foreground"
+            dir={textDirection(thread.title)}
+          >
+            <InlineButton onClick={() => onOpenThread(threadRef)}>
+              <span className="text-start whitespace-normal">{thread.title}</span>
+            </InlineButton>
+          </h3>
+          <div className="flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground">
+            <Badge variant={waiting ? "warning" : "secondary"}>{badgeLabel}</Badge>
+            {project?.title ? <bdi className="truncate">{project.title}</bdi> : null}
+            {project?.title && model ? <span aria-hidden>·</span> : null}
+            {model ? <bdi className="truncate">{model}</bdi> : null}
+            {host ? (
+              <>
+                <span aria-hidden>·</span>
+                <bdi className="truncate">{host}</bdi>
+              </>
+            ) : null}
+            {timestamp ? (
+              <>
+                <span aria-hidden>·</span>
+                <span className="shrink-0 tabular-nums">
+                  {formatRelativeTimeLabel(timestamp, m, now)}
+                </span>
+              </>
+            ) : null}
           </div>
         </div>
+        <div className="flex shrink-0 items-center gap-1">
+          <ThreadControls thread={thread} onInspect={onInspect} onMove={onMove} />
+          <Button size="sm" variant="outline" onClick={() => onOpenThread(threadRef)}>
+            <ExternalLinkIcon />
+            <span className="max-sm:sr-only">Thread</span>
+          </Button>
+        </div>
       </div>
-    </DialogPanel>
+
+      <ScrollArea className="min-h-0 flex-1" scrollFade>
+        <div className="flex flex-col gap-4 p-5">
+          {waiting ? (
+            <ThreadDetailRequests
+              key={entry.key}
+              thread={thread}
+              threadRef={threadRef}
+              cwd={thread.worktreePath ?? project?.workspaceRoot}
+              onOpenThread={(threadId, environmentId) =>
+                onOpenThread({ threadId, environmentId: environmentId ?? thread.environmentId })
+              }
+            />
+          ) : (
+            <FinishedAnswer
+              key={entry.key}
+              embedded
+              thread={thread}
+              focus={focus}
+              threadRef={threadRef}
+              cwd={thread.worktreePath ?? project?.workspaceRoot}
+              onOpenThread={() => onOpenThread(threadRef)}
+            />
+          )}
+        </div>
+      </ScrollArea>
+    </section>
   );
 }
 
-const ALL_FILTER = "__all__";
+function ThreadDetailRequests({
+  thread,
+  threadRef,
+  cwd,
+  onOpenThread,
+}: {
+  thread: EnvironmentThreadShell;
+  threadRef: ScopedThreadRef;
+  cwd: string | undefined;
+  onOpenThread: OpenThread;
+}) {
+  const requests = useAtomValue(environmentThreadDetails.pendingRequestsAtom(threadRef));
+  const childApprovals = useAtomValue(childThreadApprovalsAtom(threadRef));
+  const approvals = [
+    ...(requests?.approvals ?? []).map((approval) => ({
+      thread: threadRef,
+      title: thread.title,
+      approval,
+    })),
+    ...childApprovals,
+  ];
+  const questions = (requests?.userInputs ?? []).filter(
+    (request) => request.responseCapability !== "not_resumable",
+  );
+
+  if (approvals.length + questions.length === 0) {
+    return (
+      <p className="text-sm text-muted-foreground">
+        {requests === null ? "Loading…" : "Open the thread to answer this one."}
+      </p>
+    );
+  }
+
+  return (
+    <div className="flex flex-col gap-4 motion-safe:animate-step-in">
+      {approvals.map((entry) => (
+        <ChildApproval
+          key={`${entry.thread.threadId}:${entry.approval.requestId}`}
+          entry={entry}
+          onOpenThread={onOpenThread}
+        />
+      ))}
+      {questions.map((request) => (
+        <QuestionCard
+          key={request.requestId}
+          embedded
+          threadRef={threadRef}
+          request={request}
+          cwd={cwd}
+        />
+      ))}
+    </div>
+  );
+}
+
+function workKindDotClass(kind: InboxWorkGroupKind) {
+  if (kind === "attention") return "bg-warning";
+  if (kind === "failed") return "bg-destructive";
+  if (kind === "running") return "bg-success";
+  if (kind === "pull_request") return "bg-info";
+  return "bg-muted-foreground/45";
+}
 
 function InboxWork({
-  actions,
+  allGroups,
+  onInspect,
+  onMove,
   openThread,
   onWake,
   onDecision,
 }: {
-  actions: (thread: EnvironmentThreadShell) => ReactNode;
+  allGroups: ReturnType<typeof combineWorkGroups>;
+  onInspect: (thread: EnvironmentThreadShell) => void;
+  onMove: (thread: EnvironmentThreadShell, until?: string) => Promise<void>;
   openThread: (ref: ScopedThreadRef) => void;
   onWake: (ref: ScopedThreadRef) => Promise<void>;
   onDecision: (thread: EnvironmentThreadShell) => void;
 }) {
-  const activeGroups = useAtomValue(inboxWorkAtom);
-  const snoozed = useAtomValue(snoozedThreadsAtom);
   const configs = useServerConfigs();
   const projects = useProjects();
   const openPr = useOpenPrLink();
@@ -505,7 +762,6 @@ function InboxWork({
   const [filter, setFilter] = useState<InboxWorkFilter>(EMPTY_WORK_FILTER);
   const [busyKey, setBusyKey] = useState<string | null>(null);
 
-  const allGroups = combineWorkGroups(activeGroups, snoozed);
   const options = workFilterOptions(allGroups, projects, configs);
   const effectiveFilter = normalizeWorkFilter(filter, options);
   if (!workFiltersEqual(filter, effectiveFilter)) {
@@ -513,22 +769,26 @@ function InboxWork({
   }
   const filteredGroups = filterWorkGroups(allGroups, effectiveFilter);
   const hasFilter = isWorkFilterActive(effectiveFilter);
+  const visibleProjects = visibleWorkProjects(options, effectiveFilter);
 
-  if (!allGroups.length)
+  if (!allGroups.length) {
     return (
-      <Empty>
-        <EmptyHeader>
-          <EmptyMedia variant="icon">
-            <InboxIcon />
-          </EmptyMedia>
-          <EmptyTitle>No active work</EmptyTitle>
-          <EmptyDescription>
-            Questions, failed runs, running agents, open pull requests and snoozed threads appear
-            here.
-          </EmptyDescription>
-        </EmptyHeader>
-      </Empty>
+      <div className="flex flex-1 items-center justify-center p-6">
+        <Empty>
+          <EmptyHeader>
+            <EmptyMedia variant="icon">
+              <InboxIcon />
+            </EmptyMedia>
+            <EmptyTitle>No active work</EmptyTitle>
+            <EmptyDescription>
+              Questions, failed runs, running agents, open pull requests and snoozed threads appear
+              here.
+            </EmptyDescription>
+          </EmptyHeader>
+        </Empty>
+      </div>
     );
+  }
 
   const runStop = async (item: InboxWorkItem) => {
     const ref = scopeThreadRef(item.thread.environmentId, item.thread.id);
@@ -592,271 +852,410 @@ function InboxWork({
     setBusyKey(null);
   };
 
-  const visibleProjects = visibleWorkProjects(options, effectiveFilter);
-  const selectedHostLabel =
-    effectiveFilter.environmentId === null
-      ? "All machines"
-      : (options.hosts.find((host) => host.environmentId === effectiveFilter.environmentId)
-          ?.label ?? "All machines");
-  const selectedProject =
-    effectiveFilter.projectKey === null
-      ? null
-      : (visibleProjects.find((project) => project.key === effectiveFilter.projectKey) ?? null);
-  const selectedProjectLabel =
-    selectedProject === null
-      ? "All projects"
-      : effectiveFilter.environmentId === null
-        ? selectedProject.label
-        : selectedProject.title;
-
   return (
-    <div className="space-y-4">
-      <div className="flex flex-wrap items-center gap-2">
-        {options.kinds.length > 1 && (
-          <ToggleGroup
-            aria-label="Filter work by status"
-            value={[effectiveFilter.kind]}
-            onValueChange={(values) => {
-              const selected = values[0] as InboxWorkGroupKind | "all" | undefined;
-              if (selected) setFilter((current) => ({ ...current, kind: selected }));
-            }}
-          >
-            <Toggle value="all">All ({options.totalCount})</Toggle>
-            {options.kinds.map((entry) => (
-              <Toggle key={entry.kind} value={entry.kind}>
-                {entry.label} ({entry.count})
-              </Toggle>
-            ))}
-          </ToggleGroup>
-        )}
-        {options.hosts.length > 1 && (
-          <Select
-            value={effectiveFilter.environmentId ?? ALL_FILTER}
-            onValueChange={(next) => {
-              if (next === null) return;
-              const environmentId =
-                next === ALL_FILTER
-                  ? null
-                  : (options.hosts.find((entry) => entry.environmentId === next)?.environmentId ??
-                    null);
-              setFilter((current) => ({ ...current, environmentId, projectKey: null }));
-            }}
-          >
-            <SelectTrigger size="sm" className="w-40" aria-label="Filter by machine">
-              <SelectValue dir="auto">{selectedHostLabel}</SelectValue>
-            </SelectTrigger>
-            <SelectPopup align="start" alignItemWithTrigger={false}>
-              <SelectItem hideIndicator value={ALL_FILTER}>
-                All machines
-              </SelectItem>
-              {options.hosts.map((host) => (
-                <SelectItem hideIndicator key={host.environmentId} value={host.environmentId}>
-                  {host.label} ({host.count})
-                </SelectItem>
+    <div className="grid min-h-0 flex-1 grid-cols-1 md:grid-cols-[224px_minmax(0,1fr)] lg:grid-cols-[240px_minmax(0,1fr)]">
+      <aside
+        aria-label="Work filters"
+        className="flex min-h-0 flex-col border-b border-border bg-muted/25 md:border-e md:border-b-0 max-md:max-h-48"
+      >
+        <ScrollArea className="min-h-0 flex-1" scrollFade>
+          <div className="flex flex-col gap-3 p-2.5">
+            <div className="flex flex-col gap-0.5">
+              <div className="px-2 py-0.5 text-xs font-semibold text-muted-foreground">Status</div>
+              <FacetRow
+                selected={effectiveFilter.kind === "all"}
+                dotClass="bg-muted-foreground/45"
+                label="All work"
+                count={options.totalCount}
+                onClick={() => setFilter((current) => ({ ...current, kind: "all" }))}
+              />
+              {options.kinds.map((entry) => (
+                <FacetRow
+                  key={entry.kind}
+                  selected={effectiveFilter.kind === entry.kind}
+                  dotClass={workKindDotClass(entry.kind)}
+                  label={entry.label}
+                  count={entry.count}
+                  onClick={() => setFilter((current) => ({ ...current, kind: entry.kind }))}
+                />
               ))}
-            </SelectPopup>
-          </Select>
-        )}
-        {visibleProjects.length > 1 && (
-          <Select
-            value={effectiveFilter.projectKey ?? ALL_FILTER}
-            onValueChange={(next) => {
-              if (next === null) return;
-              setFilter((current) => ({
-                ...current,
-                projectKey: next === ALL_FILTER ? null : next,
-              }));
-            }}
-          >
-            <SelectTrigger size="sm" className="w-48" aria-label="Filter by project">
-              <SelectValue dir="auto">{selectedProjectLabel}</SelectValue>
-            </SelectTrigger>
-            <SelectPopup align="start" alignItemWithTrigger={false}>
-              <SelectItem hideIndicator value={ALL_FILTER}>
-                All projects
-              </SelectItem>
-              {visibleProjects.map((project) => (
-                <SelectItem hideIndicator key={project.key} value={project.key}>
-                  {effectiveFilter.environmentId === null ? project.label : project.title} (
-                  {project.count})
-                </SelectItem>
-              ))}
-            </SelectPopup>
-          </Select>
-        )}
-        {hasFilter && (
-          <Button size="sm" variant="ghost" onClick={() => setFilter(EMPTY_WORK_FILTER)}>
-            Clear filters
-          </Button>
-        )}
-      </div>
-      {!filteredGroups.length ? (
-        <Empty>
-          <EmptyHeader>
-            <EmptyTitle>No matching work</EmptyTitle>
-            <EmptyDescription>Try clearing the project, machine or status filter.</EmptyDescription>
-          </EmptyHeader>
-        </Empty>
-      ) : (
-        filteredGroups.map(({ kind, title, items }) => (
-          <ThreadGroup
-            key={kind}
-            title={title}
-            count={items.length}
-            waiting={items.some((item) => item.inInbox)}
-          >
-            <div className="divide-y overflow-hidden rounded-xl border bg-card">
-              {items.map((item) => {
-                const { thread } = item;
-                const ref = scopeThreadRef(thread.environmentId, thread.id);
-                const key = scopedThreadKey(ref);
-                const host =
-                  configs.size > 1
-                    ? configs.get(thread.environmentId)?.environment.label
-                    : undefined;
-                return (
-                  <div key={key} className="space-y-1 px-3 py-2.5">
-                    <div className="flex items-center gap-2">
-                      <WorkHeading
+            </div>
+
+            {options.hosts.length > 1 ? (
+              <div className="flex flex-col gap-0.5 border-t border-border pt-2.5">
+                <div className="px-2 py-0.5 text-xs font-semibold text-muted-foreground">
+                  Machines
+                </div>
+                <FacetRow
+                  selected={effectiveFilter.environmentId === null}
+                  icon={<MonitorIcon className="size-3.5 shrink-0 text-muted-foreground" />}
+                  label="All machines"
+                  count={options.totalCount}
+                  onClick={() =>
+                    setFilter((current) => ({ ...current, environmentId: null, projectKey: null }))
+                  }
+                />
+                {options.hosts.map((host) => (
+                  <FacetRow
+                    key={host.environmentId}
+                    selected={effectiveFilter.environmentId === host.environmentId}
+                    icon={<MonitorIcon className="size-3.5 shrink-0 text-muted-foreground" />}
+                    label={host.label}
+                    count={host.count}
+                    onClick={() =>
+                      setFilter((current) => ({
+                        ...current,
+                        environmentId: host.environmentId,
+                        projectKey: null,
+                      }))
+                    }
+                  />
+                ))}
+              </div>
+            ) : null}
+
+            {visibleProjects.length > 1 ? (
+              <div className="flex flex-col gap-0.5 border-t border-border pt-2.5">
+                <div className="px-2 py-0.5 text-xs font-semibold text-muted-foreground">
+                  Projects
+                </div>
+                <FacetRow
+                  selected={effectiveFilter.projectKey === null}
+                  icon={<FolderIcon className="size-3.5 shrink-0 text-muted-foreground" />}
+                  label="All projects"
+                  count={visibleProjects.reduce((sum, p) => sum + p.count, 0)}
+                  onClick={() => setFilter((current) => ({ ...current, projectKey: null }))}
+                />
+                {visibleProjects.map((project) => (
+                  <FacetRow
+                    key={project.key}
+                    selected={effectiveFilter.projectKey === project.key}
+                    icon={<FolderIcon className="size-3.5 shrink-0 text-muted-foreground" />}
+                    label={effectiveFilter.environmentId === null ? project.label : project.title}
+                    count={project.count}
+                    onClick={() =>
+                      setFilter((current) => ({ ...current, projectKey: project.key }))
+                    }
+                  />
+                ))}
+              </div>
+            ) : null}
+
+            {hasFilter ? (
+              <div className="border-t border-border pt-2">
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  className="w-full"
+                  onClick={() => setFilter(EMPTY_WORK_FILTER)}
+                >
+                  Clear filters
+                </Button>
+              </div>
+            ) : null}
+          </div>
+        </ScrollArea>
+      </aside>
+
+      <ScrollArea className="min-h-0 flex-1" scrollFade>
+        <div className="space-y-4 p-4 sm:p-5">
+          {!filteredGroups.length ? (
+            <Empty>
+              <EmptyHeader>
+                <EmptyTitle>No matching work</EmptyTitle>
+                <EmptyDescription>
+                  Try clearing the project, machine or status filter.
+                </EmptyDescription>
+              </EmptyHeader>
+            </Empty>
+          ) : (
+            filteredGroups.map(({ kind, title, items }) => (
+              <section key={kind} className="space-y-2">
+                <div className="flex items-center justify-between px-0.5 text-xs font-semibold text-muted-foreground">
+                  <span className="inline-flex items-center gap-2">
+                    <span
+                      aria-hidden
+                      className={cn("size-1.5 rounded-full", workKindDotClass(kind))}
+                    />
+                    {title}
+                  </span>
+                  <span className="tabular-nums">{items.length}</span>
+                </div>
+                <div className="divide-y divide-border overflow-hidden rounded-xl border border-border bg-card">
+                  {items.map((item) => {
+                    const { thread } = item;
+                    const ref = scopeThreadRef(thread.environmentId, thread.id);
+                    const key = scopedThreadKey(ref);
+                    const host =
+                      configs.size > 1
+                        ? configs.get(thread.environmentId)?.environment.label
+                        : undefined;
+                    return (
+                      <WorkListRow
+                        key={key}
                         item={item}
                         host={host}
-                        onOpen={() => (item.inInbox ? onDecision(thread) : openThread(ref))}
-                      />
-                      <WorkDirectActions
-                        item={item}
                         busy={busyKey !== null}
+                        onOpen={() => (item.inInbox ? onDecision(thread) : openThread(ref))}
                         onStop={() => void runStop(item)}
                         onRetry={() => void runRetry(item)}
                         onWake={() => void runWake(item)}
+                        onInspect={() => onInspect(thread)}
+                        onMove={(until) => onMove(thread, until)}
+                        onOpenPr={(event, url) => {
+                          if (openPr(event, url, ref)) openThread(rightPanelHostRef(ref));
+                        }}
                       />
-                      {actions(thread)}
-                    </div>
-                    {item.links.map((link) => (
-                      <div key={link.url} className="text-xs">
-                        <InlineButton
-                          onClick={(event) => {
-                            if (openPr(event, link.url, ref)) openThread(rightPanelHostRef(ref));
-                          }}
-                        >
-                          <span className="text-start whitespace-normal wrap-anywhere">
-                            {link.label}
-                          </span>
-                        </InlineButton>
-                      </div>
-                    ))}
-                  </div>
-                );
-              })}
-            </div>
-          </ThreadGroup>
-        ))
-      )}
+                    );
+                  })}
+                </div>
+              </section>
+            ))
+          )}
+        </div>
+      </ScrollArea>
     </div>
   );
 }
 
-function WorkDirectActions({
+function FacetRow({
+  selected,
+  dotClass,
+  icon,
+  label,
+  count,
+  onClick,
+}: {
+  selected: boolean;
+  dotClass?: string;
+  icon?: ReactNode;
+  label: string;
+  count: number;
+  onClick: () => void;
+}) {
+  return (
+    <button
+      type="button"
+      aria-pressed={selected}
+      onClick={onClick}
+      className={cn(
+        "flex w-full cursor-pointer items-center justify-between gap-2 rounded-md px-2 py-1.5 text-start text-xs outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
+        selected
+          ? "bg-card font-medium text-foreground shadow-xs ring-1 ring-inset ring-border"
+          : "text-muted-foreground hover:bg-accent/60 hover:text-foreground",
+      )}
+    >
+      <span className="flex min-w-0 items-center gap-2">
+        {dotClass ? (
+          <span aria-hidden className={cn("size-1.5 shrink-0 rounded-full", dotClass)} />
+        ) : null}
+        {icon}
+        <span className="truncate" dir="auto">
+          {label}
+        </span>
+      </span>
+      <span className="shrink-0 tabular-nums text-muted-foreground">{count}</span>
+    </button>
+  );
+}
+
+function WorkListRow({
   item,
+  host,
   busy,
+  onOpen,
   onStop,
   onRetry,
   onWake,
-}: {
-  item: InboxWorkItem;
-  busy: boolean;
-  onStop: () => void;
-  onRetry: () => void;
-  onWake: () => void;
-}) {
-  const denied = useEnvironmentScopeDenied(
-    item.thread.environmentId,
-    AuthOrchestrationOperateScope,
-  );
-  if (denied) return null;
-  return (
-    <div className="flex items-center gap-0.5">
-      {item.canStop ? (
-        <SharedTooltipTrigger
-          label="Stop agent"
-          render={
-            <Button
-              type="button"
-              aria-label={`Stop ${item.thread.title}`}
-              variant="ghost-muted"
-              size="icon-sm"
-              disabled={busy}
-              onClick={onStop}
-            />
-          }
-        >
-          <SquareIcon />
-        </SharedTooltipTrigger>
-      ) : null}
-      {item.retryRunId !== null ? (
-        <SharedTooltipTrigger
-          label="Retry failed run"
-          render={
-            <Button
-              type="button"
-              aria-label={`Retry ${item.thread.title}`}
-              variant="ghost-muted"
-              size="icon-sm"
-              disabled={busy}
-              onClick={onRetry}
-            />
-          }
-        >
-          <RotateCwIcon />
-        </SharedTooltipTrigger>
-      ) : null}
-      {item.kind === "snoozed" ? (
-        <SharedTooltipTrigger
-          label="Wake now"
-          render={
-            <Button
-              type="button"
-              aria-label={`Wake ${item.thread.title}`}
-              variant="ghost-muted"
-              size="icon-sm"
-              disabled={busy}
-              onClick={onWake}
-            />
-          }
-        >
-          <BellRingIcon />
-        </SharedTooltipTrigger>
-      ) : null}
-    </div>
-  );
-}
-
-function WorkHeading({
-  item: { thread, status, inInbox, kind, snoozedUntil },
-  host,
-  onOpen,
+  onInspect,
+  onMove,
+  onOpenPr,
 }: {
   item: InboxWorkItem;
   host: string | undefined;
+  busy: boolean;
   onOpen: () => void;
+  onStop: () => void;
+  onRetry: () => void;
+  onWake: () => void;
+  onInspect: () => void;
+  onMove: (until?: string) => Promise<void>;
+  onOpenPr: (event: MouseEvent<HTMLButtonElement>, url: string) => void;
 }) {
+  const { thread, status, inInbox, kind, snoozedUntil, links } = item;
   const project = useProject(scopeProjectRef(thread.environmentId, thread.projectId));
+  const model = useAtomValue(providersIgnoringCheckedAtAtom(thread.environmentId), (providers) =>
+    inboxModelName(thread, providers),
+  );
+  const denied = useEnvironmentScopeDenied(thread.environmentId, AuthOrchestrationOperateScope);
   const badgeText =
     kind === "snoozed" && snoozedUntil
       ? `Until ${new Date(snoozedUntil).toLocaleString(undefined, { dateStyle: "short", timeStyle: "short" })}`
       : status;
+  const accentClass =
+    kind === "failed"
+      ? "border-s-2 border-s-destructive"
+      : kind === "attention"
+        ? "border-s-2 border-s-warning"
+        : undefined;
+
   return (
-    <div className="flex min-w-0 flex-1 flex-col items-start gap-1 sm:flex-row sm:items-center sm:gap-3">
-      <ThreadHeading
-        thread={thread}
-        project={[project?.title, host].filter(Boolean).join(" · ")}
-        since={null}
-        onOpen={onOpen}
-      />
-      <Badge
-        variant={inInbox ? "warning" : thread.runtime?.status === "failed" ? "error" : "secondary"}
-      >
-        {badgeText}
-      </Badge>
+    <div className={cn("flex flex-col gap-1.5 px-3.5 py-2.5", accentClass)}>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+          <div
+            className="min-w-0 text-sm font-medium wrap-anywhere text-foreground"
+            dir={textDirection(thread.title)}
+          >
+            <InlineButton onClick={onOpen}>
+              <span className="text-start whitespace-normal">{thread.title}</span>
+            </InlineButton>
+          </div>
+          <div className="flex min-w-0 flex-wrap items-center gap-1.5 text-xs text-muted-foreground">
+            {project?.title ? <bdi className="truncate">{project.title}</bdi> : null}
+            {project?.title && host ? <span aria-hidden>·</span> : null}
+            {host ? <bdi className="truncate">{host}</bdi> : null}
+            {(project?.title || host) && model ? <span aria-hidden>·</span> : null}
+            {model ? <bdi className="truncate">{model}</bdi> : null}
+          </div>
+        </div>
+        <div className="flex shrink-0 items-center gap-1.5">
+          <Badge
+            variant={
+              inInbox
+                ? "warning"
+                : kind === "failed"
+                  ? "error"
+                  : kind === "pull_request"
+                    ? "info"
+                    : "secondary"
+            }
+          >
+            {badgeText}
+          </Badge>
+          {!denied && inInbox ? (
+            <Button size="sm" variant="secondary" onClick={onOpen}>
+              Answer
+            </Button>
+          ) : null}
+          {!denied && item.retryRunId !== null ? (
+            <Button size="sm" variant="secondary" disabled={busy} onClick={onRetry}>
+              <RotateCwIcon />
+              Retry
+            </Button>
+          ) : null}
+          {!denied && item.canStop ? (
+            <Button size="sm" variant="secondary" disabled={busy} onClick={onStop}>
+              <SquareIcon />
+              Stop
+            </Button>
+          ) : null}
+          {!denied && kind === "snoozed" ? (
+            <Button size="sm" variant="secondary" disabled={busy} onClick={onWake}>
+              <BellRingIcon />
+              Wake
+            </Button>
+          ) : null}
+          <WorkRowOverflowMenu
+            thread={thread}
+            onInspect={onInspect}
+            onMove={onMove}
+            onOpen={onOpen}
+          />
+        </div>
+      </div>
+      {links.length > 0 ? (
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs">
+          {links.map((link) => (
+            <InlineButton key={link.url} onClick={(event) => onOpenPr(event, link.url)}>
+              <span className="inline-flex items-center gap-1 text-start whitespace-normal wrap-anywhere">
+                <PullRequestGlyph.pullRequest aria-hidden className="size-3 shrink-0" />
+                {link.label}
+              </span>
+            </InlineButton>
+          ))}
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
+function WorkRowOverflowMenu({
+  thread,
+  onInspect,
+  onMove,
+  onOpen,
+}: {
+  thread: EnvironmentThreadShell;
+  onInspect: () => void;
+  onMove: (until?: string) => Promise<void>;
+  onOpen: () => void;
+}) {
+  const { environmentId } = thread;
+  const [snoozeOpen, setSnoozeOpen] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const configLoaded = useServerConfigEnvironmentIds().has(environmentId);
+  const denied = useEnvironmentScopeDenied(environmentId, AuthOrchestrationOperateScope);
+  const timestampFormat = useClientSettings((s) => s.timestampFormat);
+  const now = useNowAfter(threadTitleDeadline(thread));
+  const menu =
+    configLoaded && !denied ? threadTitleActions(thread, new Date(now).toISOString()) : null;
+  const canSettle = menu?.primary === "settleThread" && canSettleFromInbox(thread);
+
+  const move = async (until?: string) => {
+    if (busy) return;
+    setBusy(true);
+    await onMove(until);
+    setBusy(false);
+  };
+
+  return (
+    <div className="flex items-center gap-0.5">
+      {menu?.snooze ? (
+        <div className="flex h-7" inert={busy}>
+          <SnoozeMenuButton
+            open={snoozeOpen}
+            onOpenChange={setSnoozeOpen}
+            onSnooze={({ snoozedUntil }) => void move(snoozedUntil)}
+            timestampFormat={timestampFormat}
+            environmentId={environmentId}
+            onDismissWoke={null}
+          />
+        </div>
+      ) : null}
+      <Menu>
+        <MenuTrigger
+          render={
+            <Button
+              type="button"
+              aria-label={`More actions for ${thread.title}`}
+              variant="ghost-muted"
+              size="icon-sm"
+            />
+          }
+        >
+          <EllipsisIcon />
+        </MenuTrigger>
+        <MenuPopup align="end">
+          <MenuItem onClick={onInspect}>
+            <AppWindowIcon />
+            Open in popup
+          </MenuItem>
+          <MenuItem onClick={onOpen}>
+            <ExternalLinkIcon />
+            Open thread
+          </MenuItem>
+          {canSettle ? (
+            <>
+              <MenuSeparator />
+              <MenuItem disabled={busy} onClick={() => void move()}>
+                <CircleCheckIcon />
+                Settle thread
+              </MenuItem>
+            </>
+          ) : null}
+        </MenuPopup>
+      </Menu>
     </div>
   );
 }
@@ -935,213 +1334,5 @@ function ThreadControls({
         </SharedTooltipTrigger>
       ) : null}
     </div>
-  );
-}
-
-function ThreadGroup({
-  title,
-  count,
-  waiting,
-  children,
-}: {
-  title: string;
-  count: number;
-  waiting?: boolean;
-  children: ReactNode;
-}) {
-  const id = useId();
-  if (count === 0) return null;
-  return (
-    <section aria-labelledby={id} className="flex flex-col gap-3">
-      <div className="flex items-center gap-2">
-        <h3 id={id} className="text-sm font-semibold">
-          {title}
-        </h3>
-        <Badge variant={waiting ? "warning" : "secondary"}>
-          {count === 1 ? "1 thread" : `${count} threads`}
-        </Badge>
-      </div>
-      {children}
-    </section>
-  );
-}
-
-const SCROLL_KEYS = new Set(["ArrowUp", "ArrowDown", "PageUp", "PageDown", "Home", "End", " "]);
-
-/** Keeps the row in view while its answer expands and loads, until the user scrolls or clicks. */
-const showRow = (row: HTMLElement | null) => {
-  if (row === null) return;
-  const doc = row.ownerDocument;
-  const unobserve = observeResize(row, () => row.scrollIntoView({ block: "nearest" }));
-  const onKeyDown = (event: KeyboardEvent) => {
-    if (SCROLL_KEYS.has(event.key) && !isEditableFocused(event.target)) stop();
-  };
-  const stop = () => {
-    unobserve();
-    doc.removeEventListener("wheel", stop);
-    doc.removeEventListener("pointerdown", stop);
-    doc.removeEventListener("keydown", onKeyDown, true);
-  };
-  doc.addEventListener("wheel", stop, { passive: true });
-  doc.addEventListener("pointerdown", stop);
-  // Home and End can scroll the dialog even when the focused control stops propagation.
-  doc.addEventListener("keydown", onKeyDown, true);
-  return stop;
-};
-
-function FinishedRow({
-  thread,
-  focus,
-  actions,
-  open,
-  advancing,
-  onOpenChange,
-  onOpenThread,
-}: {
-  thread: EnvironmentThreadShell;
-  focus: ReturnType<typeof useInboxFocus>;
-  actions: ReactNode;
-  open: boolean;
-  advancing: boolean;
-  onOpenChange: (open: boolean) => void;
-  onOpenThread: (threadRef: ScopedThreadRef) => void;
-}) {
-  const threadRef = scopeThreadRef(thread.environmentId, thread.id);
-  const project = useProject(scopeProjectRef(thread.environmentId, thread.projectId));
-  return (
-    <FinishedThread
-      thread={thread}
-      focus={focus}
-      actions={actions}
-      threadRef={threadRef}
-      cwd={thread.worktreePath ?? project?.workspaceRoot}
-      heading={
-        <ThreadHeading
-          thread={thread}
-          project={project?.title}
-          since={thread.latestRun?.completedAt ?? null}
-        />
-      }
-      open={open}
-      advancing={advancing}
-      onOpenChange={onOpenChange}
-      onOpenThread={() => onOpenThread(threadRef)}
-    />
-  );
-}
-
-function ThreadRequests({
-  thread,
-  actions,
-  threadRef,
-  onOpenThread,
-}: {
-  thread: EnvironmentThreadShell;
-  actions: ReactNode;
-  threadRef: ScopedThreadRef;
-  onOpenThread: OpenThread;
-}) {
-  const requests = useAtomValue(environmentThreadDetails.pendingRequestsAtom(threadRef));
-  const childApprovals = useAtomValue(childThreadApprovalsAtom(threadRef));
-  const project = useProject(scopeProjectRef(thread.environmentId, thread.projectId));
-  const approvals = [
-    ...(requests?.approvals ?? []).map((approval) => ({
-      thread: threadRef,
-      title: thread.title,
-      approval,
-    })),
-    ...childApprovals,
-  ];
-  const questions = (requests?.userInputs ?? []).filter(
-    (request) => request.responseCapability !== "not_resumable",
-  );
-  const heading = (since: string | null) => (
-    <div className="flex items-center gap-2">
-      <h4 className="min-w-0 flex-1">
-        <ThreadHeading
-          thread={thread}
-          project={project?.title}
-          since={since}
-          onOpen={() => onOpenThread(thread.id)}
-        />
-      </h4>
-      {actions}
-    </div>
-  );
-
-  return (
-    <>
-      {approvals.length > 0 && questions.length === 0 ? heading(null) : null}
-      {approvals.map((entry) => (
-        <ChildApproval
-          key={`${entry.thread.threadId}:${entry.approval.requestId}`}
-          entry={entry}
-          onOpenThread={onOpenThread}
-        />
-      ))}
-      {questions.map((request) => (
-        <QuestionCard
-          key={request.requestId}
-          threadRef={threadRef}
-          request={request}
-          cwd={thread.worktreePath ?? project?.workspaceRoot}
-        >
-          {heading(request.createdAt)}
-        </QuestionCard>
-      ))}
-      {approvals.length + questions.length === 0 ? (
-        <div className="flex flex-col gap-1 rounded-xl border border-border bg-card p-4">
-          {heading(null)}
-          <p className="text-sm text-muted-foreground">
-            {requests === null ? "Loading…" : "Open the thread to answer this one."}
-          </p>
-        </div>
-      ) : null}
-    </>
-  );
-}
-
-function ThreadHeading({
-  thread,
-  project,
-  since,
-  onOpen,
-}: {
-  thread: EnvironmentThreadShell;
-  project: string | undefined;
-  since: string | null;
-  onOpen?: () => void;
-}) {
-  const m = useMessages();
-  const now = Date.parse(`${useNowMinute()}Z`);
-  const { title } = thread;
-  const model = useAtomValue(providersIgnoringCheckedAtAtom(thread.environmentId), (providers) =>
-    inboxModelName(thread, providers),
-  );
-  return (
-    <span className="flex min-w-0 flex-1 flex-col gap-0.5 text-xs text-muted-foreground sm:flex-row sm:items-center sm:gap-3">
-      <span className="flex min-w-0 flex-1 flex-col gap-0.5">
-        <span
-          className="text-sm font-medium wrap-anywhere text-foreground"
-          dir={textDirection(title)}
-        >
-          {onOpen ? (
-            <InlineButton onClick={onOpen}>
-              <span className="text-start whitespace-normal">{title}</span>
-            </InlineButton>
-          ) : (
-            title
-          )}
-        </span>
-        <span className="flex min-w-0 items-center gap-1.5">
-          {project ? <bdi className="truncate">{project}</bdi> : null}
-          {project && model ? <span aria-hidden>·</span> : null}
-          <bdi className="truncate">{model}</bdi>
-        </span>
-      </span>
-      {since === null ? null : (
-        <span className="shrink-0 tabular-nums">{formatRelativeTimeLabel(since, m, now)}</span>
-      )}
-    </span>
   );
 }

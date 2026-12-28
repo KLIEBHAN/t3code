@@ -1,4 +1,4 @@
-// Fork: what the inbox's waiting and finished rows share.
+// Fork: what the inbox's waiting, finished, and work rows share.
 /* oxlint-disable t3code/no-untranslated-copy -- fork text stays English */
 import { useNavigation } from "@react-navigation/native";
 import { inboxModelName } from "@t3tools/client-runtime/state/needs-you";
@@ -15,6 +15,7 @@ import {
   findAppBarMenuItem,
   menuActionsFromAppBarItems,
 } from "../../components/ui/menuActionItems";
+import { cn } from "../../lib/cn";
 import { resolveMarkdownLinkPresentation } from "../../lib/markdownLinks";
 import { useReduceMotionEnabled } from "../../lib/appState";
 import { SelectableMarkdownText } from "../../native/SelectableMarkdownText";
@@ -27,29 +28,37 @@ import { useThreadTriageMenu } from "./ThreadHeader";
 import { SECOND_TAP_MS } from "./useQuestionOptionPress";
 
 export type InboxActions = ReturnType<typeof useThreadListActions>;
+export type NeedsYouDotTone = "warning" | "danger" | "info" | "success" | "muted";
 
 const REVEAL = FadeIn.duration(170).reduceMotion(ReduceMotion.System);
 
-export function NeedsYouRowHeader(props: {
+function dotClassName(tone: NeedsYouDotTone): string {
+  switch (tone) {
+    case "warning":
+      return "bg-warning-foreground";
+    case "danger":
+      return "bg-danger";
+    case "info":
+      return "bg-primary";
+    case "success":
+      return "bg-emerald-500";
+    case "muted":
+      return "bg-foreground-muted/45";
+  }
+}
+
+export function NeedsYouTriageMenuButton(props: {
   readonly thread: EnvironmentThreadShell;
   readonly actions: InboxActions;
-  readonly since: string | null | undefined;
-  /** What the thread waits for, ahead of its project. */
-  readonly status?: ReactNode;
-  readonly open?: boolean;
-  readonly onToggle: () => void;
 }) {
-  const { environmentId, projectId, id: threadId, title } = props.thread;
-  const reduceMotion = useReduceMotionEnabled();
-  const project = useProject({ environmentId, projectId });
+  const { environmentId, id: threadId, title } = props.thread;
   const navigation = useNavigation();
-  const { titleMenu, customSnooze, serverConfig } = useThreadTriageMenu(
+  const { titleMenu, customSnooze } = useThreadTriageMenu(
     environmentId,
     props.thread,
     props.actions,
     "inbox",
   );
-  const model = inboxModelName(props.thread, serverConfig?.providers);
   const items = [
     {
       id: "inspect",
@@ -64,6 +73,41 @@ export function NeedsYouRowHeader(props: {
     },
     ...titleMenu,
   ];
+  return (
+    <>
+      <Menu
+        accessibilityLabel={`Actions for ${title}`}
+        accessibilityRole="button"
+        actions={menuActionsFromAppBarItems(items)}
+        onPressAction={({ nativeEvent }) => {
+          const action = findAppBarMenuItem(items, nativeEvent.event);
+          if (action && !action.disabled) action.onPress();
+        }}
+      >
+        <View className="size-[48px] items-center justify-center">
+          <SymbolView name="ellipsis" size={18} tintColorClassName="accent-foreground" />
+        </View>
+      </Menu>
+      {customSnooze}
+    </>
+  );
+}
+
+export function NeedsYouRowHeader(props: {
+  readonly thread: EnvironmentThreadShell;
+  readonly actions: InboxActions;
+  readonly since: string | null | undefined;
+  /** What the thread waits for, ahead of its project. */
+  readonly status?: ReactNode;
+  readonly dotTone?: NeedsYouDotTone;
+  readonly open?: boolean;
+  readonly onToggle: () => void;
+}) {
+  const { environmentId, projectId, title } = props.thread;
+  const reduceMotion = useReduceMotionEnabled();
+  const project = useProject({ environmentId, projectId });
+  const { serverConfig } = useThreadTriageMenu(environmentId, props.thread, props.actions, "inbox");
+  const model = inboxModelName(props.thread, serverConfig?.providers);
   const heading = (
     <Pressable
       accessibilityRole="button"
@@ -71,6 +115,13 @@ export function NeedsYouRowHeader(props: {
       onPress={props.onToggle}
       className="min-h-[60px] min-w-0 flex-1 flex-row items-center gap-3 py-2.5 pl-4 active:bg-subtle"
     >
+      {props.dotTone ? (
+        <View
+          accessibilityElementsHidden
+          importantForAccessibility="no-hide-descendants"
+          className={cn("size-2 shrink-0 rounded-full", dotClassName(props.dotTone))}
+        />
+      ) : null}
       <View className="min-w-0 flex-1 gap-0.5">
         <Text
           textRole="body"
@@ -114,20 +165,7 @@ export function NeedsYouRowHeader(props: {
   return (
     <View className="flex-row items-center pr-1">
       {heading}
-      <Menu
-        accessibilityLabel={`Actions for ${title}`}
-        accessibilityRole="button"
-        actions={menuActionsFromAppBarItems(items)}
-        onPressAction={({ nativeEvent }) => {
-          const action = findAppBarMenuItem(items, nativeEvent.event);
-          if (action && !action.disabled) action.onPress();
-        }}
-      >
-        <View className="size-[48px] items-center justify-center">
-          <SymbolView name="ellipsis" size={18} tintColorClassName="accent-foreground" />
-        </View>
-      </Menu>
-      {customSnooze}
+      <NeedsYouTriageMenuButton thread={props.thread} actions={props.actions} />
     </View>
   );
 }
