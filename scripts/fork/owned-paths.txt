@@ -142,6 +142,8 @@ packages/client-runtime/package.json
 packages/client-runtime/src/state/needsYou.ts
 apps/web/src/state/needsYou.ts
 apps/web/src/components/needsYou/
+apps/web/src/components/chat/useComposerSend.ts
+apps/web/src/components/chat/usePendingThreadRequests.ts
 apps/web/src/components/workflows/WorkflowThreadPane.tsx
 apps/web/src/lib/sideChatPane.ts
 apps/web/src/rightPanelStore.ts
@@ -154,6 +156,8 @@ apps/mobile/src/features/threads/QuestionAttachments.tsx
 apps/mobile/src/features/threads/PendingUserInputCard.tsx
 apps/mobile/src/state/needs-you.ts
 apps/mobile/src/state/use-selected-thread-requests.ts
+apps/mobile/src/state/use-thread-composer-state.ts
+apps/mobile/src/features/threads/ThreadRouteScreen.tsx
 apps/mobile/src/features/threads/NeedsYouReplyField.tsx
 apps/mobile/src/features/threads/NeedsYouSheet.tsx
 apps/mobile/src/features/threads/NeedsYouRow.tsx
