@@ -393,6 +393,7 @@ export interface ThreadDetailScreenProps {
   readonly onSubmitUserInput: () => Promise<unknown>;
   readonly onDismissUserInput: () => Promise<unknown>;
   readonly showContent?: boolean;
+  readonly inboxPreview?: boolean;
 }
 
 // iOS questions overlay the controls; Android questions stack with child approvals.
@@ -1523,10 +1524,10 @@ function ThreadDetailBody(
     }
   };
   const showContent = props.showContent ?? true;
-  // Showing the thread counts as viewing it, before its live shell arrives too.
+  // An inbox preview leaves the notification unread on every device.
   useAtomMount(
     threadVisitTracker(
-      showContent && !props.draftMode
+      showContent && !props.draftMode && !props.inboxPreview
         ? { environmentId: props.environmentId, threadId: props.selectedThread.id }
         : null,
     ),

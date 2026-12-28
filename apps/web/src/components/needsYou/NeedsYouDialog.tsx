@@ -27,6 +27,7 @@ import { type MouseEvent, type ReactNode, useEffect, useId, useRef, useState } f
 import { requestConfirmDialog } from "~/confirmDialog";
 import { isEditableFocused } from "~/lib/editableFocus";
 import { observeResize } from "~/lib/observeResize";
+import { isElementOfAnyWindow } from "~/lib/ownerWindow";
 import { useThreadUndoNotice } from "../../hooks/showThreadUndoNotice";
 import { useNowAfter } from "../../hooks/useDeadline";
 import { useNowMinute } from "../../hooks/useNowMinute";
@@ -81,7 +82,7 @@ export function NeedsYouDialog() {
   const { settleThread, snoozeThread } = useThreadActions();
   const notice = useThreadUndoNotice((s) => s.notice);
   const [stored, setRow] = useState(NO_OPEN_ROW);
-  const { row, waiting, finished, newCount, showNew } = inboxRows(
+  const { row, waiting, finished, shortcut, select } = inboxRows(
     stored,
     useAtomValue(threadsNeedingYouAtom),
     useAtomValue(finishedUnreadThreadsAtom),
@@ -89,18 +90,6 @@ export function NeedsYouDialog() {
   );
   if (row !== stored) setRow(row);
   const focus = useInboxFocus(row);
-  const lastSettle = useRef<{ timeStamp: number; clientX: number; clientY: number } | null>(null);
-  // When a new button moves under the pointer the browser reports both clicks as singles.
-  const secondClick = ({ detail, timeStamp, clientX, clientY }: MouseEvent) => {
-    if (detail === 0) return false;
-    const last = lastSettle.current;
-    lastSettle.current = { timeStamp, clientX, clientY };
-    return (
-      last !== null &&
-      timeStamp - last.timeStamp < SECOND_CLICK_MS &&
-      Math.hypot(clientX - last.clientX, clientY - last.clientY) < 8
-    );
-  };
   const router = useRouter();
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- links inside the embedded chat can navigate directly, bypassing openThread
   useEffect(() => {
@@ -119,7 +108,6 @@ export function NeedsYouDialog() {
     return (
       <ThreadControls
         thread={thread}
-        secondClick={secondClick}
         onInspect={() => {
           // A late send must not close a newer popup, even for the same thread.
           if (!revealThreadPopout(ref)) setDetail({ ...ref });
@@ -157,13 +145,22 @@ export function NeedsYouDialog() {
         <DialogHeader>
           <div className="flex min-h-8 items-center gap-2 pe-6 sm:min-h-7">
             <DialogTitle>Needs you</DialogTitle>
-            <div className="flex flex-1" aria-live="polite" aria-atomic="true">
-              {newCount > 0 ? (
-                <div className="motion-safe:transition-opacity motion-safe:duration-150 motion-safe:starting:opacity-0">
-                  <Button size="sm" variant="secondary" onClick={() => setRow(showNew())}>
-                    <InboxIcon className="max-sm:hidden" />
-                    <span key={newCount} className="tabular-nums motion-safe:animate-step-in">
-                      Show {newCount} new
+            <div className="flex min-w-0 flex-1" aria-live="polite" aria-atomic="true">
+              {shortcut ? (
+                <div className="min-w-0 motion-safe:transition-opacity motion-safe:duration-150 motion-safe:starting:opacity-0">
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    onClick={() => setRow(shortcut.jump())}
+                    aria-label={shortcut.label}
+                  >
+                    {shortcut.back ? <ArrowLeftIcon /> : <InboxIcon className="max-sm:hidden" />}
+                    <span
+                      key={shortcut.label}
+                      className="max-w-[29vw] truncate tabular-nums motion-safe:animate-step-in"
+                    >
+                      <span className="sm:hidden">{shortcut.compact}</span>
+                      <span className="max-sm:hidden">{shortcut.label}</span>
                     </span>
                   </Button>
                 </div>
@@ -175,6 +172,7 @@ export function NeedsYouDialog() {
                 <span className="max-sm:sr-only">
                   Undo {notice.action === "Snoozed" ? "snooze" : "settle"}
                 </span>
+                <span className="tabular-nums">({notice.count})</span>
               </Button>
             ) : null}
           </div>
@@ -212,7 +210,7 @@ export function NeedsYouDialog() {
                     isEditableFocused(event.target) &&
                     !finished.some((entry) => entry.key === row.open)
                   ) {
-                    setRow({ ...row, open: key, jumpedTo: null });
+                    setRow(select(key, false));
                   }
                 }}
               >
@@ -242,9 +240,7 @@ export function NeedsYouDialog() {
                     actions={actions(thread)}
                     open={key === row.open}
                     advancing={row.jumpedTo !== null}
-                    onOpenChange={(open) =>
-                      setRow({ ...row, open: open ? key : null, jumpedTo: null })
-                    }
+                    onOpenChange={(open) => setRow(select(open ? key : null, false))}
                     onOpenThread={openThread}
                   />
                 </div>
@@ -348,11 +344,28 @@ function easeInboxHeight(list: HTMLDivElement | null) {
 }
 
 function InboxPanel({ children }: { children: ReactNode }) {
+  const lastClick = useRef<{ timeStamp: number; clientX: number; clientY: number } | null>(null);
+  // A replacement button gets a fresh click count, even for the second half of a double click.
+  const guardAction = (event: MouseEvent) => {
+    const { target, detail, timeStamp, clientX, clientY } = event;
+    if (detail === 0 || !isElementOfAnyWindow(target)) return;
+    if (!target.closest('button, [role="menuitem"]') || target.closest("label")) return;
+    const last = lastClick.current;
+    lastClick.current = { timeStamp, clientX, clientY };
+    if (
+      last &&
+      timeStamp - last.timeStamp < SECOND_CLICK_MS &&
+      Math.hypot(clientX - last.clientX, clientY - last.clientY) < 8
+    ) {
+      event.preventDefault();
+      event.stopPropagation();
+    }
+  };
   return (
     <DialogPanel>
       <div className="overflow-clip">
         <div>
-          <div ref={easeInboxHeight} className="space-y-4">
+          <div ref={easeInboxHeight} className="space-y-4" onClickCapture={guardAction}>
             {children}
           </div>
         </div>
@@ -363,12 +376,10 @@ function InboxPanel({ children }: { children: ReactNode }) {
 
 function ThreadControls({
   thread,
-  secondClick,
   onInspect,
   onMove,
 }: {
   thread: EnvironmentThreadShell;
-  secondClick: (event: MouseEvent) => boolean;
   onInspect: () => void;
   onMove: (until?: string) => Promise<void>;
 }) {
@@ -429,9 +440,7 @@ function ThreadControls({
               variant="ghost-muted"
               size="icon-sm"
               disabled={busy}
-              onClick={(event) => {
-                if (!secondClick(event)) void move();
-              }}
+              onClick={() => void move()}
             />
           }
         >

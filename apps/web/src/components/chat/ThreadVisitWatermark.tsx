@@ -5,6 +5,7 @@ import { threadWokeAt } from "@t3tools/client-runtime/state/thread-settled";
 import { createThreadVisitTracker } from "@t3tools/client-runtime/state/thread-visits";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import * as Atom from "effect/reactivity/Atom";
+import { use } from "react";
 
 import { environmentCatalog } from "../../connection/catalog";
 import { useThreadHtmlPreviewTheme } from "../../hooks/useHtmlRenderTheme";
@@ -12,6 +13,7 @@ import { getDocumentActivity, subscribeDocumentActivity } from "../../lib/docume
 import { useOwnerWindow } from "../../lib/ownerWindow";
 import { useUiStateStore } from "../../uiStateStore";
 import { environmentThreadShells, threadEnvironment } from "../../state/threads";
+import { InboxReplySentContext } from "../needsYou/inboxReply";
 import { threadOpens } from "~/state/threadOpens";
 
 // A thread pop-out is viewed through its own window, so each window has its own tracker.
@@ -65,7 +67,8 @@ function threadVisitTrackerFor(view: Window) {
 // shell's updatedAt, which ticks while a run streams. The tracker subscribes to
 // it outside React, so ChatView keeps reading the quiet shell.
 export function ThreadVisitWatermark(props: { readonly threadRef: ScopedThreadRef }) {
-  useAtomMount(threadVisitTrackerFor(useOwnerWindow())(props.threadRef));
+  const inboxPreview = use(InboxReplySentContext) !== null;
+  useAtomMount(threadVisitTrackerFor(useOwnerWindow())(inboxPreview ? null : props.threadRef));
   useThreadHtmlPreviewTheme(props.threadRef);
   return null;
 }

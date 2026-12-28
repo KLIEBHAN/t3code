@@ -1,7 +1,12 @@
 // oxlint-disable t3code/no-mock-soup-in-tests -- renders the whole app on the fake connection, like the allowlisted Sidebar.search.browser.test.tsx
 import { createMemoryHistory } from "@tanstack/react-router";
 import { scopedThreadKey } from "@t3tools/client-runtime/environment";
-import { NodeId, RuntimeRequestId, TurnItemId } from "@t3tools/contracts/baseSchemas";
+import {
+  NodeId,
+  ProviderSessionId,
+  RuntimeRequestId,
+  TurnItemId,
+} from "@t3tools/contracts/baseSchemas";
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import { WS_METHODS } from "@t3tools/contracts/rpc";
 import { DEFAULT_CLIENT_SETTINGS } from "@t3tools/contracts/settings";
@@ -28,6 +33,7 @@ import {
   rejectPendingCommand,
   threadWithHistory,
   type FakeDriver,
+  type FakeThread,
 } from "../../test/fakeEnvironment";
 import { act, render } from "../../test/render";
 
@@ -262,6 +268,71 @@ it("answers another thread's question from the Needs you list and keeps it after
   await dialog.getByRole("button", { name: "Close" }).click();
 });
 
+it("prevents a second pointer click in Needs you from approving the next thread", async () => {
+  const request = (name: string): FakeThread => {
+    const id = RuntimeRequestId.make(name);
+    const createdAt = DateTime.makeUnsafe("2026-03-17T19:12:28.000Z");
+    return {
+      ...threadWithHistory(name, 1),
+      runtimeRequests: [
+        {
+          id,
+          nodeId: NodeId.make(name),
+          kind: "command",
+          status: "pending",
+          providerTurnId: null,
+          nativeRequestRef: null,
+          responseCapability: { type: "live", providerSessionId: ProviderSessionId.make(name) },
+          createdAt,
+          resolvedAt: null,
+        },
+      ],
+      pendingRuntimeRequest: { id, kind: "command", createdAt, blocking: true },
+    };
+  };
+  const first = request("first");
+  const second = request("second");
+  const active = threadWithHistory("inbox-active", 1);
+  using _environment = installFakeEnvironment([first, second, active], { acceptCommands: true });
+  __setClientSettingsForTests({
+    ...DEFAULT_CLIENT_SETTINGS,
+    onboardingCompletedAt: "2026-01-01T00:00:00.000Z",
+  });
+  using _auth = vi
+    .spyOn(primaryAuth, "resolveInitialServerAuthGateState")
+    .mockResolvedValue({ status: "authenticated" });
+  const router = getRouter(
+    createMemoryHistory({ initialEntries: [`/${ENVIRONMENT_ID}/${active.id}`] }),
+  );
+  await router.load();
+  await using screen = await render(<AppRoot router={router} />, { router: false });
+  await screen.getByRole("button", { name: "2 threads need you" }).click();
+  const buttons = page.getByRole("dialog").getByRole("button", { name: "Approve", exact: true });
+  await expect.element(buttons).toHaveLength(2);
+  // Chromium reports detail=1 on both targets when the second button moves under the pointer.
+  const click = () =>
+    new MouseEvent("click", {
+      bubbles: true,
+      cancelable: true,
+      detail: 1,
+      clientX: 240,
+      clientY: 180,
+    });
+  const initial = click();
+  const followUp = click();
+  await act(() => {
+    buttons.nth(0).element().dispatchEvent(initial);
+    buttons.nth(1).element().dispatchEvent(followUp);
+  });
+  expect(followUp.defaultPrevented).toBe(true);
+  await vi.waitFor(() =>
+    expect(dispatchedCommands().filter((c) => c.type === "runtime-request.respond")).toEqual([
+      expect.objectContaining({ threadId: first.id, decision: "accept" }),
+    ]),
+  );
+  await page.getByRole("dialog").getByRole("button", { name: "Close" }).click();
+});
+
 it("lists unread finished threads in Needs you and sends a suggested and an own reply", async () => {
   const finishedAt = DateTime.makeUnsafe("2026-03-17T20:00:00.000Z");
   const finished = { ...threadWithHistory("needs-you-finished", 1), finishedAt };
@@ -358,7 +429,7 @@ it("lists unread finished threads in Needs you and sends a suggested and an own 
     finishedAt: DateTime.makeUnsafe("2026-03-17T20:01:00.000Z"),
   };
   using _arrival = installFakeEnvironment([newer, finished, settled, active], options);
-  await expect.element(page.getByRole("button", { name: "Show 1 new" })).toBeVisible();
+  await expect.element(page.getByRole("button", { name: "1 finished" })).toBeVisible();
   await expect.element(rows).toHaveLength(1);
   await expect.element(field).toHaveFocus();
   await expect.element(field).toHaveValue("Use the other name");
@@ -385,6 +456,9 @@ it("lists unread finished threads in Needs you and sends a suggested and an own 
   const sends = () => dispatchedCommands().filter((command) => command.type === "message.dispatch");
   const sentBefore = sends().length;
   await expect.element(submit).toBeEnabled();
+  expect(dispatchedCommands()).not.toContainEqual(
+    expect.objectContaining({ type: "thread.visit", threadId: finished.id }),
+  );
   await submit.click();
   await vi.waitFor(() => expect(sends()).toHaveLength(sentBefore + 1));
   await rejectPendingCommand("The provider is unavailable.");

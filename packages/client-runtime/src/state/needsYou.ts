@@ -11,7 +11,11 @@ import { arrayElementsEqual } from "./entities.ts";
 import { type EnvironmentThreadShell, threadRuntimeIsActive } from "./models.ts";
 import { nextSnoozeWakeAfter } from "./threadListLayout.ts";
 import { effectiveSnoozed } from "./threadSettled.ts";
-import { hasUnseenCompletion, resolveThreadListRowStatus } from "./threadStatus.ts";
+import {
+  hasUnseenCompletion,
+  resolveThreadListRowStatus,
+  resolveThreadRequest,
+} from "./threadStatus.ts";
 
 export function inboxModelName(
   { modelSelection: { instanceId, model } }: EnvironmentThreadShell,
@@ -156,11 +160,16 @@ export interface InboxOpenRow {
   /** Undefined until a row opens, null once the user closed it. */
   readonly open: string | null | undefined;
   readonly jumpedTo: string | null;
+  /** A jump from the header is temporary. A manual selection replaces it. */
+  readonly resume: string | null;
+  readonly restored: string | null;
 }
 
 export const NO_OPEN_ROW: InboxOpenRow = {
   keys: [],
   seen: new Map(),
+  resume: null,
+  restored: null,
   open: undefined,
   jumpedTo: null,
 };
@@ -212,30 +221,62 @@ export function inboxRows(
   for (const thread of waiting) add(thread, true);
   for (const thread of finished) add(thread, false);
 
-  const hold = previous.open != null && rows.has(previous.open);
+  const active = previous.open;
+  const hold = active != null && rows.has(active);
   const keys = hold ? previous.keys.filter((key) => rows.has(key)) : [...rows.keys()];
-  // Append restored cards and rejected mobile replies without releasing unrelated arrivals.
+  const unchanged = (key: string | null) =>
+    key && rows.has(key) && previous.seen.get(key) === rows.get(key)?.stamp ? key : null;
+  const resume = unchanged(previous.resume);
+  let restored = unchanged(previous.restored);
+  let approvals = 0;
+  let questions = 0;
+  let firstNew: string | undefined;
   if (hold && keys.length < rows.size) {
     const shown = new Set(keys);
-    for (const [key, { thread, waiting, stamp }] of rows) {
+    const returning: string[] = [];
+    for (const [key, { thread, waiting }] of rows) {
       if (shown.has(key)) continue;
+      // The outbox can restore a failed reply before its thread has changed.
       if (
-        previous.seen.get(key) === stamp ||
-        (!waiting &&
-          composerErrors?.[scopedThreadKey(scopeThreadRef(thread.environmentId, thread.id))])
-      )
+        !waiting &&
+        composerErrors?.[scopedThreadKey(scopeThreadRef(thread.environmentId, thread.id))]
+      ) {
         keys.push(key);
+      } else if (unchanged(key)) {
+        returning.push(key);
+      } else {
+        firstNew ??= key;
+        if (waiting) {
+          if (resolveThreadRequest(thread) === "approval") {
+            if (approvals === 0) firstNew = key;
+            approvals++;
+          } else questions++;
+        }
+      }
+    }
+    if (returning.length) {
+      keys.splice(keys.indexOf(active) + 1, 0, ...returning);
+      restored = returning[0]!;
     }
   }
-  // Don't skip past a newly arrived question to expand the next finished thread.
-  let row =
-    !hold && waiting.length > 0 && previous.open != null
-      ? { ...previous, keys, open: keys[0], jumpedTo: keys[0]! }
+  // An interrupted draft comes first, then outstanding questions, then finished work.
+  const next = resume ?? (waiting.length ? keys[0] : undefined);
+  let row: InboxOpenRow =
+    !hold && next && previous.open != null
+      ? { ...previous, keys, open: next, jumpedTo: next }
       : advanceInboxOpenRow(
           previous,
           keys,
           surface === "desktop" || waiting.length > 0 ? keys[0] : undefined,
         );
+  if (!hold && row.keys !== previous.keys) {
+    const shown = new Set(previous.keys);
+    restored = keys.find((key) => key !== row.open && !shown.has(key) && unchanged(key)) ?? null;
+  }
+  const returnTo = hold ? resume : null;
+  if (previous.resume !== returnTo || previous.restored !== restored) {
+    row = { ...row, resume: returnTo, restored };
+  }
   let seen: Map<string, string> | undefined;
   const visible = keys.map((key) => {
     const entry = rows.get(key)!;
@@ -246,17 +287,48 @@ export function inboxRows(
     return { key, thread: entry.thread, waiting: entry.waiting };
   });
   if (seen) row = { ...row, seen };
-  const showNew = (): InboxOpenRow => {
-    const shown = new Set(keys);
-    const all = [...rows.keys()];
-    const first = all.find((key) => !shown.has(key));
-    return { ...row, keys: all, open: first, jumpedTo: first ?? null };
+  const select = (open: string | null, jump: boolean): InboxOpenRow => ({
+    ...row,
+    open,
+    jumpedTo: jump ? open : null,
+    resume: null,
+    restored: null,
+  });
+  const destination = firstNew ?? row.restored ?? row.resume;
+  const shortcut = () => {
+    if (!destination) return null;
+    const back = destination === row.resume;
+    const label = back ? `Back to ${rows.get(destination)!.thread.title}` : "Show restored";
+    const count = rows.size - keys.length;
+    const done = count - approvals - questions;
+    const types = [
+      approvals && `${approvals} approval${approvals === 1 ? "" : "s"}`,
+      questions && `${questions} question${questions === 1 ? "" : "s"}`,
+      done && `${done} finished`,
+    ].filter(Boolean);
+    const extra = count - (approvals || questions || done);
+    return {
+      back,
+      label: firstNew ? types.join(" · ") : label,
+      compact: firstNew
+        ? extra
+          ? `${types[0]} +${extra}`
+          : types.join("")
+        : back
+          ? "Back"
+          : "Restored",
+      jump: (): InboxOpenRow => ({
+        ...select(destination, true),
+        keys: firstNew ? [...rows.keys()] : keys,
+        resume: back ? null : (row.resume ?? row.open ?? null),
+      }),
+    };
   };
   return {
     row,
     waiting: visible.filter((entry) => entry.waiting),
     finished: visible.filter((entry) => !entry.waiting),
-    newCount: rows.size - keys.length,
-    showNew,
+    shortcut: shortcut(),
+    select,
   };
 }
