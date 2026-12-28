@@ -3,12 +3,11 @@ import { deviceUpdateRows, updateReportUnavailable } from "@t3tools/client-runti
 import { AuthDiagnosticsReadScope } from "@t3tools/contracts/auth";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type { ServerConfig } from "@t3tools/contracts/server";
-import { View } from "react-native";
+import { Pressable, View } from "react-native";
 
 import { SymbolView } from "../../components/ui/AppSymbol";
 import { AppText as Text } from "../../components/ui/AppText";
 import { EmptyState } from "../../components/ui/EmptyState";
-import { IconButton } from "../../components/ui/IconButton";
 import { ListSection } from "../../components/ui/ListSection";
 import { useServerConfigs } from "../../state/entities";
 import { useEnvironmentConnection } from "../../state/presentation";
@@ -68,12 +67,15 @@ function HostUpdates({
       separated
       trailing={
         unavailable ? null : (
-          <IconButton
-            icon="arrow.clockwise"
+          <Pressable
+            accessibilityRole="button"
             accessibilityLabel={`Refresh updates for ${host}`}
             disabled={isPending}
             onPress={refresh}
-          />
+            className="size-[48px] items-center justify-center active:opacity-60 disabled:opacity-50"
+          >
+            <SymbolView name="arrow.clockwise" size={21} tintColorClassName="accent-foreground" />
+          </Pressable>
         )
       }
     >
@@ -89,11 +91,13 @@ function HostUpdates({
         deviceUpdateRows(data).map((row) => (
           <View key={row.device} className="gap-1 px-4 py-3">
             <View className="flex-row items-center gap-2">
-              <SymbolView
-                name={row.device === "Mac" ? "desktopcomputer" : "iphone"}
-                size={17}
-                tintColorClassName="accent-foreground"
-              />
+              <View accessibilityElementsHidden importantForAccessibility="no-hide-descendants">
+                <SymbolView
+                  name={row.device === "Mac" ? "desktopcomputer" : "iphone"}
+                  size={17}
+                  tintColorClassName="accent-foreground"
+                />
+              </View>
               <Text textRole="body" className="font-t3-medium">
                 {row.device}
               </Text>
