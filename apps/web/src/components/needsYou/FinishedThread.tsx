@@ -10,8 +10,8 @@ import {
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
 import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
-import { CheckIcon, ChevronDownIcon, CornerDownRightIcon } from "lucide-react";
-import { type ReactNode, useLayoutEffect, useRef, useState } from "react";
+import { CheckIcon, CornerDownRightIcon } from "lucide-react";
+import { useLayoutEffect, useRef, useState } from "react";
 
 import {
   composerDraftHasNonPromptContent,
@@ -19,7 +19,7 @@ import {
   useComposerThreadDraft,
 } from "../../composerDraftStore";
 import { useMarkThreadVisited } from "../../hooks/useThreadActions";
-import { newMessageId } from "../../lib/utils";
+import { isMacPlatform, newMessageId } from "../../lib/utils";
 import { useEnvironmentScope } from "../../state/session";
 import { environmentThreadDetails, startComposerTurn } from "../../state/threads";
 import { useAtomCommand } from "../../state/use-atom-command";
@@ -29,59 +29,9 @@ import { useFreshSessionArmed } from "../chat/freshSessionArms";
 import { useQuickReplySuggestions } from "../chat/useQuickReplySuggestions";
 import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
-import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from "../ui/collapsible";
 import { ScrollArea } from "../ui/scroll-area";
 import { AnswerField } from "./AnswerField";
 import { useThreadCompletionModel } from "./useThreadCompletionModel";
-
-/** A finished thread. Its answer and the suggested replies load when it is opened. */
-export function FinishedThread({
-  thread,
-  threadRef,
-  cwd,
-  heading,
-  actions,
-  open,
-  focus,
-  advancing,
-  onOpenChange,
-  onOpenThread,
-}: {
-  thread: EnvironmentThreadShell;
-  threadRef: ScopedThreadRef;
-  cwd: string | undefined;
-  heading: ReactNode;
-  actions: ReactNode;
-  open: boolean;
-  focus: ReturnType<typeof useInboxFocus>;
-  advancing: boolean;
-  onOpenChange: (open: boolean) => void;
-  onOpenThread: () => void;
-}) {
-  return (
-    <Collapsible open={open} onOpenChange={onOpenChange}>
-      <div className="flex items-center gap-1 pe-3 hover:bg-accent has-data-panel-open:bg-accent">
-        <CollapsibleTrigger className="group flex min-w-0 flex-1 items-center gap-2 ps-4 pe-1 py-3 text-start focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset">
-          {heading}
-          <ChevronDownIcon
-            aria-hidden
-            className="size-4 shrink-0 text-muted-foreground transition-transform duration-200 ease-out motion-reduce:transition-none group-data-panel-open:rotate-180"
-          />
-        </CollapsibleTrigger>
-        {actions}
-      </div>
-      <CollapsiblePanel animate={!advancing}>
-        <FinishedAnswer
-          thread={thread}
-          threadRef={threadRef}
-          cwd={cwd}
-          focus={focus}
-          onOpenThread={onOpenThread}
-        />
-      </CollapsiblePanel>
-    </Collapsible>
-  );
-}
 
 export const SECOND_CLICK_MS = 400;
 
@@ -117,17 +67,19 @@ export function useInboxFocus({ open, jumpedTo, keys }: InboxOpenRow) {
   };
 }
 
-function FinishedAnswer({
+export function FinishedAnswer({
   thread,
   focus,
   threadRef,
   cwd,
+  embedded = false,
   onOpenThread,
 }: {
   thread: EnvironmentThreadShell;
   focus: ReturnType<typeof useInboxFocus>;
   threadRef: ScopedThreadRef;
   cwd: string | undefined;
+  embedded?: boolean;
   onOpenThread: () => void;
 }) {
   const canOperate = useEnvironmentScope(threadRef.environmentId, AuthOrchestrationOperateScope);
@@ -206,7 +158,11 @@ function FinishedAnswer({
 
   return (
     <form
-      className="flex flex-col gap-3 p-4 motion-safe:animate-step-in"
+      className={
+        embedded
+          ? "flex min-h-0 flex-1 flex-col gap-3.5 motion-safe:animate-step-in"
+          : "flex flex-col gap-3 p-4 motion-safe:animate-step-in"
+      }
       onSubmit={(event) => {
         event.preventDefault();
         sendDraft();
@@ -228,6 +184,14 @@ function FinishedAnswer({
     >
       {lastAssistant === undefined ? (
         <p className="text-sm text-muted-foreground">Loading…</p>
+      ) : embedded ? (
+        <div className="overflow-hidden rounded-lg border border-border/70 bg-muted/20">
+          <ScrollArea className="max-h-[clamp(14rem,42dvh,28rem)]" scrollFade chainVerticalScroll>
+            <div ref={showEnd} className="p-3">
+              <ChatMarkdown text={lastAssistant} cwd={cwd} threadRef={threadRef} />
+            </div>
+          </ScrollArea>
+        </div>
       ) : (
         <ScrollArea
           className="max-h-64 sm:max-h-[clamp(16rem,45dvh,32rem)] sm:in-data-[inbox-size=compact]:max-h-64 sm:in-data-[inbox-size=large]:max-h-[clamp(16rem,55dvh,42rem)] sm:in-data-[inbox-size=max]:max-h-[clamp(16rem,65dvh,60rem)]"
@@ -240,25 +204,29 @@ function FinishedAnswer({
         </ScrollArea>
       )}
       {replies.loading ? (
-        <p role="status" className="text-sm text-muted-foreground">
+        <p role="status" className="text-xs text-muted-foreground">
           Loading suggested replies…
         </p>
       ) : null}
       {replies.options.length === 0 ? null : (
-        <div role="group" aria-label="Suggested replies" className="-mx-2 flex flex-col">
+        <div
+          role="group"
+          aria-label="Suggested replies"
+          className="divide-y divide-border overflow-hidden rounded-lg border border-border bg-card"
+        >
           {replies.options.map((option) => (
             <button
               key={option.id}
               type="button"
               disabled={sending || !canOperate}
               onClick={() => void send(option.prompt)}
-              className="flex cursor-pointer items-start gap-2.5 rounded-md px-2 py-1.5 text-start text-sm outline-none hover:bg-accent focus-visible:ring-1 focus-visible:ring-ring focus-visible:ring-inset disabled:cursor-not-allowed disabled:opacity-64"
+              className="flex w-full cursor-pointer items-start gap-2.5 px-3 py-2 text-start text-sm outline-none hover:bg-accent focus-visible:ring-1 focus-visible:ring-ring focus-visible:ring-inset disabled:cursor-not-allowed disabled:opacity-64"
             >
               <CornerDownRightIcon
                 aria-hidden
                 className="mt-0.5 size-4 shrink-0 text-muted-foreground"
               />
-              <span className="min-w-0 wrap-anywhere" dir={textDirection(option.prompt)}>
+              <span className="min-w-0 flex-1 wrap-anywhere" dir={textDirection(option.prompt)}>
                 {option.prompt}
               </span>
               {option.recommended ? <Badge variant="info">Recommended</Badge> : null}
@@ -286,7 +254,7 @@ function FinishedAnswer({
           {error}
         </p>
       ) : null}
-      <div className="flex flex-wrap justify-end gap-2">
+      <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
         <Button
           type="button"
           variant="ghost"
@@ -301,12 +269,19 @@ function FinishedAnswer({
           <CheckIcon />
           Mark as read
         </Button>
-        <Button type="button" variant="outline" onClick={onOpenThread}>
-          Open thread
-        </Button>
-        <Button type="submit" disabled={!canSendDraft}>
-          {sending ? "Sending…" : "Send reply"}
-        </Button>
+        <div className="flex flex-wrap items-center gap-2">
+          <Button type="button" variant="outline" onClick={onOpenThread}>
+            Open thread
+          </Button>
+          <Button type="submit" disabled={!canSendDraft}>
+            {sending ? "Sending…" : "Send reply"}
+            {!sending ? (
+              <span aria-hidden className="ms-0.5 text-xs opacity-75">
+                {isMacPlatform(navigator.platform) ? "⌘↵" : "Ctrl+↵"}
+              </span>
+            ) : null}
+          </Button>
+        </div>
       </div>
     </form>
   );

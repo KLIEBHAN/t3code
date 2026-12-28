@@ -31,6 +31,7 @@ import { useEnvironmentScope } from "../../state/session";
 import { threadEnvironment } from "../../state/threads";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { textDirection } from "../../textDirection";
+import { cn, isMacPlatform } from "../../lib/utils";
 import ChatMarkdown from "../ChatMarkdown";
 import { Button } from "../ui/button";
 import { Checkbox } from "../ui/checkbox";
@@ -44,13 +45,16 @@ export function QuestionCard({
   threadRef,
   request,
   cwd,
+  embedded = false,
   children,
 }: {
   threadRef: ScopedThreadRef;
   request: ThreadPendingUserInput;
   cwd: string | undefined;
+  /** Render flat inside the Master-Detail pane instead of a standalone card. */
+  embedded?: boolean;
   /** Names the thread. */
-  children: ReactNode;
+  children?: ReactNode;
 }) {
   const { environmentId, threadId } = threadRef;
   const { requestId, questions } = request;
@@ -111,7 +115,10 @@ export function QuestionCard({
 
   return (
     <form
-      className="flex flex-col gap-4 rounded-xl border border-border bg-card p-4"
+      className={cn(
+        "flex flex-col gap-4",
+        !embedded && "rounded-xl border border-border bg-card p-4",
+      )}
       onSubmit={(event) => {
         event.preventDefault();
         send();
@@ -146,7 +153,7 @@ export function QuestionCard({
           {error}
         </p>
       ) : null}
-      <div className="flex justify-end gap-2">
+      <div className="flex flex-wrap items-center justify-end gap-2 pt-1">
         {request.dismissible ? (
           <Button
             type="button"
@@ -159,6 +166,11 @@ export function QuestionCard({
         ) : null}
         <Button type="submit" disabled={disabled || answers === null}>
           {sending ? "Sending…" : "Send answer"}
+          {!sending ? (
+            <span aria-hidden className="ms-0.5 text-xs opacity-75">
+              {isMacPlatform(navigator.platform) ? "⌘↵" : "Ctrl+↵"}
+            </span>
+          ) : null}
         </Button>
       </div>
     </form>
@@ -192,7 +204,12 @@ function Question({
   const rows = options.map((option) => (
     <label
       key={option.value}
-      className="flex cursor-pointer items-start gap-2.5 rounded-md px-2 py-1.5 hover:bg-accent has-disabled:cursor-not-allowed"
+      className={cn(
+        "flex cursor-pointer items-start gap-2.5 rounded-lg border px-3 py-2 transition-colors has-disabled:cursor-not-allowed",
+        option.selected
+          ? "border-primary/45 bg-primary/8"
+          : "border-border bg-card hover:bg-accent/60",
+      )}
       onDoubleClick={(event) => {
         if (!disabled && !question.multiSelect && option.selected) {
           event.currentTarget.form?.requestSubmit();
@@ -224,28 +241,24 @@ function Question({
   ));
 
   return (
-    <div className="flex flex-col gap-2">
-      <div id={id} className="wrap-anywhere">
+    <div className="flex flex-col gap-2.5">
+      <div id={id} className="wrap-anywhere text-sm">
         <ChatMarkdown text={question.question} cwd={cwd} threadRef={threadRef} lineBreaks />
       </div>
-      {rows.length === 0 ? null : (
-        <div className="-mx-2">
-          {question.multiSelect ? (
-            <div role="group" aria-labelledby={id}>
-              {rows}
-            </div>
-          ) : (
-            <RadioGroup
-              aria-labelledby={id}
-              value={options.find((option) => option.selected)?.value ?? null}
-              onValueChange={(value) => {
-                if (typeof value === "string") toggle(value);
-              }}
-            >
-              <div>{rows}</div>
-            </RadioGroup>
-          )}
+      {rows.length === 0 ? null : question.multiSelect ? (
+        <div role="group" aria-labelledby={id} className="flex flex-col gap-1.5">
+          {rows}
         </div>
+      ) : (
+        <RadioGroup
+          aria-labelledby={id}
+          value={options.find((option) => option.selected)?.value ?? null}
+          onValueChange={(value) => {
+            if (typeof value === "string") toggle(value);
+          }}
+        >
+          <div className="flex flex-col gap-1.5">{rows}</div>
+        </RadioGroup>
       )}
       {question.allowCustomAnswer === false ? null : (
         <AnswerField

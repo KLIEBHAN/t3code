@@ -3,37 +3,34 @@ import { useAtomValue } from "@effect/atom-react";
 import { useNavigation } from "@react-navigation/native";
 import { latestExchange, turnItemMessages } from "@t3tools/client-runtime/state/draft-completion";
 import {
-  anchorInboxRow,
+  combineWorkGroups,
+  inboxModelName,
   inboxRows,
   inboxSections,
-  type InboxSection,
+  needsYouTabSummary,
   NO_OPEN_ROW,
   replyIsComposerCommand,
+  waitingSince,
+  type InboxOpenRow,
+  type InboxSection,
 } from "@t3tools/client-runtime/state/needs-you";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
+import { resolveThreadRequest } from "@t3tools/client-runtime/state/thread-status";
 import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
 import { CommandId, MessageId } from "@t3tools/contracts/baseSchemas";
-import {
-  type ComponentRef,
-  useEffect,
-  useEffectEvent,
-  useLayoutEffect,
-  useRef,
-  useState,
-} from "react";
+import { type ComponentRef, useRef, useState } from "react";
 import {
   Keyboard,
-  type LayoutChangeEvent,
   Platform,
   Pressable,
   ScrollView,
   type TextInputInstance,
   View,
-  type ViewInstance,
 } from "react-native";
 import Animated, { FadeIn, FadeOut, ReduceMotion } from "react-native-reanimated";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
+import { RelativeTime } from "../../components/RelativeTime";
 import { SymbolView } from "../../components/ui/AppSymbol";
 import { AppText as Text } from "../../components/ui/AppText";
 import { Button } from "../../components/ui/Button";
@@ -41,15 +38,18 @@ import { EmptyState } from "../../components/ui/EmptyState";
 import { ListSection } from "../../components/ui/ListSection";
 import { ScreenContent } from "../../components/ui/ScreenContent";
 import { ScreenScrollView } from "../../components/ui/ScreenScrollView";
-import { InboxUpdates } from "./InboxUpdates";
-import { InboxWork } from "./InboxWork";
 import { SheetHeader } from "../../components/ui/SheetHeader";
 import { useReduceMotionEnabled } from "../../lib/appState";
 import { cn } from "../../lib/cn";
 import { makeQueuedMessageMetadata } from "../../lib/commandMetadata";
 import { scopedThreadKey } from "../../lib/scopedEntities";
-import { NativeLayoutObserver } from "../../native/NativeLayoutObserver";
-import { finishedUnreadThreadsAtom, threadsNeedingYouAtom } from "../../state/needs-you";
+import { useProject, useServerConfigs } from "../../state/entities";
+import {
+  finishedUnreadThreadsAtom,
+  inboxWorkAtom,
+  snoozedThreadsAtom,
+  threadsNeedingYouAtom,
+} from "../../state/needs-you";
 import { useEnvironmentScope } from "../../state/session";
 import {
   clearThreadComposerError,
@@ -70,27 +70,28 @@ import { useThreadUndoNotice } from "../home/thread-undo-notice";
 import { useThreadListActions } from "../home/useThreadListActions";
 import { useSelectWorkspaceDetail } from "../layout/workspace/useSelectWorkspaceDetail";
 import { ComposerSuggestionBar } from "./ComposerSuggestionBar";
+import { InboxUpdates } from "./InboxUpdates";
+import { InboxWork } from "./InboxWork";
 import { NeedsYouReplyField } from "./NeedsYouReplyField";
 import {
   type InboxActions,
   NeedsYouRowHeader,
+  NeedsYouTriageMenuButton,
   SecondTapGuard,
   ThreadMarkdown,
 } from "./NeedsYouRow";
 import { useThreadSuggestions } from "./useThreadSuggestions";
-import { WaitingThreadRow } from "./WaitingThreadRow";
-import { THREAD_LIST_ROW_LAYOUT } from "./threadListAnimations";
+import { WaitingThreadDetail } from "./WaitingThreadRow";
 
-const ANSWER_MAX_HEIGHT = 280;
-/** The send button under an answer field, with the gaps around it. */
-const SEND_BUTTON_SPACE = 72;
+const ANSWER_MAX_HEIGHT = 320;
 const LIST_PADDING_TOP = 8;
 const ENTER = FadeIn.duration(180).reduceMotion(ReduceMotion.System);
 const EXIT = FadeOut.duration(100).reduceMotion(ReduceMotion.System);
+const INITIAL_SCAN_ROW: InboxOpenRow = { ...NO_OPEN_ROW, open: null };
 
 /**
- * Fork: the open questions and approvals of all threads, answered here one after the other, and
- * below them the threads that finished since the user last looked.
+ * Fork: master-detail triage sheet. Starts on a clean scan list, opens a full-height detail view
+ * when a thread is selected, and advances automatically to the next notification once handled.
  */
 export function NeedsYouSheet() {
   const navigation = useNavigation();
@@ -100,134 +101,51 @@ export function NeedsYouSheet() {
   const actions = useThreadListActions();
   const notice = useThreadUndoNotice();
   const [section, setSection] = useState<InboxSection>("Inbox");
-  const [stored, setRow] = useState(NO_OPEN_ROW);
+  const [stored, setRow] = useState<InboxOpenRow>(INITIAL_SCAN_ROW);
+  const waitingThreads = useAtomValue(threadsNeedingYouAtom);
+  const finishedThreads = useAtomValue(finishedUnreadThreadsAtom);
+  const activeWorkGroups = useAtomValue(inboxWorkAtom);
+  const snoozedThreads = useAtomValue(snoozedThreadsAtom);
+  const composerErrors = useAtomValue(threadComposerErrorsAtom);
   const { row, waiting, finished, shortcuts, select, reveal } = inboxRows(
     stored,
-    useAtomValue(threadsNeedingYouAtom),
-    useAtomValue(finishedUnreadThreadsAtom),
+    waitingThreads,
+    finishedThreads,
     "mobile",
-    useAtomValue(threadComposerErrorsAtom),
+    composerErrors,
   );
   if (row !== stored) setRow(row);
-  const manual = useRef<string | null>(null);
-  const toggle = (key: string) => {
-    const open = key === row.open ? null : key;
-    manual.current = open;
-    setRow(select(open, true));
-  };
+  const allWorkGroups = combineWorkGroups(activeWorkGroups, snoozedThreads);
+  const tabSummary = needsYouTabSummary(waiting.length, finished.length, allWorkGroups);
+  const activeEntry =
+    section === "Inbox" && row.open != null
+      ? (waiting.find((entry) => entry.key === row.open) ??
+        finished.find((entry) => entry.key === row.open) ??
+        null)
+      : null;
+
   const scroll = useRef<ComponentRef<typeof ScreenScrollView>>(null);
   const scrollOffset = useRef(0);
-  const content = useRef<ViewInstance>(null);
-  const [anchor, setAnchor] = useState<{
-    key: string;
-    card: ViewInstance;
-    measure: ReturnType<typeof anchorInboxRow>;
-  }>();
-  const [spacing, setSpacing] = useState<{ paddingTop: number; paddingBottom: number }>();
-  if (anchor && anchor.key !== row.open) {
-    setAnchor(undefined);
-    setSpacing(undefined);
-  }
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- keep the native editor at its measured position as other rows disappear
-  useLayoutEffect(() => {
-    if (anchor && content.current && row.keys.includes(anchor.key)) {
-      setSpacing(anchor.measure(content.current));
-    }
-  }, [anchor, row.keys]);
-  const rowMotion =
-    reduceMotion || anchor
-      ? {}
-      : {
-          layout: THREAD_LIST_ROW_LAYOUT,
-          entering: ENTER,
-          exiting: EXIT,
-        };
-
-  // The sheet's glass bar on iOS covers the top of the list; Android draws it above.
-  const barHeight = useRef(0);
-  const viewportHeight = useRef(0);
-  // An automatic successor starts under the bar. For a tap, reveal only the clipped
-  // part of the row. A long answer still starts at the top.
-  const showRow = ({ currentTarget }: LayoutChangeEvent) => {
-    const list = content.current;
-    if (list === null || viewportHeight.current === 0) return;
-    // React Native types it as a handle, but the new architecture passes the view.
-    const card = (currentTarget as unknown as ViewInstance).getBoundingClientRect();
-    const bounds = list.getBoundingClientRect();
-    const top = card.top - bounds.top - barHeight.current;
-    const end = LIST_PADDING_TOP + bounds.height + paddingBottom - viewportHeight.current;
-    const bottom =
-      LIST_PADDING_TOP + card.bottom - bounds.top + paddingBottom - viewportHeight.current;
-    const target = manual.current === row.open ? Math.max(scrollOffset.current, bottom) : top;
-    scroll.current?.scrollTo({
-      y: Math.max(-barHeight.current, Math.min(top, target, end)),
-      animated: !reduceMotion,
-    });
-  };
-
   const scrollBy = (distance: number, animated: boolean) =>
-    scroll.current?.scrollTo({ y: scrollOffset.current + distance, animated });
-  const renderRow = ({ key, thread, waiting: pending }: (typeof waiting)[number]) => {
-    const Row = pending ? WaitingThreadRow : FinishedThreadRow;
-    return (
-      <Animated.View
-        key={key}
-        {...rowMotion}
-        className="overflow-hidden"
-        // Keep listening while closed. Fabric can otherwise skip a second expansion to the same height.
-        onLayout={(event) => {
-          if (!anchor && key === row.jumpedTo) showRow(event);
-        }}
-        onFocusCapture={(event) => {
-          if (content.current && key === row.open) {
-            const card = event.currentTarget as unknown as ViewInstance;
-            setAnchor({ key, card, measure: anchorInboxRow(content.current, card) });
-          }
-        }}
-        onBlurCapture={() => {
-          setAnchor(undefined);
-          setSpacing(undefined);
-        }}
-      >
-        <Row
-          thread={thread}
-          actions={actions}
-          open={key === row.open}
-          onToggle={() => toggle(key)}
-          onGrow={(height) => scrollBy(height, false)}
-        />
-      </Animated.View>
-    );
+    scroll.current?.scrollTo({ y: Math.max(0, scrollOffset.current + distance), animated });
+
+  const openDetail = (key: string) => {
+    Keyboard.dismiss();
+    setRow(select(key, true));
+    scroll.current?.scrollTo({ y: 0, animated: false });
   };
-  const revealSend = useEffectEvent((keyboardTop: number) => {
-    if (!anchor || !navigation.isFocused()) return;
-    const clipped = anchor.card.getBoundingClientRect().bottom - keyboardTop;
-    if (clipped > 0) scrollBy(Math.min(clipped, SEND_BUTTON_SPACE), !reduceMotion);
-  });
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- native insets reveal the input, but may leave the send button behind the keyboard
-  useEffect(() => {
-    // The keyboard can report another show event when its suggestion bar changes height.
-    let shown = false;
-    const show = Keyboard.addListener("keyboardDidShow", (event) => {
-      if (!shown) revealSend(event.endCoordinates.screenY);
-      shown = true;
-    });
-    const hide = Keyboard.addListener("keyboardDidHide", () => {
-      shown = false;
-    });
-    return () => {
-      show.remove();
-      hide.remove();
-    };
-  }, []);
-  const editing =
-    anchor &&
-    (waiting.find((entry) => entry.key === anchor.key) ??
-      finished.find((entry) => entry.key === anchor.key));
+
+  const closeDetail = () => {
+    Keyboard.dismiss();
+    setRow(select(null, false));
+  };
+
+  const rowMotion = reduceMotion ? {} : { entering: ENTER, exiting: EXIT };
+
   return (
     <View collapsable={false} className="flex-1 bg-sheet">
       <SheetHeader
-        title={editing?.thread.title ?? "Needs you"}
+        title="Needs you"
         onClose={() => navigation.goBack()}
         trailing={
           notice || shortcuts.length > 0 ? (
@@ -279,21 +197,12 @@ export function NeedsYouSheet() {
       />
       <ScreenContent avoidsKeyboard>
         <ScreenScrollView
-          key={section}
+          key={activeEntry ? `detail:${activeEntry.key}` : `section:${section}`}
           ref={scroll}
           style={{ flex: 1 }}
           contentInsetAdjustmentBehavior="automatic"
           automaticallyAdjustKeyboardInsets
-          // Without it, a row scrolled to the top of the list ends up under the sheet's bar.
           scrollToOverflowEnabled
-          onLayout={({ nativeEvent }) => {
-            viewportHeight.current = nativeEvent.layout.height;
-          }}
-          onTouchStart={() => {
-            manual.current = null;
-            if (row.jumpedTo !== null) setRow({ ...row, jumpedTo: null });
-          }}
-          // As in SheetFormScrollView: "handled" loses taps in an iOS sheet while the keyboard is up.
           keyboardShouldPersistTaps={Platform.OS === "ios" ? "always" : "handled"}
           keyboardDismissMode={Platform.OS === "ios" ? "interactive" : "none"}
           scrollEventThrottle={16}
@@ -301,134 +210,232 @@ export function NeedsYouSheet() {
             scrollOffset.current = nativeEvent.contentOffset.y;
           }}
           contentContainerStyle={{
-            // UIKit clamps the keyboard's scroll offset if the list shrinks below the viewport.
-            minHeight: anchor ? "100%" : undefined,
             paddingHorizontal: 16,
-            paddingTop: LIST_PADDING_TOP + (spacing?.paddingTop ?? 0),
-            paddingBottom: paddingBottom + (spacing?.paddingBottom ?? 0),
+            paddingTop: LIST_PADDING_TOP,
+            paddingBottom,
           }}
         >
-          <View ref={content} collapsable={false} className="gap-6">
-            <View className="flex-row rounded-full bg-subtle-strong p-1">
-              {inboxSections.map(({ value, label }) => (
-                <Pressable
-                  key={value}
-                  accessibilityRole={Platform.OS === "ios" ? "button" : "tab"}
-                  accessibilityLabel={label}
-                  accessibilityState={{ selected: section === value }}
-                  className={cn(
-                    "min-h-[48px] flex-1 items-center justify-center rounded-full active:opacity-60",
-                    section === value && "bg-primary",
-                  )}
-                  onPress={() => {
-                    if (value === section) return;
-                    Keyboard.dismiss();
-                    setAnchor(undefined);
-                    setSpacing(undefined);
-                    setSection(value);
+          {activeEntry ? (
+            <MobileInboxDetail
+              entry={activeEntry}
+              actions={actions}
+              onBack={closeDetail}
+              onGrow={(height) => scrollBy(height, false)}
+            />
+          ) : (
+            <View className="gap-5">
+              <View className="flex-row rounded-full bg-subtle-strong p-1">
+                {inboxSections.map(({ value, label }) => {
+                  const selected = section === value;
+                  const count =
+                    value === "Inbox"
+                      ? tabSummary.inboxWaiting > 0
+                        ? tabSummary.inboxWaiting
+                        : tabSummary.inboxFinished
+                      : value === "Work"
+                        ? tabSummary.workFailed > 0
+                          ? tabSummary.workFailed
+                          : tabSummary.workTotal
+                        : 0;
+                  const display = count > 0 ? `${label} (${count})` : label;
+                  return (
+                    <Pressable
+                      key={value}
+                      accessibilityRole={Platform.OS === "ios" ? "button" : "tab"}
+                      accessibilityLabel={display}
+                      accessibilityState={{ selected }}
+                      className={cn(
+                        "min-h-[48px] flex-1 items-center justify-center rounded-full px-2 active:opacity-60",
+                        selected && "bg-primary",
+                      )}
+                      onPress={() => {
+                        if (value === section) return;
+                        Keyboard.dismiss();
+                        setSection(value);
+                      }}
+                    >
+                      <Text
+                        textRole="footnote"
+                        numberOfLines={1}
+                        className={
+                          selected ? "font-t3-medium text-primary-foreground" : "text-foreground"
+                        }
+                      >
+                        {display}
+                      </Text>
+                    </Pressable>
+                  );
+                })}
+              </View>
+              {section === "Updates" ? (
+                <InboxUpdates />
+              ) : section === "Work" ? (
+                <InboxWork
+                  actions={actions}
+                  onDecision={(thread) => {
+                    setRow(reveal(thread));
+                    setSection("Inbox");
                   }}
-                >
-                  <Text
-                    textRole="footnote"
-                    className={
-                      section === value
-                        ? "font-t3-medium text-primary-foreground"
-                        : "text-foreground"
-                    }
-                  >
-                    {label}
-                  </Text>
-                </Pressable>
-              ))}
-            </View>
-            {section === "Updates" ? (
-              <InboxUpdates />
-            ) : section === "Work" ? (
-              <InboxWork
-                actions={actions}
-                onDecision={(thread) => {
-                  manual.current = null;
-                  setRow(reveal(thread));
-                  setSection("Inbox");
-                }}
-              />
-            ) : (
-              <>
-                {waiting.length + finished.length === 0 ? (
-                  <Animated.View entering={rowMotion.entering}>
-                    <EmptyState
-                      variant="plain"
-                      title="Nothing needs you"
-                      detail="When a thread asks a question, needs an approval or finishes, it shows here."
-                    />
-                  </Animated.View>
-                ) : null}
-                {waiting.length === 0 ? null : (
-                  <ListSection separated title={`Waiting for you (${waiting.length})`}>
-                    {waiting.map(renderRow)}
-                  </ListSection>
-                )}
-                {finished.length === 0 ? null : (
-                  <Animated.View layout={rowMotion.layout} className="overflow-hidden">
-                    <ListSection separated title={`Finished (${finished.length})`}>
-                      {finished.map(renderRow)}
+                />
+              ) : (
+                <>
+                  {waiting.length + finished.length === 0 ? (
+                    <Animated.View entering={rowMotion.entering}>
+                      <EmptyState
+                        variant="plain"
+                        title="Nothing needs you"
+                        detail="When a thread asks a question, needs an approval or finishes, it shows here."
+                      />
+                    </Animated.View>
+                  ) : null}
+                  {waiting.length === 0 ? null : (
+                    <ListSection separated title={`Waiting for you (${waiting.length})`}>
+                      {waiting.map(({ key, thread }) => {
+                        const approval = resolveThreadRequest(thread) === "approval";
+                        return (
+                          <NeedsYouRowHeader
+                            key={key}
+                            thread={thread}
+                            actions={actions}
+                            dotTone="warning"
+                            since={new Date(waitingSince(thread)).toISOString()}
+                            status={
+                              <Text
+                                textRole="footnote"
+                                className={
+                                  approval
+                                    ? "font-t3-medium text-warning-foreground"
+                                    : "font-t3-medium text-adaptive-indigo-600-300"
+                                }
+                              >
+                                {approval ? "Approval · " : "Question · "}
+                              </Text>
+                            }
+                            onToggle={() => openDetail(key)}
+                          />
+                        );
+                      })}
                     </ListSection>
-                  </Animated.View>
-                )}
-              </>
-            )}
-          </View>
+                  )}
+                  {finished.length === 0 ? null : (
+                    <ListSection separated title={`Finished (${finished.length})`}>
+                      {finished.map(({ key, thread }) => {
+                        const threadKey = scopedThreadKey(thread.environmentId, thread.id);
+                        const sendError = composerErrors[threadKey]?.message;
+                        return (
+                          <View key={key}>
+                            <NeedsYouRowHeader
+                              thread={thread}
+                              actions={actions}
+                              dotTone="muted"
+                              since={thread.latestRun?.completedAt}
+                              onToggle={() => openDetail(key)}
+                            />
+                            {sendError === undefined ? null : (
+                              <Text
+                                textRole="footnote"
+                                accessibilityRole="alert"
+                                className="px-4 pb-3 text-danger-foreground"
+                              >
+                                {sendError}
+                              </Text>
+                            )}
+                          </View>
+                        );
+                      })}
+                    </ListSection>
+                  )}
+                </>
+              )}
+            </View>
+          )}
         </ScreenScrollView>
       </ScreenContent>
-      <NativeLayoutObserver
-        onChange={({ safeArea }) => {
-          barHeight.current = safeArea.top;
-        }}
-      />
     </View>
   );
 }
 
-/** Only the open row asks the model for replies. */
-function FinishedThreadRow({
-  thread,
+function MobileInboxDetail({
+  entry,
   actions,
-  open,
-  onToggle,
+  onBack,
   onGrow,
 }: {
-  thread: EnvironmentThreadShell;
-  actions: InboxActions;
-  open: boolean;
-  onToggle: () => void;
-  /** What stands above the focused field's lower edge grew by this much, or shrank. */
-  onGrow: (height: number) => void;
+  readonly entry: { key: string; thread: EnvironmentThreadShell; waiting: boolean };
+  readonly actions: InboxActions;
+  readonly onBack: () => void;
+  readonly onGrow: (height: number) => void;
 }) {
-  const threadKey = scopedThreadKey(thread.environmentId, thread.id);
+  const { thread, waiting } = entry;
+  const { environmentId, projectId, id: threadId } = thread;
+  const project = useProject({ environmentId, projectId });
+  const configs = useServerConfigs();
+  const config = configs.get(environmentId);
+  const host = configs.size > 1 ? config?.environment.label : undefined;
+  const model = inboxModelName(thread, config?.providers);
+  const approval = waiting && resolveThreadRequest(thread) === "approval";
+  const statusLabel = approval ? "Approval" : waiting ? "Question" : "Finished";
+  const timestamp = waiting
+    ? new Date(waitingSince(thread)).toISOString()
+    : thread.latestRun?.completedAt;
+  const threadKey = scopedThreadKey(environmentId, threadId);
   const sendError = useAtomValue(threadComposerErrorsAtom, (errors) => errors[threadKey]?.message);
+
   return (
-    <View>
-      <NeedsYouRowHeader
-        thread={thread}
-        actions={actions}
-        since={thread.latestRun?.completedAt}
-        open={open}
-        onToggle={onToggle}
-      />
-      {sendError === undefined ? null : (
-        <Text
-          textRole="footnote"
-          accessibilityRole="alert"
-          className="px-4 pb-3 text-danger-foreground"
+    <View className="gap-4">
+      <View className="flex-row items-center justify-between gap-2">
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel="Back to Inbox list"
+          onPress={onBack}
+          className="min-h-[44px] flex-row items-center gap-1.5 rounded-full bg-subtle-strong px-3.5 active:opacity-70 android:min-h-[48px]"
         >
+          <SymbolView name="chevron.left" size={14} tintColorClassName="accent-foreground" />
+          <Text textRole="footnote" className="font-t3-medium text-foreground">
+            Inbox
+          </Text>
+        </Pressable>
+        <NeedsYouTriageMenuButton thread={thread} actions={actions} />
+      </View>
+
+      <View className="gap-1">
+        <Text textRole="headline" className="font-t3-semibold text-foreground">
+          {thread.title}
+        </Text>
+        <Text textRole="footnote" className="text-foreground-muted">
+          <Text
+            textRole="footnote"
+            className={
+              approval
+                ? "font-t3-medium text-warning-foreground"
+                : waiting
+                  ? "font-t3-medium text-adaptive-indigo-600-300"
+                  : "font-t3-medium text-foreground-muted"
+            }
+          >
+            {statusLabel}
+          </Text>
+          {project ? ` · ${project.title}` : ""}
+          {model ? ` · ${model}` : ""}
+          {host ? ` · ${host}` : ""}
+          {timestamp ? " · " : ""}
+          {timestamp ? <RelativeTime timestamp={timestamp} /> : null}
+        </Text>
+      </View>
+
+      {sendError === undefined ? null : (
+        <Text textRole="footnote" accessibilityRole="alert" className="text-danger-foreground">
           {sendError}
         </Text>
       )}
-      {open ? (
+
+      {waiting ? (
+        <WaitingThreadDetail thread={thread} onGrow={onGrow} />
+      ) : (
         <SecondTapGuard>
           <FinishedAnswer thread={thread} onGrow={onGrow} />
         </SecondTapGuard>
-      ) : null}
+      )}
     </View>
   );
 }
@@ -450,7 +457,6 @@ function FinishedAnswer({
   );
   const { lastAssistant } = latestExchange(turnItemMessages(items));
   const draft = useComposerDraft(threadKey);
-  // The thread's composer uploads files, resolves context and starts a fresh session.
   const needsComposer =
     draft.attachments.length > 0 || draft.context !== undefined || draft.freshContext === true;
   const command = replyIsComposerCommand(draft.text);
@@ -472,7 +478,6 @@ function FinishedAnswer({
   const send = (text: string) => {
     const { commandId, messageId, createdAt } = makeQueuedMessageMetadata();
     clearThreadComposerError(threadKey);
-    // The queued message takes the thread off the list at once, so a failure is kept outside the row.
     const queued = enqueueThreadOutboxMessage({
       environmentId,
       threadId,
@@ -480,7 +485,6 @@ function FinishedAnswer({
       commandId: CommandId.make(commandId),
       text,
       attachments: [],
-      // Picked in the composer for the next message, which this is.
       ...(draft.modelSelection ? { modelSelection: draft.modelSelection } : {}),
       ...(draft.runtimeMode ? { runtimeMode: draft.runtimeMode } : {}),
       createdAt,
@@ -488,13 +492,11 @@ function FinishedAnswer({
     clearComposerDraftContent(threadKey);
     queued.then(
       () => {
-        // Otherwise a kill before the delayed save brings the sent draft back.
         flushComposerDrafts().catch((error) => {
           console.warn("[needs-you] failed to persist a sent draft", error);
         });
       },
       () => {
-        // The text is back in memory even if it cannot be saved either.
         mergeComposerDraftContent(threadKey, { text, attachments: [] }).catch(() => {});
         setThreadComposerError(threadKey, "Couldn't save your reply. Try again.");
       },
@@ -502,26 +504,27 @@ function FinishedAnswer({
   };
 
   return (
-    <View className="gap-3 px-4 pb-4">
+    <View className="gap-3">
       {lastAssistant === undefined ? (
         <Text textRole="footnote" className="text-foreground-muted">
           Loading…
         </Text>
       ) : (
-        <ScrollView
-          ref={answer}
-          nestedScrollEnabled
-          style={{ maxHeight: ANSWER_MAX_HEIGHT }}
-          onScrollBeginDrag={() => {
-            reading.current = true;
-          }}
-          // A long answer opens at its end, where the agent says what it needs next.
-          onContentSizeChange={() => {
-            if (!reading.current) answer.current?.scrollToEnd({ animated: false });
-          }}
-        >
-          <ThreadMarkdown thread={thread} markdown={lastAssistant} />
-        </ScrollView>
+        <View className="rounded-2xl bg-grouped-card p-3.5">
+          <ScrollView
+            ref={answer}
+            nestedScrollEnabled
+            style={{ maxHeight: ANSWER_MAX_HEIGHT }}
+            onScrollBeginDrag={() => {
+              reading.current = true;
+            }}
+            onContentSizeChange={() => {
+              if (!reading.current) answer.current?.scrollToEnd({ animated: false });
+            }}
+          >
+            <ThreadMarkdown thread={thread} markdown={lastAssistant} />
+          </ScrollView>
+        </View>
       )}
       {needsComposer ? (
         <Text textRole="footnote" className="text-foreground-muted">
@@ -531,7 +534,6 @@ function FinishedAnswer({
         </Text>
       ) : (
         <View
-          // The field stays where it is above the keyboard while suggestions come and go.
           onLayout={({ nativeEvent }) => {
             const grown = nativeEvent.layout.height - replyHeight.current;
             replyHeight.current = nativeEvent.layout.height;
@@ -577,7 +579,7 @@ function FinishedAnswer({
           Open the thread to run this command.
         </Text>
       ) : null}
-      <View className="flex-row flex-wrap justify-end gap-2">
+      <View className="flex-row flex-wrap justify-between gap-2 pt-1">
         <Button
           tone="text"
           label="Mark as read"

@@ -1,6 +1,5 @@
 /* oxlint-disable t3code/no-untranslated-copy -- fork text stays English */
 import { useAtomValue } from "@effect/atom-react";
-import { waitingSince } from "@t3tools/client-runtime/state/needs-you";
 import {
   isPendingUserInputOptionSelected,
   type PendingUserInputDraftAnswer,
@@ -15,7 +14,6 @@ import type {
   ThreadPendingUserInput,
   ThreadUserInputQuestion,
 } from "@t3tools/client-runtime/state/thread-requests";
-import { resolveThreadRequest } from "@t3tools/client-runtime/state/thread-status";
 import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
 import { type ReactNode, useRef, useState } from "react";
 import { View } from "react-native";
@@ -28,12 +26,7 @@ import { childThreadApprovalsAtom, environmentThreadDetails } from "../../state/
 import { useThreadRequests } from "../../state/use-selected-thread-requests";
 import { useSelectWorkspaceDetail } from "../layout/workspace/useSelectWorkspaceDetail";
 import { ChildApproval } from "./ChildThreadApprovals";
-import {
-  type InboxActions,
-  NeedsYouRowHeader,
-  SecondTapGuard,
-  ThreadMarkdown,
-} from "./NeedsYouRow";
+import { SecondTapGuard, ThreadMarkdown } from "./NeedsYouRow";
 import { PendingApprovalCard } from "./PendingApprovalCard";
 import { type FocusedAnswer, QuestionAnswerSuggestions } from "./QuestionAnswerSuggestions";
 import { QuestionAttachments } from "./QuestionAttachments";
@@ -42,43 +35,15 @@ import { useQuestionOptionPress } from "./useQuestionOptionPress";
 type ThreadRequests = ReturnType<typeof useThreadRequests>;
 type Submit = (command: Promise<unknown>) => Promise<void>;
 
-/** Fork: a thread that waits on the user. Only the open one loads its requests. */
-export function WaitingThreadRow(props: {
+/** Fork: renders the selected waiting thread's requests in the full-height detail view. */
+export function WaitingThreadDetail(props: {
   readonly thread: EnvironmentThreadShell;
-  readonly actions: InboxActions;
-  readonly open: boolean;
-  readonly onToggle: () => void;
   /** Suggestions appeared under the focused field and pushed the rest down by this much. */
   readonly onGrow: (height: number) => void;
 }) {
-  const { thread, open } = props;
-  const approval = resolveThreadRequest(thread) === "approval";
   return (
-    <View>
-      <NeedsYouRowHeader
-        thread={thread}
-        actions={props.actions}
-        since={new Date(waitingSince(thread)).toISOString()}
-        status={
-          <Text
-            textRole="footnote"
-            className={
-              approval
-                ? "font-t3-medium text-warning-foreground"
-                : "font-t3-medium text-adaptive-indigo-600-300"
-            }
-          >
-            {approval ? "Approval · " : "Question · "}
-          </Text>
-        }
-        open={open}
-        onToggle={props.onToggle}
-      />
-      {open ? (
-        <View className="gap-3 px-4 pt-1 pb-4">
-          <NextRequest thread={thread} onGrow={props.onGrow} />
-        </View>
-      ) : null}
+    <View className="gap-3">
+      <NextRequest thread={props.thread} onGrow={props.onGrow} />
     </View>
   );
 }

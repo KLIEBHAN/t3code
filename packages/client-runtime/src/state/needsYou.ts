@@ -167,26 +167,6 @@ export const replyIsComposerCommand = (text: string): boolean =>
     fork: true,
   });
 
-type InboxView = { getBoundingClientRect(): { top: number; bottom: number } };
-
-// Keep the space lost on either side of the editor until it closes. Measure within the
-// list so scrolling and the keyboard moving the viewport never pull the user back.
-export function anchorInboxRow(list: InboxView, card: InboxView) {
-  const space = (list: InboxView) => {
-    const outer = list.getBoundingClientRect();
-    const inner = card.getBoundingClientRect();
-    return { above: inner.top - outer.top, below: outer.bottom - inner.bottom };
-  };
-  const initial = space(list);
-  return (list: InboxView) => {
-    const current = space(list);
-    return {
-      paddingTop: Math.max(0, initial.above - current.above),
-      paddingBottom: Math.max(0, initial.below - current.below),
-    };
-  };
-}
-
 /** The active inbox row. `jumpedTo` asks the client to bring a newly active row into view. */
 export interface InboxOpenRow {
   readonly keys: ReadonlyArray<string>;
@@ -392,8 +372,58 @@ export function inboxRows(
   };
 }
 
+export function resolveActiveInboxKey(
+  keys: ReadonlyArray<string>,
+  open: string | null | undefined,
+): string | null {
+  if (open != null && keys.includes(open)) return open;
+  return keys[0] ?? null;
+}
+
+export function stepInboxRowKey(
+  keys: ReadonlyArray<string>,
+  current: string | null | undefined,
+  delta: -1 | 1,
+): string | null {
+  if (keys.length === 0) return null;
+  const index = current == null ? -1 : keys.indexOf(current);
+  if (index === -1) return delta > 0 ? keys[0]! : keys[keys.length - 1]!;
+  const next = Math.max(0, Math.min(keys.length - 1, index + delta));
+  return keys[next] ?? null;
+}
+
+export function needsYouTabSummary(
+  waitingCount: number,
+  finishedCount: number,
+  workGroups: ReadonlyArray<InboxWorkGroup>,
+) {
+  let workFailed = 0;
+  let workTotal = 0;
+  for (const group of workGroups) {
+    workTotal += group.items.length;
+    if (group.kind === "failed") workFailed += group.items.length;
+  }
+  return {
+    inboxWaiting: waitingCount,
+    inboxFinished: finishedCount,
+    workFailed,
+    workTotal,
+  };
+}
+
 // Fork: both clients show the same short revision and only locally verified PR numbers.
 const PROFILE_WARNING_MS = 36 * 3_600_000;
+const PROFILE_WINDOW_MS = 7 * 86_400_000;
+
+export function profileExpiryRemainingRatio(
+  expiresAt: string | undefined,
+  nowMs: number,
+): number | null {
+  if (!expiresAt) return null;
+  const expiresMs = Date.parse(expiresAt);
+  if (!Number.isFinite(expiresMs)) return null;
+  return Math.max(0, Math.min(1, (expiresMs - nowMs) / PROFILE_WINDOW_MS));
+}
 
 export interface ProfileExpiryPresentation {
   readonly label: string;
@@ -464,6 +494,27 @@ export function deviceUpdateRows(
     };
   };
   return [row("Mac", report.mac), ...(report.iphone ? [row("iPhone", report.iphone)] : [])];
+}
+
+export type DeviceUpdateRow = ReturnType<typeof deviceUpdateRows>[number];
+
+export interface DeviceUpdateStatusBadge {
+  readonly label: string;
+  readonly tone: "info" | "error" | "warning" | "success" | "neutral";
+}
+
+export function deviceUpdateStatusBadge(row: DeviceUpdateRow): DeviceUpdateStatusBadge {
+  if (row.staged) return { label: "Update ready", tone: "info" };
+  if (row.profileExpiry?.tone === "expired") {
+    return { label: row.profileExpiry.label, tone: "error" };
+  }
+  if (row.profileExpiry?.tone === "warning") {
+    return { label: row.profileExpiry.label, tone: "warning" };
+  }
+  if (row.installed === "No installation reported") {
+    return { label: "Not reported", tone: "neutral" };
+  }
+  return { label: "Up to date", tone: "success" };
 }
 
 export function forkUpdateActionState(
