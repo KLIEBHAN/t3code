@@ -51,6 +51,7 @@ packages/contracts/src/threadPullRequest.ts
 packages/contracts/src/orchestrationV2.ts
 apps/server/src/orchestration-v2/Orchestrator.ts
 apps/server/src/orchestration-v2/pullRequestWatch.ts
+apps/server/src/orchestration-v2/pullRequestWatch.test.ts
 apps/server/src/orchestration-v2/PullRequestWatchReactor.ts
 apps/server/src/orchestration-v2/PullRequestWatchReactor.test.ts
 apps/server/src/orchestration-v2/PullRequestWatchRace.fork.test.ts
@@ -88,6 +89,8 @@ apps/mobile/src/features/threads/ThreadDetailScreen.tsx
 apps/mobile/src/features/settings/PromptSuggestionsBetaSection.tsx
 apps/mobile/src/features/settings/PromptSuggestionsBetaSection.test.tsx
 apps/mobile/src/features/settings/ThreadSettingsSections.tsx
+packages/shared/src/orchestrationV2PendingBackgroundWork.ts
+packages/shared/src/orchestrationV2PendingBackgroundWork.test.ts
 packages/shared/src/paletteSearch.ts
 packages/shared/src/paletteSearch.fork.test.ts
 packages/client-runtime/src/state/threadSearch.ts
