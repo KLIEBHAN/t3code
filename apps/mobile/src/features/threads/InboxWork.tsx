@@ -221,7 +221,7 @@ export function InboxWork({
               {visibleProjects.map((project) => (
                 <FilterChip
                   key={project.key}
-                  label={`${project.title} (${project.count})`}
+                  label={`${effectiveFilter.environmentId === null ? project.label : project.title} (${project.count})`}
                   selected={effectiveFilter.projectKey === project.key}
                   onPress={() => setFilter((current) => ({ ...current, projectKey: project.key }))}
                 />

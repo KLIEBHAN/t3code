@@ -585,7 +585,7 @@ function workGroups(
     });
     const canStop = threadRuntimeIsActive(thread.runtime);
     const retryRunId =
-      (status === "failed" || status === "limited") && thread.latestRun !== null
+      (status === "failed" || status === "limited") && thread.latestRun?.status === "failed"
         ? thread.latestRun.runId
         : null;
     const item = {

@@ -53,7 +53,7 @@ export function NeedsYouDialogHost() {
   useEffect(() => {
     const isMac = isMacPlatform(navigator.platform);
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.defaultPrevented || event.altKey || !event.shiftKey) return;
+      if (event.defaultPrevented || event.repeat || event.altKey || !event.shiftKey) return;
       const mod = isMac ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey;
       if (!mod || event.key.toLowerCase() !== "i") return;
       if (

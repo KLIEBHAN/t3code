@@ -492,8 +492,12 @@ function InboxWork({
   const configs = useServerConfigs();
   const projects = useProjects();
   const openPr = useOpenPrLink();
-  const interruptTurn = useAtomCommand(threadEnvironment.interruptTurn);
-  const startTurn = useAtomCommand(threadEnvironment.startTurn);
+  const interruptTurn = useAtomCommand(threadEnvironment.interruptTurn, {
+    reportFailure: false,
+  });
+  const startTurn = useAtomCommand(threadEnvironment.startTurn, {
+    reportFailure: false,
+  });
   const [filter, setFilter] = useState<InboxWorkFilter>(EMPTY_WORK_FILTER);
   const [busyKey, setBusyKey] = useState<string | null>(null);
 
@@ -599,16 +603,26 @@ function InboxWork({
     setBusyKey(null);
   };
 
+  const visibleProjects = options.projects.filter(
+    (project) =>
+      effectiveFilter.environmentId === null ||
+      project.environmentId === effectiveFilter.environmentId,
+  );
   const selectedHostLabel =
     effectiveFilter.environmentId === null
       ? "All machines"
       : (options.hosts.find((host) => host.environmentId === effectiveFilter.environmentId)
           ?.label ?? "All machines");
-  const selectedProjectLabel =
+  const selectedProject =
     effectiveFilter.projectKey === null
+      ? null
+      : (visibleProjects.find((project) => project.key === effectiveFilter.projectKey) ?? null);
+  const selectedProjectLabel =
+    selectedProject === null
       ? "All projects"
-      : (options.projects.find((project) => project.key === effectiveFilter.projectKey)?.label ??
-        "All projects");
+      : effectiveFilter.environmentId === null
+        ? selectedProject.label
+        : selectedProject.title;
 
   return (
     <div className="space-y-4">
@@ -658,7 +672,7 @@ function InboxWork({
             </SelectPopup>
           </Select>
         )}
-        {options.projects.length > 1 && (
+        {visibleProjects.length > 1 && (
           <Select
             value={effectiveFilter.projectKey ?? ALL_FILTER}
             onValueChange={(next) => {
@@ -676,17 +690,12 @@ function InboxWork({
               <SelectItem hideIndicator value={ALL_FILTER}>
                 All projects
               </SelectItem>
-              {options.projects
-                .filter(
-                  (project) =>
-                    effectiveFilter.environmentId === null ||
-                    project.environmentId === effectiveFilter.environmentId,
-                )
-                .map((project) => (
-                  <SelectItem hideIndicator key={project.key} value={project.key}>
-                    {project.label} ({project.count})
-                  </SelectItem>
-                ))}
+              {visibleProjects.map((project) => (
+                <SelectItem hideIndicator key={project.key} value={project.key}>
+                  {effectiveFilter.environmentId === null ? project.label : project.title} (
+                  {project.count})
+                </SelectItem>
+              ))}
             </SelectPopup>
           </Select>
         )}
