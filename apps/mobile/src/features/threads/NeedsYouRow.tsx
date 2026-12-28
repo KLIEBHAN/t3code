@@ -5,6 +5,7 @@ import { inboxModelName } from "@t3tools/client-runtime/state/needs-you";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
 import { type ReactNode, useState } from "react";
 import { Pressable, View } from "react-native";
+import Animated, { FadeIn, ReduceMotion } from "react-native-reanimated";
 
 import { RelativeTime } from "../../components/RelativeTime";
 import { SymbolView } from "../../components/ui/AppSymbol";
@@ -15,6 +16,7 @@ import {
   menuActionsFromAppBarItems,
 } from "../../components/ui/menuActionItems";
 import { resolveMarkdownLinkPresentation } from "../../lib/markdownLinks";
+import { useReduceMotionEnabled } from "../../lib/appState";
 import { SelectableMarkdownText } from "../../native/SelectableMarkdownText";
 import { useOpenPullRequest } from "../../native/useOpenPullRequest";
 import { useProject } from "../../state/entities";
@@ -26,6 +28,8 @@ import { SECOND_TAP_MS } from "./useQuestionOptionPress";
 
 export type InboxActions = ReturnType<typeof useThreadListActions>;
 
+const REVEAL = FadeIn.duration(170).reduceMotion(ReduceMotion.System);
+
 export function NeedsYouRowHeader(props: {
   readonly thread: EnvironmentThreadShell;
   readonly actions: InboxActions;
@@ -36,6 +40,7 @@ export function NeedsYouRowHeader(props: {
   readonly onToggle: () => void;
 }) {
   const { environmentId, projectId, id: threadId, title } = props.thread;
+  const reduceMotion = useReduceMotionEnabled();
   const project = useProject({ environmentId, projectId });
   const navigation = useNavigation();
   const { titleMenu, customSnooze, serverConfig } = useThreadTriageMenu(
@@ -82,13 +87,24 @@ export function NeedsYouRowHeader(props: {
           {props.since ? <RelativeTime timestamp={props.since} /> : null}
         </Text>
       </View>
-      <SymbolView
-        name={props.open ? "chevron.up" : "chevron.down"}
-        size={14}
-        tintColorClassName="accent-chevron"
-        type="monochrome"
-        weight="semibold"
-      />
+      <Animated.View
+        accessibilityElementsHidden
+        importantForAccessibility="no-hide-descendants"
+        style={{
+          transform: [{ rotate: props.open ? "180deg" : "0deg" }],
+          transitionProperty: "transform",
+          transitionDuration: reduceMotion ? 0 : 180,
+          transitionTimingFunction: "ease-out",
+        }}
+      >
+        <SymbolView
+          name="chevron.down"
+          size={14}
+          tintColorClassName="accent-chevron"
+          type="monochrome"
+          weight="semibold"
+        />
+      </Animated.View>
     </Pressable>
   );
   return (
@@ -147,12 +163,14 @@ export function ThreadMarkdown({
  */
 export function SecondTapGuard({ children }: { children: ReactNode }) {
   const [shownAt] = useState(Date.now);
+  const reduceMotion = useReduceMotionEnabled();
   return (
-    <View
+    <Animated.View
+      entering={reduceMotion ? undefined : REVEAL}
       className="gap-3"
       onStartShouldSetResponderCapture={() => Date.now() - shownAt < SECOND_TAP_MS}
     >
       {children}
-    </View>
+    </Animated.View>
   );
 }

@@ -4,7 +4,7 @@ import { scopeProjectRef, scopeThreadRef } from "@t3tools/client-runtime/environ
 import { formatRelativeTimeLabel } from "@t3tools/client-runtime/relative-time";
 import {
   canSettleFromInbox,
-  desktopInboxRows,
+  inboxRows,
   inboxModelName,
   inboxSettlementWarning,
   NO_OPEN_ROW,
@@ -80,10 +80,11 @@ export function NeedsYouDialog() {
   const { settleThread, snoozeThread } = useThreadActions();
   const notice = useThreadUndoNotice((s) => s.notice);
   const [stored, setRow] = useState(NO_OPEN_ROW);
-  const { row, waiting, finished, newCount, showNew } = desktopInboxRows(
+  const { row, waiting, finished, newCount, showNew } = inboxRows(
     stored,
     useAtomValue(threadsNeedingYouAtom),
     useAtomValue(finishedUnreadThreadsAtom),
+    "desktop",
   );
   if (row !== stored) setRow(row);
   const router = useRouter();
@@ -143,9 +144,14 @@ export function NeedsYouDialog() {
             <DialogTitle>Needs you</DialogTitle>
             <div className="flex flex-1" aria-live="polite" aria-atomic="true">
               {newCount > 0 ? (
-                <Button size="sm" variant="secondary" onClick={() => setRow(showNew())}>
-                  <InboxIcon className="max-sm:hidden" /> Show {newCount} new
-                </Button>
+                <div className="motion-safe:transition-opacity motion-safe:duration-150 motion-safe:starting:opacity-0">
+                  <Button size="sm" variant="secondary" onClick={() => setRow(showNew())}>
+                    <InboxIcon className="max-sm:hidden" />
+                    <span key={newCount} className="tabular-nums motion-safe:animate-step-in">
+                      Show {newCount} new
+                    </span>
+                  </Button>
+                </div>
               ) : null}
             </div>
             {notice?.action === "Snoozed" || notice?.action === "Settled" ? (
@@ -161,25 +167,27 @@ export function NeedsYouDialog() {
             Questions, approvals and finished work from all your threads.
           </DialogDescription>
         </DialogHeader>
-        <DialogPanel>
+        <InboxPanel>
           {waiting.length + finished.length === 0 ? (
-            <Empty>
-              <EmptyHeader>
-                <EmptyMedia variant="icon">
-                  <InboxIcon />
-                </EmptyMedia>
-                <EmptyTitle>Nothing needs you</EmptyTitle>
-                <EmptyDescription>
-                  When a thread asks a question, needs an approval or finishes, it shows here.
-                </EmptyDescription>
-              </EmptyHeader>
-            </Empty>
+            <div className="motion-safe:animate-step-in">
+              <Empty>
+                <EmptyHeader>
+                  <EmptyMedia variant="icon">
+                    <InboxIcon />
+                  </EmptyMedia>
+                  <EmptyTitle>Nothing needs you</EmptyTitle>
+                  <EmptyDescription>
+                    When a thread asks a question, needs an approval or finishes, it shows here.
+                  </EmptyDescription>
+                </EmptyHeader>
+              </Empty>
+            </div>
           ) : null}
           <ThreadGroup title="Questions and approvals" count={waiting.length} waiting>
             {waiting.map(({ key, thread }) => (
               <div
                 key={key}
-                className="flex flex-col gap-3"
+                className="flex flex-col gap-3 motion-safe:animate-step-in"
                 ref={key === row.jumpedTo ? showRow : undefined}
               >
                 <ThreadRequests
@@ -196,11 +204,16 @@ export function NeedsYouDialog() {
           <ThreadGroup title="Finished" count={finished.length}>
             <div className="divide-y divide-border overflow-hidden rounded-xl border border-border bg-card">
               {finished.map(({ key, thread }) => (
-                <div key={key} ref={key === row.open ? showRow : undefined}>
+                <div
+                  key={key}
+                  ref={key === row.open ? showRow : undefined}
+                  className="motion-safe:animate-step-in"
+                >
                   <FinishedRow
                     thread={thread}
                     actions={actions(thread)}
                     open={key === row.open}
+                    advancing={row.jumpedTo !== null}
                     onOpenChange={(open) =>
                       setRow({ ...row, open: open ? key : null, jumpedTo: null })
                     }
@@ -210,7 +223,7 @@ export function NeedsYouDialog() {
               ))}
             </div>
           </ThreadGroup>
-        </DialogPanel>
+        </InboxPanel>
         {detail ? (
           <Dialog
             open
@@ -239,6 +252,63 @@ export function NeedsYouDialog() {
         ) : null}
       </DialogPopup>
     </Dialog>
+  );
+}
+
+// Measure the natural content, never the animated wrapper. A short dialog stays centered as
+// rows leave, and an interrupted resize continues from the height already on screen.
+function easeInboxHeight(content: HTMLDivElement | null) {
+  const frame = content?.parentElement;
+  const view = content?.ownerDocument.defaultView;
+  const viewport = frame?.closest<HTMLElement>('[data-slot="scroll-area-viewport"]');
+  if (!content || !frame || !view || !viewport) return;
+  const reduced = view.matchMedia("(prefers-reduced-motion: reduce)");
+  let height = content.offsetHeight;
+  let animation: Animation | undefined;
+  const cancel = () => animation?.cancel();
+  const stop = observeResize(content, () => {
+    const next = content.offsetHeight;
+    if (height === next) return;
+    const from = animation?.playState === "running" ? frame.offsetHeight : height;
+    height = next;
+    cancel();
+    // Let showRow scroll to the full extent immediately, including the dialog padding.
+    if (
+      reduced.matches ||
+      Math.abs(next - from) < 2 ||
+      viewport.scrollHeight > viewport.clientHeight
+    )
+      return;
+    // A manual toggle already animates the panel height. Following every frame with
+    // another transition makes the dialog lag behind the user's click.
+    if (
+      content
+        .getAnimations({ subtree: true })
+        .some((effect) => "transitionProperty" in effect && effect.transitionProperty === "height")
+    )
+      return;
+    animation = frame.animate([{ height: `${from}px` }, { height: `${next}px` }], {
+      duration: 200,
+      easing: "cubic-bezier(0.2, 0, 0, 1)",
+    });
+  });
+  reduced.addEventListener("change", cancel);
+  return () => {
+    stop();
+    cancel();
+    reduced.removeEventListener("change", cancel);
+  };
+}
+
+function InboxPanel({ children }: { children: ReactNode }) {
+  return (
+    <DialogPanel>
+      <div className="overflow-clip">
+        <div ref={easeInboxHeight} className="space-y-4">
+          {children}
+        </div>
+      </div>
+    </DialogPanel>
   );
 }
 
@@ -374,12 +444,14 @@ function FinishedRow({
   thread,
   actions,
   open,
+  advancing,
   onOpenChange,
   onOpenThread,
 }: {
   thread: EnvironmentThreadShell;
   actions: ReactNode;
   open: boolean;
+  advancing: boolean;
   onOpenChange: (open: boolean) => void;
   onOpenThread: (threadRef: ScopedThreadRef) => void;
 }) {
@@ -399,6 +471,7 @@ function FinishedRow({
         />
       }
       open={open}
+      advancing={advancing}
       onOpenChange={onOpenChange}
       onOpenThread={() => onOpenThread(threadRef)}
     />
