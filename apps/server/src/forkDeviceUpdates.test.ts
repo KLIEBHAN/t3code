@@ -1,7 +1,9 @@
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { it } from "@effect/vitest";
 import * as HostProcess from "@t3tools/shared/HostProcess";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
@@ -329,5 +331,37 @@ describe("ForkDeviceUpdates", () => {
       );
       expect(err.reason).toBe("spawn_failed");
     }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "completes action persistence even when the requesting fiber is interrupted mid-spawn",
+    () =>
+      Effect.gen(function* () {
+        const fixture = yield* makeFixture({ stagedMac: true });
+        const enteredSpawn = yield* Deferred.make<void>();
+        const releaseSpawn = yield* Deferred.make<void>();
+        const serviceLayer = makeServiceLayer(fixture, {
+          spawnDetached: () =>
+            Effect.gen(function* () {
+              yield* Deferred.succeed(enteredSpawn, undefined);
+              yield* Deferred.await(releaseSpawn);
+              return 8181;
+            }),
+          isPidAlive: (pid) => pid === 8181,
+        });
+
+        yield* Effect.gen(function* () {
+          const service = yield* ForkDeviceUpdates.ForkDeviceUpdates;
+          const fiber = yield* Effect.forkChild(service.run({ action: "check" }));
+          yield* Deferred.await(enteredSpawn);
+          const interruptFiber = yield* Effect.forkChild(Fiber.interrupt(fiber));
+          yield* Effect.yieldNow;
+          yield* Deferred.succeed(releaseSpawn, undefined);
+          yield* Fiber.await(interruptFiber);
+
+          const after = yield* service.read;
+          expect(after?.control?.activeAction).toBe("check");
+        }).pipe(Effect.provide(serviceLayer));
+      }).pipe(Effect.provide(NodeServices.layer)),
   );
 });

@@ -101,6 +101,9 @@ export const defaultRuntime: ForkDeviceUpdateRuntime = {
         child.on("error", () => {});
         child.once("spawn", () => {
           child.unref();
+          if (typeof child.pid === "number" && child.pid > 0) {
+            defaultRuntime.terminateProcessGroup?.(child.pid);
+          }
         });
       });
     }),
@@ -568,27 +571,33 @@ export const makeForkDeviceUpdates = Effect.fn("ForkDeviceUpdates.make")(functio
                 },
               };
 
-        const pid = yield* runtime.spawnDetached(spawnSpec);
-        const pidStart = runtime.readProcessStart?.(pid) ?? undefined;
-        const storedEntry: StoredUiAction =
-          pidStart === undefined
-            ? { runId, action, pid, startedAt }
-            : { runId, action, pid, startedAt, pidStart };
+        return yield* Effect.uninterruptible(
+          Effect.gen(function* () {
+            const pid = yield* runtime.spawnDetached(spawnSpec);
+            const pidStart = runtime.readProcessStart?.(pid) ?? undefined;
+            const storedEntry: StoredUiAction =
+              pidStart === undefined
+                ? { runId, action, pid, startedAt }
+                : { runId, action, pid, startedAt, pidStart };
 
-        yield* writeStoredAction(storedEntry).pipe(
-          Effect.tapError(() =>
-            Effect.sync(() => {
-              runtime.terminateProcessGroup?.(pid);
-            }),
-          ),
-          Effect.mapError((cause) => new ForkDeviceUpdateError({ reason: "spawn_failed", cause })),
+            yield* writeStoredAction(storedEntry).pipe(
+              Effect.onError(() =>
+                Effect.sync(() => {
+                  runtime.terminateProcessGroup?.(pid);
+                }),
+              ),
+              Effect.mapError(
+                (cause) => new ForkDeviceUpdateError({ reason: "spawn_failed", cause }),
+              ),
+            );
+
+            return {
+              started: true,
+              status: "started" as const,
+              message: startedMessage(action),
+            };
+          }),
         );
-
-        return {
-          started: true,
-          status: "started" as const,
-          message: startedMessage(action),
-        };
       }),
     );
   });
