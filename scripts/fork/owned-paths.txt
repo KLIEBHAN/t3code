@@ -142,6 +142,8 @@ packages/client-runtime/package.json
 packages/client-runtime/src/state/needsYou.ts
 apps/web/src/state/needsYou.ts
 apps/web/src/components/needsYou/
+apps/web/src/components/workflows/WorkflowThreadPane.tsx
+apps/web/src/lib/sideChatPane.ts
 apps/web/src/components/LazyRootDialogs.tsx
 apps/web/src/components/chat/ChildThreadApprovals.tsx
 apps/web/src/routes/__root.tsx
