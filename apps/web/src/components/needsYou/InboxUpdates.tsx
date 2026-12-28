@@ -77,8 +77,8 @@ function HostUpdates({
       const running = runningThreadsOnEnvironment(readThreadShells(), environmentId);
       const warning =
         running > 0
-          ? `${running === 1 ? "1 thread is" : `${running} threads are`} currently running on ${label}. Restarting interrupts them until T3 Code (Fork) starts again.`
-          : `No threads are currently running on ${label}.`;
+          ? `${running === 1 ? "1 thread is" : `${running} threads are`} currently running in ${label}. Restarting interrupts them and any other loaded profiles on this Mac until T3 Code (Fork) starts again.`
+          : `No threads are running in ${label}. Restarting replaces the app bundle and also restarts any other loaded profiles on this Mac.`;
       const confirmed = await requestConfirmDialog(
         `Restart ${label} to install the staged update?\n${warning}`,
         { variant: running > 0 ? "destructive" : "default" },

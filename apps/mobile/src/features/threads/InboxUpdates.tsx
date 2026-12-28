@@ -21,6 +21,7 @@ import { Button } from "../../components/ui/Button";
 import * as Dialog from "../../components/ui/Dialog";
 import { EmptyState } from "../../components/ui/EmptyState";
 import { ListSection } from "../../components/ui/ListSection";
+import { useNowMinuteMs } from "../../lib/clock";
 import { useServerConfigs } from "../../state/entities";
 import { useEnvironmentConnection } from "../../state/presentation";
 import { useEnvironmentQuery } from "../../state/query";
@@ -68,6 +69,7 @@ function HostUpdates({
   });
   const [submitting, setSubmitting] = useState<ForkDeviceUpdateAction | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  const nowMs = useNowMinuteMs();
   const host = config.environment.label;
   const actions = forkUpdateActionState(data, canMaintain);
   const activeAction = actions.activeAction;
@@ -96,6 +98,11 @@ function HostUpdates({
       );
       return;
     }
+    if (!result.value.started) {
+      Dialog.alert(host, result.value.message);
+      refresh();
+      return;
+    }
     setNotice(result.value.message);
     refresh();
   };
@@ -111,8 +118,8 @@ function HostUpdates({
     );
     const message =
       running > 0
-        ? `${running === 1 ? "1 thread is" : `${running} threads are`} currently running on ${host}. Restarting interrupts them until T3 Code (Fork) starts again.`
-        : `No threads are currently running on ${host}. Restart T3 Code (Fork) now to install the staged update?`;
+        ? `${running === 1 ? "1 thread is" : `${running} threads are`} currently running in ${host}. Restarting interrupts them and any other loaded profiles on this Mac until T3 Code (Fork) starts again.`
+        : `No threads are running in ${host}. Restarting replaces the app bundle and also restarts any other loaded profiles on this Mac.`;
     Dialog.confirm({
       title: `Restart ${host}?`,
       message,
@@ -195,7 +202,7 @@ function HostUpdates({
           {status}
         </Text>
       ) : (
-        deviceUpdateRows(data).map((row) => (
+        deviceUpdateRows(data, nowMs).map((row) => (
           <View key={row.device} className="gap-1.5 px-4 py-3">
             <View className="flex-row items-center gap-2">
               <View accessibilityElementsHidden importantForAccessibility="no-hide-descendants">

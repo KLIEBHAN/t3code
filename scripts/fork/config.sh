@@ -195,6 +195,30 @@ print(int(dt.timestamp()))
 ' "$raw" 2>/dev/null || true
 }
 
+# Runs $2.. in its own process group with a $1-second deadline (exits 124 on timeout).
+fork_run_with_timeout() {
+  perl -MPOSIX=WNOHANG -e '
+    my ($t, @cmd) = @ARGV;
+    my $pid = fork();
+    die "fork: $!" unless defined $pid;
+    if ($pid == 0) { setpgrp(0, 0); exec @cmd or die "exec: $!"; }
+    my $timed_out = 0;
+    my $stop = sub {
+      kill "TERM", -$pid;
+      my $end = time + 5;
+      while (time < $end) { last if waitpid($pid, WNOHANG) == $pid; select(undef, undef, undef, 0.1); }
+      kill "KILL", -$pid;
+    };
+    $SIG{ALRM} = sub { $timed_out = 1; $stop->(); };
+    $SIG{TERM} = $SIG{INT} = sub { $stop->(); exit 143; };
+    alarm($t);
+    waitpid($pid, 0);
+    alarm(0);
+    exit(124) if $timed_out;
+    exit($? == -1 ? 1 : ($? & 127 ? 128 + ($? & 127) : $? >> 8));
+  ' "$@"
+}
+
 # Resolves a paired physical iOS device UDID via devicectl.
 # With $1, matches exact UDID or name; without $1, succeeds only if exactly one paired physical iOS device exists.
 fork_ios_resolve_device() {

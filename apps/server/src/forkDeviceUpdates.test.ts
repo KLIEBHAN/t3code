@@ -91,14 +91,21 @@ describe("ForkDeviceUpdates", () => {
         readonly command: string;
         readonly args: ReadonlyArray<string>;
         readonly runId: string | undefined;
+        readonly prefix: string | undefined;
       }> = [];
       let alive = true;
       const serviceLayer = makeServiceLayer(fixture, {
         spawnDetached: ({ command, args, env }) => {
-          spawns.push({ command, args, runId: env.MANUAL_RUN_ID });
-          return 4242;
+          spawns.push({
+            command,
+            args,
+            runId: env.MANUAL_RUN_ID,
+            prefix: env.MANUAL_FILE_PREFIX,
+          });
+          return Effect.succeed(4242);
         },
         isPidAlive: (pid) => pid === 4242 && alive,
+        readProcessStart: (pid) => (pid === 4242 && alive ? "Mon Dec 28 20:00:00 2026" : null),
       });
 
       yield* Effect.gen(function* () {
@@ -114,9 +121,10 @@ describe("ForkDeviceUpdates", () => {
         const started = yield* service.run({ action: "check" });
         expect(started.started).toBe(true);
         expect(spawns).toHaveLength(1);
+        expect(spawns[0]!.prefix).toBe("ui-manual");
         const runId = spawns[0]!.runId!;
         yield* fs.writeFileString(
-          path.join(fixture.stateDir, `manual-progress.${runId}`),
+          path.join(fixture.stateDir, `ui-manual-progress.${runId}`),
           "3|Baut die App (2–3 Minuten) …\n",
         );
 
@@ -129,7 +137,7 @@ describe("ForkDeviceUpdates", () => {
 
         alive = false;
         yield* fs.writeFileString(
-          path.join(fixture.stateDir, `manual-result.${runId}`),
+          path.join(fixture.stateDir, `ui-manual-result.${runId}`),
           "status=waiting version=0.1.19 current=0.1.19 runs=0 host=\n",
         );
         const settled = yield* service.read;
@@ -139,7 +147,9 @@ describe("ForkDeviceUpdates", () => {
           status: "succeeded",
           summary: "Mac update is staged and ready to install.",
         });
-        expect(yield* fs.exists(path.join(fixture.stateDir, `manual-result.${runId}`))).toBe(false);
+        expect(yield* fs.exists(path.join(fixture.stateDir, `ui-manual-result.${runId}`))).toBe(
+          false,
+        );
       }).pipe(Effect.provide(serviceLayer));
     }).pipe(Effect.provide(NodeServices.layer)),
   );
@@ -150,7 +160,7 @@ describe("ForkDeviceUpdates", () => {
       Effect.gen(function* () {
         const fixture = yield* makeFixture({ buildHost: "mac-mini", stagedMac: false });
         const serviceLayer = makeServiceLayer(fixture, {
-          spawnDetached: () => 1234,
+          spawnDetached: () => Effect.succeed(1234),
           isPidAlive: () => false,
         });
 
@@ -166,19 +176,21 @@ describe("ForkDeviceUpdates", () => {
   );
 
   it.effect(
-    "serializes concurrent update triggers and reports unreachable iPhone outcomes accurately",
+    "serializes concurrent update triggers, bounds iPhone runs with a timeout, and reports unreachable outcomes accurately",
     () =>
       Effect.gen(function* () {
         const fs = yield* FileSystem.FileSystem;
         const fixture = yield* makeFixture({ stagedMac: true });
         let spawnCount = 0;
+        let iosCommand = "";
         let iosResultPath = "";
         let alive = true;
         const serviceLayer = makeServiceLayer(fixture, {
           spawnDetached: ({ args }) => {
             spawnCount += 1;
+            iosCommand = args[1] ?? "";
             iosResultPath = args[4] ?? "";
-            return 5151;
+            return Effect.succeed(5151);
           },
           isPidAlive: (pid) => pid === 5151 && alive,
         });
@@ -190,6 +202,7 @@ describe("ForkDeviceUpdates", () => {
             { concurrency: "unbounded" },
           );
           expect(spawnCount).toBe(1);
+          expect(iosCommand).toContain("fork_run_with_timeout 3600");
           expect([first.status, second.status].toSorted()).toEqual(["busy", "started"]);
 
           alive = false;
@@ -202,5 +215,119 @@ describe("ForkDeviceUpdates", () => {
           });
         }).pipe(Effect.provide(serviceLayer));
       }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect("treats a reused PID with a different start time as exited instead of busy", () =>
+    Effect.gen(function* () {
+      const fixture = yield* makeFixture({ stagedMac: true });
+      let processStart = "Mon Dec 28 20:00:00 2026";
+      const serviceLayer = makeServiceLayer(fixture, {
+        spawnDetached: () => Effect.succeed(6161),
+        isPidAlive: (pid) => pid === 6161,
+        readProcessStart: (pid) => (pid === 6161 ? processStart : null),
+      });
+
+      yield* Effect.gen(function* () {
+        const service = yield* ForkDeviceUpdates.ForkDeviceUpdates;
+        expect((yield* service.run({ action: "check" })).started).toBe(true);
+        expect((yield* service.read)?.control?.activeAction).toBe("check");
+
+        processStart = "Mon Dec 28 20:15:00 2026";
+        const afterReuse = yield* service.read;
+        expect(afterReuse?.control?.activeAction).toBeNull();
+        expect(afterReuse?.control?.lastResult?.status).toBe("failed");
+      }).pipe(Effect.provide(serviceLayer));
+    }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "terminates the spawned process group if persisting the action record fails and retains result files when saving completion fails",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const fixture = yield* makeFixture({ stagedMac: true });
+        const terminated: number[] = [];
+        let iosResultPath = "";
+        let alive = true;
+        const hostLayer = Layer.mergeAll(
+          Layer.succeed(HostProcess.Platform, "darwin"),
+          Layer.succeed(HostProcess.HomeDirectory, fixture.root),
+          Layer.succeed(HostProcess.Environment, {
+            FORK_STATE_DIR: fixture.stateDir,
+            FORK_REPO_DIR: fixture.repoDir,
+          }),
+        );
+        let failActionWrites = true;
+        const flakyFsLayer = Layer.succeed(FileSystem.FileSystem, {
+          ...fs,
+          rename: (oldPath, newPath) =>
+            failActionWrites && newPath.endsWith("ui-update-action.json")
+              ? Effect.fail(new Error("simulated rename failure") as never)
+              : fs.rename(oldPath, newPath),
+        });
+        const serviceLayer = Layer.effect(
+          ForkDeviceUpdates.ForkDeviceUpdates,
+          ForkDeviceUpdates.makeForkDeviceUpdates({
+            spawnDetached: ({ args }) => {
+              iosResultPath = args[4] ?? "";
+              return Effect.succeed(7171);
+            },
+            isPidAlive: (pid) => pid === 7171 && alive,
+            terminateProcessGroup: (pid) => {
+              terminated.push(pid);
+            },
+          }),
+        ).pipe(
+          Layer.provide(Layer.mergeAll(hostLayer, flakyFsLayer, Path.layer)),
+          Layer.provide(NodeServices.layer),
+        );
+
+        yield* Effect.gen(function* () {
+          const service = yield* ForkDeviceUpdates.ForkDeviceUpdates;
+          const failedStart = yield* Effect.flip(service.run({ action: "install_iphone" }));
+          expect(failedStart.reason).toBe("spawn_failed");
+          expect(terminated).toEqual([7171]);
+
+          failActionWrites = false;
+          expect((yield* service.run({ action: "install_iphone" })).started).toBe(true);
+          alive = false;
+          yield* fs.writeFileString(iosResultPath, "status=timeout\n");
+
+          failActionWrites = true;
+          const firstRead = yield* service.read;
+          expect(firstRead?.control?.lastResult).toMatchObject({
+            action: "install_iphone",
+            status: "failed",
+            summary: "iPhone update timed out. Check update-ios-ui.log on this Mac.",
+          });
+          expect(yield* fs.exists(iosResultPath)).toBe(true);
+
+          failActionWrites = false;
+          const retryRead = yield* service.read;
+          expect(retryRead?.control?.lastResult).toMatchObject({
+            action: "install_iphone",
+            status: "failed",
+            summary: "iPhone update timed out. Check update-ios-ui.log on this Mac.",
+          });
+          expect(yield* fs.exists(iosResultPath)).toBe(false);
+          expect(yield* fs.exists(path.join(fixture.stateDir, "ui-update-action.json"))).toBe(true);
+        }).pipe(Effect.provide(serviceLayer));
+      }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect("catches asynchronous spawn errors without crashing the server", () =>
+    Effect.gen(function* () {
+      const fixture = yield* makeFixture({ stagedMac: true });
+      const err = yield* Effect.flip(
+        ForkDeviceUpdates.defaultRuntime.spawnDetached({
+          command: "/nonexistent-t3-fork-updater-binary",
+          args: [],
+          cwd: fixture.repoDir,
+          env: {},
+        }),
+      );
+      expect(err.reason).toBe("spawn_failed");
+    }).pipe(Effect.provide(NodeServices.layer)),
   );
 });

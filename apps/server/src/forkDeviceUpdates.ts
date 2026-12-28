@@ -27,6 +27,7 @@ const StoredUiAction = Schema.Struct({
   action: ForkDeviceUpdateAction,
   pid: Schema.Int,
   startedAt: Schema.String,
+  pidStart: Schema.optionalKey(Schema.String),
   finished: Schema.optionalKey(ForkDeviceUpdateLastResult),
 });
 type StoredUiAction = typeof StoredUiAction.Type;
@@ -42,24 +43,67 @@ export interface ForkDeviceUpdateRuntime {
     readonly args: ReadonlyArray<string>;
     readonly cwd: string;
     readonly env: Readonly<Record<string, string | undefined>>;
-  }) => number;
+  }) => Effect.Effect<number, ForkDeviceUpdateError>;
   readonly isPidAlive: (pid: number) => boolean;
+  readonly readProcessStart?: (pid: number) => string | null;
+  readonly terminateProcessGroup?: (pid: number) => void;
 }
 
-const defaultRuntime: ForkDeviceUpdateRuntime = {
-  spawnDetached: ({ command, args, cwd, env }) => {
-    const child = NodeChildProcess.spawn(command, [...args], {
-      cwd,
-      env,
-      detached: true,
-      stdio: "ignore",
-    });
-    child.unref();
-    if (typeof child.pid !== "number" || child.pid <= 0) {
-      throw new Error("spawn returned no pid");
-    }
-    return child.pid;
-  },
+export const defaultRuntime: ForkDeviceUpdateRuntime = {
+  spawnDetached: ({ command, args, cwd, env }) =>
+    Effect.callback<number, ForkDeviceUpdateError>((resume) => {
+      let child: NodeChildProcess.ChildProcess;
+      try {
+        child = NodeChildProcess.spawn(command, [...args], {
+          cwd,
+          env,
+          detached: true,
+          stdio: "ignore",
+        });
+      } catch (cause) {
+        resume(Effect.fail(new ForkDeviceUpdateError({ reason: "spawn_failed", cause })));
+        return;
+      }
+      let settled = false;
+      const onError = (cause: Error) => {
+        if (settled) return;
+        settled = true;
+        child.off("spawn", onSpawn);
+        resume(Effect.fail(new ForkDeviceUpdateError({ reason: "spawn_failed", cause })));
+      };
+      const onSpawn = () => {
+        if (settled) return;
+        settled = true;
+        child.off("error", onError);
+        // Keep an error sink after unref so late child-process errors cannot crash the server.
+        child.on("error", () => {});
+        child.unref();
+        if (typeof child.pid !== "number" || child.pid <= 0) {
+          resume(
+            Effect.fail(
+              new ForkDeviceUpdateError({
+                reason: "spawn_failed",
+                cause: "spawn returned no pid",
+              }),
+            ),
+          );
+          return;
+        }
+        resume(Effect.succeed(child.pid));
+      };
+      child.once("error", onError);
+      child.once("spawn", onSpawn);
+      return Effect.sync(() => {
+        if (settled) return;
+        settled = true;
+        child.off("error", onError);
+        child.off("spawn", onSpawn);
+        child.on("error", () => {});
+        child.once("spawn", () => {
+          child.unref();
+        });
+      });
+    }),
   isPidAlive: (pid) => {
     if (!Number.isInteger(pid) || pid <= 0) return false;
     try {
@@ -72,6 +116,35 @@ const defaultRuntime: ForkDeviceUpdateRuntime = {
         "code" in error &&
         (error as { code?: unknown }).code === "EPERM"
       );
+    }
+  },
+  readProcessStart: (pid) => {
+    if (!Number.isInteger(pid) || pid <= 0) return null;
+    try {
+      const output = NodeChildProcess.execFileSync(
+        "/bin/ps",
+        ["-o", "lstart=", "-p", String(pid)],
+        {
+          encoding: "utf8",
+          stdio: ["ignore", "pipe", "ignore"],
+          env: { LC_ALL: "C" },
+        },
+      ).trim();
+      return output.length > 0 ? output : null;
+    } catch {
+      return null;
+    }
+  },
+  terminateProcessGroup: (pid) => {
+    if (!Number.isInteger(pid) || pid <= 0) return;
+    try {
+      NodeProcess.kill(-pid, "SIGTERM");
+    } catch {
+      try {
+        NodeProcess.kill(pid, "SIGTERM");
+      } catch {
+        // Process already exited.
+      }
     }
   },
 };
@@ -173,6 +246,13 @@ function parseIosResult(raw: string, finishedAt: string): ForkDeviceUpdateLastRe
         status: "failed",
         finishedAt,
         summary: "iPhone updates are disabled or unavailable on this Mac.",
+      };
+    case "timeout":
+      return {
+        action: "install_iphone",
+        status: "failed",
+        finishedAt,
+        summary: "iPhone update timed out. Check update-ios-ui.log on this Mac.",
       };
     default:
       return {
@@ -300,6 +380,14 @@ export const makeForkDeviceUpdates = Effect.fn("ForkDeviceUpdates.make")(functio
   const removeQuietly = (filePath: string) =>
     fs.remove(filePath, { force: true }).pipe(Effect.ignore);
 
+  const isStoredProcessAlive = (stored: StoredUiAction): boolean => {
+    if (!runtime.isPidAlive(stored.pid)) return false;
+    if (stored.pidStart !== undefined && runtime.readProcessStart) {
+      return runtime.readProcessStart(stored.pid) === stored.pidStart;
+    }
+    return true;
+  };
+
   const reconcileControl = Effect.fnUntraced(function* (
     report: ForkDeviceUpdatesSchema | null,
   ): Effect.fn.Return<ForkDeviceUpdateControl> {
@@ -323,11 +411,11 @@ export const makeForkDeviceUpdates = Effect.fn("ForkDeviceUpdates.make")(functio
     }
 
     const nowIso = DateTime.formatIso(yield* DateTime.now).replace(/\.\d{3}Z$/, "Z");
-    const progressPath = path.join(stateDir, `manual-progress.${stored.runId}`);
+    const progressPath = path.join(stateDir, `ui-manual-progress.${stored.runId}`);
     const resultPath =
       stored.action === "install_iphone"
         ? path.join(stateDir, `ui-ios-result.${stored.runId}`)
-        : path.join(stateDir, `manual-result.${stored.runId}`);
+        : path.join(stateDir, `ui-manual-result.${stored.runId}`);
 
     const resultText = yield* fs.readFileString(resultPath).pipe(Effect.orElseSucceed(() => null));
 
@@ -336,9 +424,14 @@ export const makeForkDeviceUpdates = Effect.fn("ForkDeviceUpdates.make")(functio
         stored.action === "install_iphone"
           ? parseIosResult(resultText, nowIso)
           : parseManualResult(resultText, stored.action, nowIso);
-      yield* writeStoredAction({ ...stored, finished }).pipe(Effect.ignore);
-      yield* removeQuietly(resultPath);
-      yield* removeQuietly(progressPath);
+      const saved = yield* writeStoredAction({ ...stored, finished }).pipe(
+        Effect.as(true),
+        Effect.orElseSucceed(() => false),
+      );
+      if (saved) {
+        yield* removeQuietly(resultPath);
+        yield* removeQuietly(progressPath);
+      }
       return {
         availableActions,
         activeAction: null,
@@ -347,7 +440,7 @@ export const makeForkDeviceUpdates = Effect.fn("ForkDeviceUpdates.make")(functio
       };
     }
 
-    if (runtime.isPidAlive(stored.pid)) {
+    if (isStoredProcessAlive(stored)) {
       const progressText =
         stored.action === "install_iphone"
           ? null
@@ -378,8 +471,13 @@ export const makeForkDeviceUpdates = Effect.fn("ForkDeviceUpdates.make")(functio
             finishedAt: nowIso,
             summary: "Update ended without a summary. Check update logs on this Mac.",
           };
-    yield* writeStoredAction({ ...stored, finished }).pipe(Effect.ignore);
-    yield* removeQuietly(progressPath);
+    const saved = yield* writeStoredAction({ ...stored, finished }).pipe(
+      Effect.as(true),
+      Effect.orElseSucceed(() => false),
+    );
+    if (saved) {
+      yield* removeQuietly(progressPath);
+    }
     return {
       availableActions,
       activeAction: null,
@@ -451,7 +549,7 @@ export const makeForkDeviceUpdates = Effect.fn("ForkDeviceUpdates.make")(functio
                 command: "/bin/bash",
                 args: [
                   "-c",
-                  'FORK_IOS_RESULT_FILE="$2" scripts/fork/update-ios.sh --now >>"$1" 2>&1; if [ ! -f "$2" ]; then printf "status=failed\\n" >"$2.tmp" && mv "$2.tmp" "$2"; fi',
+                  '. scripts/fork/config.sh; FORK_IOS_RESULT_FILE="$2" fork_run_with_timeout 3600 scripts/fork/update-ios.sh --now </dev/null >>"$1" 2>&1; rc=$?; if [ ! -f "$2" ]; then printf "status=%s\\n" "$([ "$rc" = 124 ] && echo timeout || echo failed)" >"$2.tmp" && mv "$2.tmp" "$2"; fi',
                   "_",
                   path.join(logsDir, "update-ios-ui.log"),
                   iosResultPath,
@@ -463,15 +561,26 @@ export const makeForkDeviceUpdates = Effect.fn("ForkDeviceUpdates.make")(functio
                 command: "/bin/bash",
                 args: action === "install_mac" ? [manualScript, "--restart"] : [manualScript],
                 cwd: repoDir,
-                env: { ...baseEnv, MANUAL_RUN_ID: runId },
+                env: {
+                  ...baseEnv,
+                  MANUAL_RUN_ID: runId,
+                  MANUAL_FILE_PREFIX: "ui-manual",
+                },
               };
 
-        const pid = yield* Effect.try({
-          try: () => runtime.spawnDetached(spawnSpec),
-          catch: (cause) => new ForkDeviceUpdateError({ reason: "spawn_failed", cause }),
-        });
+        const pid = yield* runtime.spawnDetached(spawnSpec);
+        const pidStart = runtime.readProcessStart?.(pid) ?? undefined;
+        const storedEntry: StoredUiAction =
+          pidStart === undefined
+            ? { runId, action, pid, startedAt }
+            : { runId, action, pid, startedAt, pidStart };
 
-        yield* writeStoredAction({ runId, action, pid, startedAt }).pipe(
+        yield* writeStoredAction(storedEntry).pipe(
+          Effect.tapError(() =>
+            Effect.sync(() => {
+              runtime.terminateProcessGroup?.(pid);
+            }),
+          ),
           Effect.mapError((cause) => new ForkDeviceUpdateError({ reason: "spawn_failed", cause })),
         );
 
