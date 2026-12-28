@@ -128,15 +128,42 @@ export const replyIsComposerCommand = (text: string): boolean =>
     fork: true,
   });
 
+type InboxView = { getBoundingClientRect(): { top: number; bottom: number } };
+
+// Keep the space lost on either side of the editor until it closes. Measure within the
+// list so scrolling and the keyboard moving the viewport never pull the user back.
+export function anchorInboxRow(list: InboxView, card: InboxView) {
+  const space = (list: InboxView) => {
+    const outer = list.getBoundingClientRect();
+    const inner = card.getBoundingClientRect();
+    return { above: inner.top - outer.top, below: outer.bottom - inner.bottom };
+  };
+  const initial = space(list);
+  return (list: InboxView) => {
+    const current = space(list);
+    return {
+      paddingTop: Math.max(0, initial.above - current.above),
+      paddingBottom: Math.max(0, initial.below - current.below),
+    };
+  };
+}
+
 /** The active inbox row. `jumpedTo` asks the client to bring a newly active row into view. */
 export interface InboxOpenRow {
   readonly keys: ReadonlyArray<string>;
+  /** Notifications already shown during this visit, including ones an undo can bring back. */
+  readonly seen: ReadonlyMap<string, string>;
   /** Undefined until a row opens, null once the user closed it. */
   readonly open: string | null | undefined;
   readonly jumpedTo: string | null;
 }
 
-export const NO_OPEN_ROW: InboxOpenRow = { keys: [], open: undefined, jumpedTo: null };
+export const NO_OPEN_ROW: InboxOpenRow = {
+  keys: [],
+  seen: new Map(),
+  open: undefined,
+  jumpedTo: null,
+};
 
 /**
  * Once the open row leaves the list, the one after it opens, or the first if it was the last.
@@ -149,15 +176,16 @@ function advanceInboxOpenRow(
 ): InboxOpenRow {
   if (arrayElementsEqual(row.keys, keys)) return row;
   const { open } = row;
-  if (open === undefined) return { keys, open: opensItself, jumpedTo: null };
+  if (keys.length === 0) return NO_OPEN_ROW;
+  if (open === undefined) return { ...row, keys, open: opensItself, jumpedTo: null };
   if (open === null || keys.includes(open)) return { ...row, keys };
   const after = row.keys.slice(row.keys.indexOf(open) + 1);
   const next = after.find((key) => keys.includes(key)) ?? keys[0];
-  return { keys, open: next, jumpedTo: next ?? null };
+  return { ...row, keys, open: next, jumpedTo: next ?? null };
 }
 
 /** Keep the cards in place until the active thread leaves or the user asks to see new arrivals.
- * Only the keys are retained. The contents and available actions always come from live threads. */
+ * The contents and available actions always come from live threads. */
 export function inboxRows(
   previous: InboxOpenRow,
   waiting: ReadonlyArray<EnvironmentThreadShell>,
@@ -165,7 +193,10 @@ export function inboxRows(
   surface: "desktop" | "mobile",
   composerErrors?: Readonly<Record<string, unknown>>,
 ) {
-  const rows = new Map<string, { thread: EnvironmentThreadShell; waiting: boolean }>();
+  const rows = new Map<
+    string,
+    { thread: EnvironmentThreadShell; waiting: boolean; stamp: string }
+  >();
   // A thread finishing after a question is a new notification.
   const add = (thread: EnvironmentThreadShell, waiting: boolean) => {
     const key = scopedThreadKey(scopeThreadRef(thread.environmentId, thread.id));
@@ -174,37 +205,53 @@ export function inboxRows(
       waiting && surface === "mobile"
         ? `@${thread.source.pendingRuntimeRequest?.id ?? thread.pendingUserInputAt}`
         : "";
-    rows.set(`${waiting ? "waiting" : "finished"}:${key}${request}`, { thread, waiting });
+    const stamp = waiting
+      ? (thread.source.pendingRuntimeRequest?.id ?? thread.pendingUserInputAt ?? thread.updatedAt)
+      : (thread.latestRun?.completedAt ?? thread.updatedAt);
+    rows.set(`${waiting ? "waiting" : "finished"}:${key}${request}`, { thread, waiting, stamp });
   };
   for (const thread of waiting) add(thread, true);
   for (const thread of finished) add(thread, false);
 
   const hold = previous.open != null && rows.has(previous.open);
   const keys = hold ? previous.keys.filter((key) => rows.has(key)) : [...rows.keys()];
-  // The mobile outbox returns rejected replies to their drafts. Show the reason below
-  // the existing cards without moving the editor the user has already started using.
-  if (hold && composerErrors && keys.length < rows.size) {
+  // Append restored cards and rejected mobile replies without releasing unrelated arrivals.
+  if (hold && keys.length < rows.size) {
     const shown = new Set(keys);
-    for (const threadKey of Object.keys(composerErrors)) {
-      const key = `finished:${threadKey}`;
-      if (rows.has(key) && !shown.has(key)) keys.push(key);
+    for (const [key, { thread, waiting, stamp }] of rows) {
+      if (shown.has(key)) continue;
+      if (
+        previous.seen.get(key) === stamp ||
+        (!waiting &&
+          composerErrors?.[scopedThreadKey(scopeThreadRef(thread.environmentId, thread.id))])
+      )
+        keys.push(key);
     }
   }
   // Don't skip past a newly arrived question to expand the next finished thread.
-  const row =
+  let row =
     !hold && waiting.length > 0 && previous.open != null
-      ? { keys, open: keys[0], jumpedTo: keys[0]! }
+      ? { ...previous, keys, open: keys[0], jumpedTo: keys[0]! }
       : advanceInboxOpenRow(
           previous,
           keys,
           surface === "desktop" || waiting.length > 0 ? keys[0] : undefined,
         );
-  const visible = keys.map((key) => ({ key, ...rows.get(key)! }));
+  let seen: Map<string, string> | undefined;
+  const visible = keys.map((key) => {
+    const entry = rows.get(key)!;
+    if (previous.seen.get(key) !== entry.stamp) {
+      seen ??= new Map(previous.seen);
+      seen.set(key, entry.stamp);
+    }
+    return { key, thread: entry.thread, waiting: entry.waiting };
+  });
+  if (seen) row = { ...row, seen };
   const showNew = (): InboxOpenRow => {
     const shown = new Set(keys);
     const all = [...rows.keys()];
     const first = all.find((key) => !shown.has(key));
-    return { keys: all, open: first, jumpedTo: first ?? null };
+    return { ...row, keys: all, open: first, jumpedTo: first ?? null };
   };
   return {
     row,

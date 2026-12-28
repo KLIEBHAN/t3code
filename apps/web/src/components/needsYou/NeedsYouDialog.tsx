@@ -3,7 +3,9 @@ import { useAtomValue } from "@effect/atom-react";
 import { scopeProjectRef, scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { formatRelativeTimeLabel } from "@t3tools/client-runtime/relative-time";
 import {
+  anchorInboxRow,
   canSettleFromInbox,
+  type InboxOpenRow,
   inboxRows,
   inboxModelName,
   inboxSettlementWarning,
@@ -21,7 +23,15 @@ import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import { useRouter } from "@tanstack/react-router";
 import { useMessages } from "gt-react";
 import { AppWindowIcon, ArrowLeftIcon, CircleCheckIcon, InboxIcon, Undo2Icon } from "lucide-react";
-import { type ReactNode, useEffect, useId, useState } from "react";
+import {
+  type MouseEvent,
+  type ReactNode,
+  useEffect,
+  useId,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
 
 import { requestConfirmDialog } from "~/confirmDialog";
 import { isEditableFocused } from "~/lib/editableFocus";
@@ -63,7 +73,7 @@ import {
 } from "../ui/dialog";
 import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "../ui/empty";
 import { ConnectedThreadPane } from "../workflows/WorkflowThreadPane";
-import { FinishedThread } from "./FinishedThread";
+import { FinishedThread, SECOND_CLICK_MS, useInboxFocus } from "./FinishedThread";
 import { InboxReplySentContext } from "./inboxReply";
 import { QuestionCard } from "./QuestionCard";
 
@@ -87,6 +97,19 @@ export function NeedsYouDialog() {
     "desktop",
   );
   if (row !== stored) setRow(row);
+  const focus = useInboxFocus(row);
+  const lastSettle = useRef<{ timeStamp: number; clientX: number; clientY: number } | null>(null);
+  // When a new button moves under the pointer the browser reports both clicks as singles.
+  const secondClick = ({ detail, timeStamp, clientX, clientY }: MouseEvent) => {
+    if (detail === 0) return false;
+    const last = lastSettle.current;
+    lastSettle.current = { timeStamp, clientX, clientY };
+    return (
+      last !== null &&
+      timeStamp - last.timeStamp < SECOND_CLICK_MS &&
+      Math.hypot(clientX - last.clientX, clientY - last.clientY) < 8
+    );
+  };
   const router = useRouter();
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- links inside the embedded chat can navigate directly, bypassing openThread
   useEffect(() => {
@@ -105,6 +128,7 @@ export function NeedsYouDialog() {
     return (
       <ThreadControls
         thread={thread}
+        secondClick={secondClick}
         onInspect={() => {
           // A late send must not close a newer popup, even for the same thread.
           if (!revealThreadPopout(ref)) setDetail({ ...ref });
@@ -167,7 +191,7 @@ export function NeedsYouDialog() {
             Questions, approvals and finished work from all your threads.
           </DialogDescription>
         </DialogHeader>
-        <InboxPanel>
+        <InboxPanel row={row}>
           {waiting.length + finished.length === 0 ? (
             <div className="motion-safe:animate-step-in">
               <Empty>
@@ -187,6 +211,7 @@ export function NeedsYouDialog() {
             {waiting.map(({ key, thread }) => (
               <div
                 key={key}
+                data-inbox-row={key}
                 className="flex flex-col gap-3 motion-safe:animate-step-in"
                 ref={key === row.jumpedTo ? showRow : undefined}
               >
@@ -206,11 +231,13 @@ export function NeedsYouDialog() {
               {finished.map(({ key, thread }) => (
                 <div
                   key={key}
+                  data-inbox-row={key}
                   ref={key === row.open ? showRow : undefined}
                   className="motion-safe:animate-step-in"
                 >
                   <FinishedRow
                     thread={thread}
+                    focus={focus}
                     actions={actions(thread)}
                     open={key === row.open}
                     advancing={row.jumpedTo !== null}
@@ -300,12 +327,47 @@ function easeInboxHeight(content: HTMLDivElement | null) {
   };
 }
 
-function InboxPanel({ children }: { children: ReactNode }) {
+function InboxPanel({ row, children }: { row: InboxOpenRow; children: ReactNode }) {
+  const anchor = useRef<{
+    key: string;
+    field: HTMLElement;
+    list: HTMLElement;
+    measure: ReturnType<typeof anchorInboxRow>;
+  } | null>(null);
+  const [spacing, setSpacing] = useState<{ paddingTop: number; paddingBottom: number }>();
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- compensate for removed rows before the browser recenters the dialog
+  useLayoutEffect(() => {
+    const saved = anchor.current;
+    if (
+      saved &&
+      (!row.keys.includes(saved.key) || saved.field.ownerDocument.activeElement !== saved.field)
+    )
+      anchor.current = null;
+    setSpacing(anchor.current?.measure(anchor.current.list));
+  }, [row]);
   return (
     <DialogPanel>
       <div className="overflow-clip">
-        <div ref={easeInboxHeight} className="space-y-4">
-          {children}
+        <div ref={easeInboxHeight} style={spacing}>
+          <div
+            className="space-y-4"
+            onFocus={(event) => {
+              const field = event.target;
+              if (!isEditableFocused(field)) return;
+              const card = field.closest<HTMLElement>("[data-inbox-row]");
+              if (card?.dataset.inboxRow && field !== anchor.current?.field) {
+                const list = event.currentTarget;
+                anchor.current = {
+                  key: card.dataset.inboxRow,
+                  field,
+                  list,
+                  measure: anchorInboxRow(list, card),
+                };
+              }
+            }}
+          >
+            {children}
+          </div>
         </div>
       </div>
     </DialogPanel>
@@ -314,10 +376,12 @@ function InboxPanel({ children }: { children: ReactNode }) {
 
 function ThreadControls({
   thread,
+  secondClick,
   onInspect,
   onMove,
 }: {
   thread: EnvironmentThreadShell;
+  secondClick: (event: MouseEvent) => boolean;
   onInspect: () => void;
   onMove: (until?: string) => Promise<void>;
 }) {
@@ -378,7 +442,9 @@ function ThreadControls({
               variant="ghost-muted"
               size="icon-sm"
               disabled={busy}
-              onClick={() => void move()}
+              onClick={(event) => {
+                if (!secondClick(event)) void move();
+              }}
             />
           }
         >
@@ -442,6 +508,7 @@ const showRow = (row: HTMLElement | null) => {
 
 function FinishedRow({
   thread,
+  focus,
   actions,
   open,
   advancing,
@@ -449,6 +516,7 @@ function FinishedRow({
   onOpenThread,
 }: {
   thread: EnvironmentThreadShell;
+  focus: ReturnType<typeof useInboxFocus>;
   actions: ReactNode;
   open: boolean;
   advancing: boolean;
@@ -460,6 +528,7 @@ function FinishedRow({
   return (
     <FinishedThread
       thread={thread}
+      focus={focus}
       actions={actions}
       threadRef={threadRef}
       cwd={thread.worktreePath ?? project?.workspaceRoot}
