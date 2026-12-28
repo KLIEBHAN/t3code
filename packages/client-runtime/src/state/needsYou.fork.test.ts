@@ -5,7 +5,13 @@ import * as AtomRegistry from "effect/reactivity/AtomRegistry";
 import { expect, it } from "vite-plus/test";
 
 import { presentThreadShell } from "./models.ts";
-import { inboxRows, makeNeedsYouAtoms, NO_OPEN_ROW } from "./needsYou.ts";
+import {
+  deviceUpdateRows,
+  forkUpdateActionState,
+  inboxRows,
+  makeNeedsYouAtoms,
+  NO_OPEN_ROW,
+} from "./needsYou.ts";
 import { v2Now, v2ThreadShell } from "./orchestrationV2TestFixtures.ts";
 
 const local = EnvironmentId.make("local");
@@ -102,4 +108,74 @@ it("keeps a watch separate from running agents and shows each thread once with i
   } finally {
     registry.dispose();
   }
+});
+
+it("formats iOS provisioning profile expiry tones and gates update actions by scope and busy state", () => {
+  const now = Date.parse("2026-12-28T18:00:00Z");
+  const commit = "a".repeat(40);
+  const next = "b".repeat(40);
+  const report = {
+    reportedAt: "2026-12-28T18:00:00Z",
+    mac: {
+      installed: { commit, version: "0.1.19", pullRequests: [126] },
+      staged: { commit: next, version: "0.1.19", pullRequests: [127, 126] },
+    },
+    iphone: {
+      installed: {
+        commit,
+        version: "2.6.3",
+        pullRequests: [126],
+        profileExpiresAt: "2026-12-29T12:00:00Z",
+      },
+      staged: {
+        commit,
+        version: "2.6.3",
+        pullRequests: [126],
+        profileExpiresAt: "2027-01-04T18:00:00Z",
+      },
+    },
+    control: {
+      availableActions: ["check", "install_mac", "install_iphone"] as const,
+      activeAction: null,
+      activeDetail: null,
+      lastResult: null,
+    },
+  };
+
+  const rows = deviceUpdateRows(report, now);
+  expect(rows[0]?.profileExpiry).toBeNull();
+  expect(rows[1]?.profileExpiry).toEqual({
+    label: "Profile expires in 18h",
+    tone: "warning",
+    expiresAt: "2026-12-29T12:00:00Z",
+  });
+  expect(rows[1]?.stagedRenewsProfile).toBe(true);
+
+  const expired = deviceUpdateRows(report, Date.parse("2026-12-29T18:00:00Z"));
+  expect(expired[1]?.profileExpiry?.tone).toBe("expired");
+
+  expect(forkUpdateActionState(report, false)).toMatchObject({
+    canCheck: false,
+    canInstallMac: false,
+    canInstallIphone: false,
+  });
+  expect(forkUpdateActionState(report, true)).toMatchObject({
+    canCheck: true,
+    canInstallMac: true,
+    canInstallIphone: true,
+  });
+  expect(
+    forkUpdateActionState(
+      {
+        ...report,
+        control: { ...report.control, activeAction: "check", activeDetail: "Checking…" },
+      },
+      true,
+    ),
+  ).toMatchObject({
+    canCheck: false,
+    canInstallMac: false,
+    canInstallIphone: false,
+    activeAction: "check",
+  });
 });

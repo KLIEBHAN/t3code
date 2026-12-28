@@ -401,6 +401,9 @@ import {
   DeviceShutdownInput,
 } from "./device.ts";
 import {
+  ForkDeviceUpdateError,
+  ForkDeviceUpdateRunInput,
+  ForkDeviceUpdateRunResult,
   ForkDeviceUpdates,
   ServerConfigStreamEvent,
   DesktopUpdateCommitInput,
@@ -703,6 +706,7 @@ export const WS_METHODS = {
   serverDisableAcpRegistryProvider: "server.disableAcpRegistryProvider",
   serverLogoutAcpRegistry: "server.logoutAcpRegistry",
   serverForkDeviceUpdates: "server.forkDeviceUpdates",
+  serverRunForkDeviceUpdate: "server.runForkDeviceUpdate",
   serverGetTraceDiagnostics: "server.getTraceDiagnostics",
   serverGetProcessDiagnostics: "server.getProcessDiagnostics",
   serverGetHostResources: "server.getHostResources",
@@ -1310,6 +1314,12 @@ const WsServerForkDeviceUpdatesRpc = Rpc.make(WS_METHODS.serverForkDeviceUpdates
   payload: Schema.Struct({}),
   success: Schema.NullOr(ForkDeviceUpdates),
   error: EnvironmentAuthorizationError,
+});
+
+const WsServerRunForkDeviceUpdateRpc = Rpc.make(WS_METHODS.serverRunForkDeviceUpdate, {
+  payload: ForkDeviceUpdateRunInput,
+  success: ForkDeviceUpdateRunResult,
+  error: Schema.Union([ForkDeviceUpdateError, EnvironmentAuthorizationError]),
 });
 
 const WsServerGetTraceDiagnosticsRpc = Rpc.make(WS_METHODS.serverGetTraceDiagnostics, {
@@ -2914,6 +2924,7 @@ export const WsRpcGroup = RpcGroup.make(
   WsServerDisableAcpRegistryProviderRpc,
   WsServerLogoutAcpRegistryRpc,
   WsServerForkDeviceUpdatesRpc,
+  WsServerRunForkDeviceUpdateRpc,
   WsServerGetTraceDiagnosticsRpc,
   WsServerGetProcessDiagnosticsRpc,
   WsServerGetHostResourcesRpc,

@@ -422,8 +422,18 @@ describe.skipIf(NodeOS.platform() !== "darwin")("scripts/fork/update-ios.sh", ()
       reportedAt: expect.any(String),
       mac: { installed: null, staged: null },
       iphone: {
-        installed: { commit: initialHead, version: "", pullRequests: [] },
-        staged: { commit: stagedOnlyHead, version: "2.3.0", pullRequests: [] },
+        installed: {
+          commit: initialHead,
+          version: "",
+          pullRequests: [],
+          profileExpiresAt: "2027-01-20T08:00:00+00:00",
+        },
+        staged: {
+          commit: stagedOnlyHead,
+          version: "2.3.0",
+          pullRequests: [],
+          profileExpiresAt: "2027-01-22T08:00:00+00:00",
+        },
       },
     });
 

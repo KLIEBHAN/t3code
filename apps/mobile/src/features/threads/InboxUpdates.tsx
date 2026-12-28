@@ -1,19 +1,34 @@
 /* oxlint-disable t3code/no-untranslated-copy -- fork text stays English */
-import { deviceUpdateRows, updateReportUnavailable } from "@t3tools/client-runtime/state/needs-you";
-import { AuthDiagnosticsReadScope } from "@t3tools/contracts/auth";
+import {
+  deviceUpdateRows,
+  forkUpdateActionState,
+  runningThreadsOnEnvironment,
+  updateReportUnavailable,
+} from "@t3tools/client-runtime/state/needs-you";
+import {
+  isAtomCommandInterrupted,
+  squashAtomCommandFailure,
+} from "@t3tools/client-runtime/state/runtime";
+import { AuthDiagnosticsReadScope, AuthEnvironmentMaintainScope } from "@t3tools/contracts/auth";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
-import type { ServerConfig } from "@t3tools/contracts/server";
+import type { ForkDeviceUpdateAction, ServerConfig } from "@t3tools/contracts/server";
+import { useEffect, useState } from "react";
 import { Pressable, View } from "react-native";
 
 import { SymbolView } from "../../components/ui/AppSymbol";
 import { AppText as Text } from "../../components/ui/AppText";
+import { Button } from "../../components/ui/Button";
+import * as Dialog from "../../components/ui/Dialog";
 import { EmptyState } from "../../components/ui/EmptyState";
 import { ListSection } from "../../components/ui/ListSection";
 import { useServerConfigs } from "../../state/entities";
 import { useEnvironmentConnection } from "../../state/presentation";
 import { useEnvironmentQuery } from "../../state/query";
+import { appAtomRegistry } from "../../state/atom-registry";
 import { serverEnvironment } from "../../state/server";
 import { useEnvironmentScope } from "../../state/session";
+import { environmentThreadShells } from "../../state/threads";
+import { useAtomCommand } from "../../state/use-atom-command";
 
 export function InboxUpdates() {
   const configs = useServerConfigs();
@@ -42,11 +57,71 @@ function HostUpdates({
 }) {
   const { connection } = useEnvironmentConnection(environmentId);
   const permitted = useEnvironmentScope(environmentId, AuthDiagnosticsReadScope);
+  const canMaintain = useEnvironmentScope(environmentId, AuthEnvironmentMaintainScope);
   const unavailable = updateReportUnavailable(connection?.phase === "connected", config, permitted);
   const { data, error, isPending, isSuccess, refresh } = useEnvironmentQuery(
     unavailable ? null : serverEnvironment.forkDeviceUpdates({ environmentId, input: {} }),
   );
+  const runUpdate = useAtomCommand(serverEnvironment.runForkDeviceUpdate, {
+    label: "run fork device update",
+    reportFailure: false,
+  });
+  const [submitting, setSubmitting] = useState<ForkDeviceUpdateAction | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
   const host = config.environment.label;
+  const actions = forkUpdateActionState(data, canMaintain);
+  const activeAction = actions.activeAction;
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- poll the host report while a detached updater run is active
+  useEffect(() => {
+    if (unavailable || activeAction === null) return;
+    const id = setInterval(() => {
+      refresh();
+    }, 3_000);
+    return () => clearInterval(id);
+  }, [activeAction, refresh, unavailable]);
+
+  const execute = async (action: ForkDeviceUpdateAction) => {
+    if (submitting !== null) return;
+    setSubmitting(action);
+    setNotice(null);
+    const result = await runUpdate({ environmentId, input: { action } });
+    setSubmitting(null);
+    if (result._tag === "Failure") {
+      if (isAtomCommandInterrupted(result)) return;
+      const failure = squashAtomCommandFailure(result);
+      Dialog.alert(
+        `Could not start update on ${host}`,
+        failure instanceof Error ? failure.message : String(failure),
+      );
+      return;
+    }
+    setNotice(result.value.message);
+    refresh();
+  };
+
+  const requestAction = (action: ForkDeviceUpdateAction) => {
+    if (action !== "install_mac") {
+      void execute(action);
+      return;
+    }
+    const running = runningThreadsOnEnvironment(
+      appAtomRegistry.get(environmentThreadShells.threadShellsAtom),
+      environmentId,
+    );
+    const message =
+      running > 0
+        ? `${running === 1 ? "1 thread is" : `${running} threads are`} currently running on ${host}. Restarting interrupts them until T3 Code (Fork) starts again.`
+        : `No threads are currently running on ${host}. Restart T3 Code (Fork) now to install the staged update?`;
+    Dialog.confirm({
+      title: `Restart ${host}?`,
+      message,
+      confirmText: "Restart & install",
+      destructive: running > 0,
+      onConfirm: () => void execute("install_mac"),
+    });
+  };
+
   const reportTime =
     data &&
     new Date(data.reportedAt).toLocaleString(undefined, {
@@ -60,6 +135,7 @@ function HostUpdates({
       : isSuccess
         ? "The updater hasn’t reported yet."
         : "Loading updates…");
+
   return (
     <ListSection
       title={host}
@@ -79,6 +155,37 @@ function HostUpdates({
         )
       }
     >
+      {actions.activeDetail || actions.lastResult || notice ? (
+        <View className="px-4 py-2.5">
+          <Text
+            textRole="footnote"
+            accessibilityLiveRegion="polite"
+            className={
+              actions.activeDetail
+                ? "text-primary-text"
+                : actions.lastResult?.status === "failed"
+                  ? "text-danger-foreground"
+                  : "text-foreground-muted"
+            }
+          >
+            {actions.activeDetail ??
+              (actions.lastResult
+                ? `${actions.lastResult.summary} · ${new Date(actions.lastResult.finishedAt).toLocaleTimeString(undefined, { timeStyle: "short" })}`
+                : notice)}
+          </Text>
+        </View>
+      ) : null}
+      {!unavailable && actions.canCheck ? (
+        <View className="px-4 py-3">
+          <Button
+            label={submitting === "check" ? "Starting…" : "Check updates"}
+            icon="arrow.down.circle"
+            loading={submitting === "check"}
+            disabled={submitting !== null}
+            onPress={() => requestAction("check")}
+          />
+        </View>
+      ) : null}
       {data === null ? (
         <Text
           textRole="footnote"
@@ -89,7 +196,7 @@ function HostUpdates({
         </Text>
       ) : (
         deviceUpdateRows(data).map((row) => (
-          <View key={row.device} className="gap-1 px-4 py-3">
+          <View key={row.device} className="gap-1.5 px-4 py-3">
             <View className="flex-row items-center gap-2">
               <View accessibilityElementsHidden importantForAccessibility="no-hide-descendants">
                 <SymbolView
@@ -110,6 +217,24 @@ function HostUpdates({
                 Included PRs · {row.included}
               </Text>
             ) : null}
+            {row.profileExpiry ? (
+              <Text
+                textRole="footnote"
+                className={
+                  row.profileExpiry.tone === "expired"
+                    ? "font-t3-medium text-danger-foreground"
+                    : row.profileExpiry.tone === "warning"
+                      ? "font-t3-medium text-warning-foreground"
+                      : "text-foreground-muted"
+                }
+              >
+                {row.profileExpiry.label} ·{" "}
+                {new Date(row.profileExpiry.expiresAt).toLocaleString(undefined, {
+                  dateStyle: "medium",
+                  timeStyle: "short",
+                })}
+              </Text>
+            ) : null}
             {row.staged ? (
               <Text textRole="footnote" className="font-t3-medium text-primary-text" selectable>
                 Ready to install · {row.staged}
@@ -123,6 +248,45 @@ function HostUpdates({
               <Text textRole="footnote" className="text-foreground-muted" selectable>
                 New PRs · {row.available}
               </Text>
+            ) : null}
+            {row.stagedRenewsProfile && row.stagedProfileExpiry ? (
+              <Text textRole="footnote" className="text-foreground-muted">
+                Renews profile until{" "}
+                {new Date(row.stagedProfileExpiry.expiresAt).toLocaleString(undefined, {
+                  dateStyle: "medium",
+                  timeStyle: "short",
+                })}
+              </Text>
+            ) : null}
+            {row.device === "Mac" && actions.canInstallMac ? (
+              <View className="pt-1.5">
+                <Button
+                  tone="primary"
+                  label={submitting === "install_mac" ? "Restarting…" : "Restart & install"}
+                  icon="arrow.triangle.2.circlepath"
+                  loading={submitting === "install_mac"}
+                  disabled={submitting !== null}
+                  onPress={() => requestAction("install_mac")}
+                />
+              </View>
+            ) : null}
+            {row.device === "iPhone" && actions.canInstallIphone ? (
+              <View className="pt-1.5">
+                <Button
+                  tone={row.staged ? "primary" : "secondary"}
+                  label={
+                    submitting === "install_iphone"
+                      ? "Starting…"
+                      : row.staged
+                        ? "Install on iPhone"
+                        : "Update iPhone"
+                  }
+                  icon="iphone"
+                  loading={submitting === "install_iphone"}
+                  disabled={submitting !== null}
+                  onPress={() => requestAction("install_iphone")}
+                />
+              </View>
             ) : null}
           </View>
         ))
